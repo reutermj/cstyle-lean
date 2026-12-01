@@ -74,7 +74,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `struct`, `packed struct` | C's memory layout, so C code can share it; see [Structs](#structs). |
 | `union` | Every member at the first byte, so writing one reinterprets the others; see [Unions](#union-overlapping-members). |
 | `lean struct` | A Lean `structure`; see [Structs](#structs). |
-| `lean tagged union` | A Lean inductive type, one constructor per variant; see [Tagged unions](#tagged-unions). |
+| `lean union` | A Lean inductive type, one constructor per variant; see [Tagged unions](#tagged-unions). |
 | `tagged union` | C's layout: a union of one struct per variant, each starting with the tag, which may be a bit field; see [Tagged unions](#tagged-unions). |
 | `enum` | An `int32_t` type plus one constant per enumerator |
 | `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `packed`, `lean`, `enum`) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
@@ -141,7 +141,7 @@ others, so a union has no lemmas about other members and no `ext`.
 ### Tagged unions
 
 ```c
-lean tagged union Shape {
+lean union Shape {
   Circle { double r; };
   Rect { double w; double h; };
   Empty;
@@ -159,7 +159,7 @@ static double area(Shape s) {
 Shape s = { .Circle = { .r = 2.0 } };
 ```
 
-A `lean tagged union` is a Lean inductive type with a constructor per variant, `Shape.ofCircle`,
+A `lean union` is a Lean inductive type with a constructor per variant, `Shape.ofCircle`,
 whose members form the `lean struct` `Shape.Circle.Payload`. `switch (s)` takes variants as case
 labels. `s.Circle.r` reads a member of the `Circle` variant; when `s` is another variant it reads
 zero. Writing `s.Circle.r = 1.0` makes `s` a `Circle`, keeping its `Circle` members if it was one,

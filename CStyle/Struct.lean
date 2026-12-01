@@ -1369,7 +1369,7 @@ meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array 
     elabCStruct ⟨d[7]⟩ (firstAtom? d[1] == some "packed") (d[5].getArgs.map parseField) (some tag)
       (union := firstAtom? d[2] == some "union")
   else if d.isOfKind ``dTagged then
-    elabCTagged ⟨d[3]⟩ (optional? d[5]) d[6].getArgs
+    elabCTagged ⟨d[2]⟩ (optional? d[4]) d[5].getArgs
   else throwUnsupportedSyntax
 
 /-! ## Member access -/

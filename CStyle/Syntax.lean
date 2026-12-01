@@ -131,13 +131,14 @@ syntax cenumItem := ident (" = " cexpr)?
 
 syntax (name := dFun) (&"static")? (&"inline")? (&"heap")? ctype ("*")? ident "(" cparam,* ")" cblock :
   cdecl
-syntax (name := dStruct) (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
+syntax (name := dStruct) !(&"lean" &"union") (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 /-- A variant of a tagged union, with its members. -/
 syntax cvariant := ident ("{" cfield* "}")? ";"
 /-- A tagged union's tag, `uint64_t tag : 2;`: its type and, as a bit field, its width. -/
 syntax ctagField := ctype &"tag" (" : " num)? ";"
-syntax (name := dTagged) (&"lean")? &"tagged" &"union" ident "{" (atomic(ctagField))? cvariant* "}" ";" : cdecl
+/-- `lean union`, a Lean inductive type, or `tagged union`, with C's layout. -/
+syntax (name := dTagged) (&"lean" <|> &"tagged") &"union" ident "{" (atomic(ctagField))? cvariant* "}" ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
 syntax (name := dTypedef) &"typedef" ctype ident ";" : cdecl
 syntax (name := dTypedefStruct) &"typedef" (&"packed" <|> &"lean")? (&"struct" <|> &"union") (ident)? "{" cfield* "}"
@@ -1078,7 +1079,7 @@ meta def transStruct (name : Ident) (fields : Array Field) :
       `(command| public structure $name where $[$binders]* deriving Inhabited, Repr, DecidableEq)
   return #[decl] ++ modifies
 
-/-- `lean tagged union T { A { ... }; B; };`: an inductive type with one constructor per variant,
+/-- `lean union T { A { ... }; B; };`: an inductive type with one constructor per variant,
 `T.ofA`, whose members are the `lean struct` `T.A.Payload`. `s.A` is the payload when `s` is an
 `A` and zero otherwise, `s.modify_A f` is an `A` with payload `f s.A` (so writing `s.A.x` makes
 `s` an `A`, as writing a C union's member makes it the active one), and `s.tag` is the variant's
@@ -1203,15 +1204,14 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     -- Structs with C's layout need the layouts of their members, so CStyle.Struct elaborates them.
     unless firstAtom? raw[0] == some "lean" do
       Macro.throwUnsupported
-    if firstAtom? raw[1] == some "union" then Macro.throwErrorAt raw[1] "a `lean union` is not supported; use `union`"
     transStruct ⟨raw[2]⟩ fields
   | ``dEnum => transEnum ⟨raw[1]⟩ raw[3].getSepArgs
   | ``dTagged =>
     -- A `tagged union` with C's layout needs its members' layouts: CStyle.Struct elaborates it.
     unless firstAtom? raw[0] == some "lean" do Macro.throwUnsupported
-    if (optional? raw[5]).isSome then
-      Macro.throwErrorAt raw[5] "a `lean tagged union` has no tag member to declare"
-    transTagged ⟨raw[3]⟩ raw[6].getArgs
+    if (optional? raw[4]).isSome then
+      Macro.throwErrorAt raw[4] "a `lean union` has no tag member to declare"
+    transTagged ⟨raw[2]⟩ raw[5].getArgs
   | ``dTypedef =>
     let name : Ident := ⟨raw[2]⟩
     return #[← `(command| public abbrev $name := $(← transType ⟨raw[1]⟩)),
@@ -1223,7 +1223,8 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
   | ``dTypedefStruct =>
     unless firstAtom? raw[1] == some "lean" do
       Macro.throwUnsupported
-    if firstAtom? raw[2] == some "union" then Macro.throwErrorAt raw[2] "a `lean union` is not supported; use `union`"
+    if firstAtom? raw[2] == some "union" then
+      Macro.throwErrorAt raw[2] "declare a `lean union` as `lean union Name { ... };`, without `typedef`"
     let name : Ident := ⟨raw[7]⟩
     return (← transStruct name (raw[5].getArgs.map parseField)) ++ (← tagAlias raw[3] name)
   | ``dConst =>

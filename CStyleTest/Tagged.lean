@@ -6,7 +6,7 @@ meta import CStyle
 
 /-! Tagged unions: a value is one of several variants, and `switch` says which. -/
 
-lean tagged union Shape {
+lean union Shape {
   Circle { double r; };
   Rect { double w; double h; };
   Empty;
@@ -38,7 +38,7 @@ static double make() {
 
 #guard make == 12.0 + 9.0 + 0.0
 
-lean tagged union Token {
+lean union Token {
   Num { int64_t value; };
   Op { char symbol; };
 };
@@ -129,3 +129,18 @@ static uint32_t items() {
 /-- Writing a variant sets the tag to the variant's own. -/
 theorem value_tag (s : Value) (p : Value.Int.Payload) : (s.modify_Int fun _ => p).tag = p.tag := by simp
 theorem item_tag (s : Item) (p : Item.Pair.Payload) : (s.modify_Pair fun _ => p).tag = p.tag := by simp
+
+-- Variants without members only: a `lean union`, not a C union of unnamed members.
+lean union Light {
+  Red;
+  Green;
+};
+
+static int go(Light l) {
+  switch (l) {
+    case Green: return 1;
+    default: return 0;
+  }
+}
+
+#guard go .ofGreen == 1 && go .ofRed == 0
