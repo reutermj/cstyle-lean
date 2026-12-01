@@ -47,7 +47,8 @@ def build(ks, label, lean4, with_c):
   print(f"building {label}...", file=sys.stderr, flush=True)
   r = subprocess.run(cmd + targets, cwd=ROOT)
   if r.returncode:
-    print(f"warning: some {label} targets failed to build", file=sys.stderr)
+    # Bazel keeps the last binaries it built, so timing them would report stale numbers.
+    sys.exit(f"error: some {label} targets failed to build")
   bin_dir = os.path.join(ROOT, "bazel-bin", "bench")
   for kind, dest in [("lean", label)] + ([("c", "c")] if with_c else []):
     os.makedirs(os.path.join(OUT, dest), exist_ok=True)
