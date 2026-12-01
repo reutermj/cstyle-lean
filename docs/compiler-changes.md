@@ -118,6 +118,16 @@ reads it, and as a destination when it is returned updated (the callee writes th
 argument was when the caller's copy is dead, which the compiler knows, since values have no
 references to count). This is what makes 9 pay off for large arrays.
 
+### 14. Loops without a call per execution
+
+**Gap.** A loop is a recursive function, called once each time the loop runs. Inside another loop,
+the call keeps Clang from unrolling or vectorizing across both (float_newton 4×: C computes four
+square roots at once).
+
+**Change.** Emit workers and specializations used only in their module with internal linkage
+(`static`) instead of `LEAN_EXPORT`, so Clang inlines them, or compile a recursive function called
+once into its caller as a local loop.
+
 ### 15. Unboxed tuples of values
 
 **Gap.** Change 7 returns a tuple of scalars unboxed, but a loop whose state includes an unboxed
@@ -129,16 +139,6 @@ each time the loop runs.
 fields wherever they appear, not only as results. The fork's types are lowered by name, one
 representation per type; this needs a representation per instantiation (`Prod UInt32 S` and
 `Prod Nat Nat` differ), computed from the type arguments in the mono phase.
-
-### 14. Loops without a call per execution
-
-**Gap.** A loop is a recursive function, called once each time the loop runs. Inside another loop,
-the call keeps Clang from unrolling or vectorizing across both (float_newton 4×: C computes four
-square roots at once).
-
-**Change.** Emit workers and specializations used only in their module with internal linkage
-(`static`) instead of `LEAN_EXPORT`, so Clang inlines them, or compile a recursive function called
-once into its caller as a local loop.
 
 ## Control
 
