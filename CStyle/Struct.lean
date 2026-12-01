@@ -1930,6 +1930,83 @@ meta def memTerm : TermElabM Term := do
 /-- The address of a pointer, in bits. -/
 meta def bitAddr (p : Term) : TermElabM Term := `(8 * ($p).addr.toNat)
 
+/-! ## Fixed arrays
+
+A local array of scalars, `uint32_t a[256]`, is under a compiler with `@[unboxed_array]` a structure
+of its elements, `data : Array uint32_t` with `data.size = 256`, which that compiler keeps as their
+bytes, as C keeps the array, instead of an array object of boxed elements. Its meaning is the
+array. A structure is declared per element type and length a module uses. -/
+
+/-- The fixed array of `n` `elem`s, if `elem` is a scalar and the compiler supports them. -/
+meta def fixedArrayName? (elem : Expr) (n : Nat) : MetaM (Option Name) := do
+  unless isAttribute (← getEnv) `unboxed_array do return none
+  let .const c [] ← whnfR elem | return none
+  unless [``UInt8, ``UInt16, ``UInt32, ``UInt64, ``Int8, ``Int16, ``Int32, ``Int64, ``Float,
+      ``Float32, ``Bool].contains c do return none
+  if n == 0 then return none
+  return some ((← getMainModule) ++ Name.mkSimple s!"_cstyle_{c.toString.replace "." "_"}_{n}")
+
+/-- The value of the `Nat` term `t`, if Lean can compute it. -/
+meta def evalLength? (t : Term) : TermElabM (Option Nat) := do
+  let e ← elabTermEnsuringType t (some (mkConst ``Nat))
+  synthesizeSyntheticMVarsNoPostponing
+  let r ← withTransparency .all <| whnf (← instantiateMVars e)
+  return r.rawNatLit? <|> r.nat?
+
+/-- The fixed array a local array of `n` `elem`s is, if any. -/
+meta def localFixedArray? (elem n : Term) : TermElabM (Option Name) := do
+  let some k ← evalLength? n | return none
+  let some name ← fixedArrayName? (← elabType elem) k | return none
+  return if (← getEnv).contains name then some name else none
+
+/-- The fixed array whose value `e` is, if it is one. -/
+meta def fixedArrayOf? (e : Expr) : MetaM (Option Name) := do
+  let .const c [] ← whnfR (← instantiateMVars (← inferType e)) | return none
+  let cstyleArray := match c with | .str _ last => last.startsWith "_cstyle_" | _ => false
+  if isAttribute (← getEnv) `unboxed_array && cstyleArray &&
+      (← getEnv).contains (c ++ `get) then return some c
+  return none
+
+@[command_elab cFixedArrayCmd] meta def elabFixedArrayCmd : CommandElab := fun stx => do
+  let some (name, n) ← liftTermElabM do
+      let some n ← evalLength? ⟨stx[2]⟩ | return none
+      let some name ← fixedArrayName? (← elabType stx[1]) n | return none
+      return some (name, n)
+    | return
+  if (← getEnv).contains name then return
+  let id := mkIdent name
+  let ty : Term := ⟨stx[1]⟩
+  let nLit := Syntax.mkNumLit (toString n)
+  let sub (s : Name) := mkIdent (name ++ s)
+  elabCommand (← `(/-- $(mkDocComment s!"{n} elements, kept as their bytes."):docComment -/
+    @[unboxed_array] public structure $id where
+      data : Array $ty
+      size_eq : data.size = $nLit))
+  for cmd in #[
+      ← `(@[expose, inline] public def $(sub `get) (a : $id) (i : Nat) : $ty :=
+            if h : i < $nLit then a.data[i]'(by rw [a.size_eq]; exact h) else a.data[i]!),
+      ← `(@[expose, inline] public def $(sub `set) (a : $id) (i : Nat) (v : $ty) : $id :=
+            if h : i < $nLit then ⟨a.data.set i v (by rw [a.size_eq]; exact h), by simp [a.size_eq]⟩
+            else a),
+      ← `(@[expose, inline] public def $(sub `modify) (a : $id) (i : Nat) (f : $ty → $ty) : $id :=
+            a.set i (f (a.get i))),
+      ← `(@[expose, inline] public def $(sub `ofArray) (xs : Array $ty) : $id :=
+            ⟨Array.ofFn (n := $nLit) fun j => xs[j.val]?.getD default, by simp⟩),
+      ← `(public instance : Inhabited $id := ⟨$(sub `ofArray) #[]⟩),
+      ← `(public instance : Coe $id (Array $ty) := ⟨(·.data)⟩),
+      ← `(public instance : Coe (Array $ty) $id := ⟨$(sub `ofArray)⟩)] do
+    elabCommand cmd
+
+@[term_elab cArrTy] meta def elabCArrTy : TermElab := fun stx _ => do
+  match ← localFixedArray? ⟨stx[1]⟩ ⟨stx[2]⟩ with
+  | some name => return mkConst name
+  | none => elabType (← `(Array $(⟨stx[1]⟩)))
+
+@[term_elab cArrMk] meta def elabCArrMk : TermElab := fun stx expected? => do
+  match ← localFixedArray? ⟨stx[1]⟩ ⟨stx[2]⟩ with
+  | some name => elabTermEnsuringType (← `($(mkIdent (name ++ `ofArray)) $(⟨stx[3]⟩))) expected?
+  | none => elabTermEnsuringType stx[3] expected?
+
 mutual
 
 /-- The value `p` points to, with the steps applied. A member of a struct is read by itself. -/
@@ -1971,7 +2048,10 @@ meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr
     return ← elabPathRead (← elabTerm (← readPlace s place) none) rest
   match steps with
   | .field f :: rest => elabPathRead (← elabTerm (← `($s |>.$f:ident)) none) rest
-  | .index i :: rest => elabPathRead (← elabTerm (← `($s[$i]!)) none) rest
+  | .index i :: rest =>
+    if let some arr ← fixedArrayOf? base then
+      return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `get)) $s $i)) none) rest
+    elabPathRead (← elabTerm (← `($s[$i]!)) none) rest
   | .deref :: rest => elabPathRead base rest
   | [] => return base
 
@@ -2052,7 +2132,9 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
     | [] => throwError "empty path"
   let part ← match step with
     | .field f => `($s |>.$f:ident)
-    | .index i => `($s[$i]!)
+    | .index i =>
+      if let some arr ← fixedArrayOf? base then `($(mkIdent (arr ++ `get)) $s $i)
+      else `($s[$i]!)
     | .deref => return ← elabPathUpdate base rest g
   let partTy ← inferType (← elabTerm part none)
   let h ← withLocalDeclD `x partTy fun x => do
