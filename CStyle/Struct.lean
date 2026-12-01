@@ -318,85 +318,21 @@ meta def conjParts (h : Ident) (n : Nat) : CommandElabM (Array Term) := do
       rest ← `($rest |>.2)
   return out
 
-/-- `@[simp]` lemmas that setting a member changes it as written; `addDisjointLemmas` adds that it
-changes no other member. -/
-meta def memberLemmas (name : Ident) (gs : Array GMember) : CommandElabM (Array (TSyntax `command)) := do
-  let mut cmds := #[]
-  for gx in gs do
-    let bound ← `(bnd s.wf.1 $(gx.bitsId) rfl)
-    let x := gx.x
-    let lemmaName := mkIdentFrom name (name.getId ++ .mkSimple s!"{gx.m.name}_modify_{gx.m.name}")
-    if gx.m.isBitField then
-      let w := numLit gx.m.bits
-      cmds := cmds.push (← `(@[simp] public theorem $lemmaName (s : $name) (f : $(gx.ty) → $(gx.ty)) :
-          (s |>.$(modifyName x):ident f |>.$x:ident) =
-            CBitField.ofBits (Nat.toUInt64 $w) (CBitField.toBits (f (s |>.$x:ident)) &&& lowBits (Nat.toUInt64 $w)) :=
-          bitsValue_read_write $w _ _ (by decide) (by decide) s.storage $(gx.off) _ $bound))
-    else if gx.faith.isNone then
-      pure ()
-    else if let some n := gx.m.count then
-      cmds := cmds.push (← `(@[simp] public theorem $lemmaName (s : $name) (f : $(gx.ty) → $(gx.ty))
-          (h : (f (s |>.$x:ident)).size = $(numLit n)) :
-          (s |>.$(modifyName x):ident f |>.$x:ident) = f (s |>.$x:ident) :=
-          arrayValue_read_write _ FramedCValue.framed LawfulCValue.roundTrip $(numLit n)
-            s.storage $(gx.off) _ h (arr_bnd s.wf.1 $(gx.ebitsId) rfl)))
-    else
-      cmds := cmds.push (← `(@[simp] public theorem $lemmaName (s : $name) (f : $(gx.ty) → $(gx.ty)) :
-          (s |>.$(modifyName x):ident f |>.$x:ident) = f (s |>.$x:ident) :=
-          LawfulCValue.roundTrip s.storage $(gx.off) _ $bound))
-    if let some n := gx.m.count then
-      let sizeName := mkIdentFrom name (name.getId ++ .mkSimple s!"{gx.m.name}_size")
-      cmds := cmds.push (← `(@[simp] public theorem $sizeName (s : $name) :
-          (s |>.$x:ident).size = $(numLit n) := arrayValue_size _ _ _ _))
-  return cmds
-
 /-- Extensionality, and the facts that make the struct a faithful member of other structs. -/
-meta def extDecls (name : Ident) (gs : Array GMember) (storage : Term) (wfName : Ident)
+meta def extDecls (name : Ident) (gs : Array GMember) (storage : Term)
     (wfZero : Ident) (small : Bool) (sizeLit bitsLit : NumLit)
-    (backingLean : String) (inMember : Term) (inMemberName : Ident) :
+    (backingLean : String) (inMemberName : Ident) :
     CommandElabM (Array (TSyntax `command) × Array (TSyntax `command)) := do
   let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
   let storageExt := sub "storage_ext"
   let ext := sub "ext"
   let castSelf := sub "cast_self"
-  let st := mkIdent `st
-  let st' := mkIdent `st'
-  let j := mkIdent `j
-  let hcap := mkIdent `hcap
-  let hcap' := mkIdent `hcap'
-  let hpad := mkIdent `hpad
-  let hpad' := mkIdent `hpad'
-  let hs := gs.mapIdx fun i _ => mkIdent (.mkSimple s!"h{i}")
-  let hs' := gs.mapIdx fun i _ => mkIdent (.mkSimple s!"h{i}'")
   let es := gs.mapIdx fun i _ => mkIdent (.mkSimple s!"e{i}")
   let cgs := gs.zipIdx.filter (·.1.hasConj)
-  let pat ← mkTuple (#[(⟨hcap.raw⟩ : Term), ⟨hpad.raw⟩] ++ cgs.map fun (_, i) => ⟨hs[i]!.raw⟩)
-  let pat' ← mkTuple (#[(⟨hcap'.raw⟩ : Term), ⟨hpad'.raw⟩] ++ cgs.map fun (_, i) => ⟨hs'[i]!.raw⟩)
-  -- That member `i` is canonical: from the invariant, or whatever its bits.
-  let canon (g : GMember) (h st hcap : Ident) : CommandElabM Term :=
-    if g.hasConj then pure h else `($(g.canonId) $st $hcap)
-  -- Bit `j`: inside some member, from its canonical bits; otherwise padding.
-  let proofs ← gs.zipIdx.mapM fun (g, i) =>
-    match g.m.count with
-    | some _ => do `(bits_eq_known_elem $(g.ef) $hcap $hcap' $(g.ebitsId) rfl
-        $(← canon g hs[i]! st hcap) $(← canon g hs'[i]! st' hcap') $(es[i]!) $j hm)
-    | none => do `(bits_eq_known $(g.framed) $hcap $hcap' $(g.bitsId) rfl
-        $(← canon g hs[i]! st hcap) $(← canon g hs'[i]! st' hcap') $(es[i]!) $j hm)
-  let some last := proofs.back? | throwError "a struct needs a member"
-  let inMemberCase ← proofs.pop.foldrM (init := ← `(fun hm => $last))
-    fun p acc => `(fun hm => Or.elim hm (fun hm => $p) $acc)
-  let eqBinders ← gs.zipIdx.mapM fun (g, i) =>
-    `(Lean.Parser.Term.bracketedBinderF| ($(es[i]!) : ($(g.val)).read $st $(g.off) = ($(g.val)).read $st' $(g.off)))
   let sBinders ← gs.zipIdx.mapM fun (g, i) =>
     `(Lean.Parser.Term.bracketedBinderF| ($(es[i]!) : (s |>.$(g.x):ident) = (t |>.$(g.x):ident)))
+  -- `storage_ext` is built by `addStorageExt`.
   let mut cmds := #[
-    ← `(public theorem $storageExt ($st $st' : $storage) (h : $wfName $st) (h' : $wfName $st') $eqBinders* :
-          $st = $st' :=
-          match h, h' with
-          | $pat, $pat' => storage_eq (Eq.trans $hcap (Eq.symm $hcap')) fun $j:ident hj =>
-              have hj := Nat.lt_of_lt_of_eq hj $hcap
-              (Classical.em $inMember).elim $inMemberCase
-                fun hm => ($hpad $j hj hm).trans ($hpad' $j hj hm).symm),
     -- Not `@[ext]`: deriving `ext_iff` from it unfolds the members' bit operations.
     ← `(public theorem $ext (s t : $name) $sBinders* : s = t := by
           obtain ⟨a, hs⟩ := s
@@ -677,6 +613,38 @@ meta def orRfl (left : Bool) : Expr → MetaM Expr := fun ty => do
   return if left then mkApp3 (Lean.mkConst ``Or.inl) a b refl
     else mkApp3 (Lean.mkConst ``Or.inr) a b refl
 
+/-- The conjuncts of `wf` (a struct's `WF`, a `fun st => a ∧ b ∧ ...` of `parts` conjuncts)
+applied to `st`: `(a, b)` for each `a ∧ b`, and the last conjunct. -/
+meta def wfConjs (wf st : Expr) (parts : Nat) : Array (Expr × Expr) × Expr := Id.run do
+  let mut t := wf.beta #[st]
+  let mut out := #[]
+  for _ in [0:parts - 1] do
+    out := out.push (t.appFn!.appArg!, t.appArg!)
+    t := t.appArg!
+  return (out, t)
+
+/-- Proofs of the conjuncts of `wf st` from `h : wf st`. -/
+meta def wfHyps (wf st h : Expr) (parts : Nat) : Array Expr := Id.run do
+  let (pairs, _) := wfConjs wf st parts
+  let mut out := #[]
+  let mut rest := h
+  for (a, b) in pairs do
+    out := out.push (mkApp3 (Lean.mkConst ``And.left) a b rest)
+    rest := mkApp3 (Lean.mkConst ``And.right) a b rest
+  return out.push rest
+
+/-- The disjuncts of `S.InMember j` (`a ∨ b ∨ ...`, one per member): `(a, rest)` for each `a ∨
+rest`, and the last. -/
+meta def inMemberDisjuncts (inMemberJ : Expr) : MetaM (Array (Expr × Expr) × Expr) := do
+  let some unfolded ← unfoldDefinition? inMemberJ | throwError "cannot unfold {inMemberJ}"
+  let mut t := unfolded.headBeta
+  let mut out := #[]
+  while true do
+    let some (a, b) := t.app2? ``Or | break
+    out := out.push (a, b)
+    t := b
+  return (out, t)
+
 /-- A member's `CValue` terms, read off the lemmas `memberFacts` declared. -/
 structure MInfo where
   g : GMember
@@ -703,6 +671,75 @@ structure EWriter where
   width : Nat
   /-- For element `i` (`hi : i < n`) of an array: `i`, `hi` and `n`. -/
   elem : Option (Expr × Expr × Nat) := none
+
+/-- The `@[simp]` lemmas that setting a member changes it as written, `S.x_modify_x`, and that an
+array member keeps its length, `S.xs_size`; built as terms like `addDisjointLemmas`. -/
+meta def addSelfLemmas (self : Name) (gs : Array GMember) (cap : Nat) : TermElabM Unit := do
+  let n (suffix : String) : Name := self ++ .mkSimple suffix
+  let lit (k : Nat) : Expr := mkNatLit k
+  let refl := mkApp2 (Lean.mkConst ``Eq.refl [1]) (Lean.mkConst ``Bool) (Lean.mkConst ``Bool.true)
+  let simpThm (name : Name) (type value : Expr) : TermElabM Unit := do
+    addDecl (.thmDecl { name, levelParams := [], type, value })
+    addSimpTheorem simpExtension name (post := true) (inv := false) .global (eval_prio default)
+  withLocalDeclD `s (Lean.mkConst self) fun s => do
+    let st := mkApp (Lean.mkConst (n "storage")) s
+    let σ ← inferType st
+    let hcap ← mkAppM ``And.left #[mkApp (Lean.mkConst (n "wf")) s]
+    for g in gs do
+      if g.faith.isNone && !g.m.isBitField then continue
+      let x := g.m.name
+      let get := Lean.mkConst (n x)
+      let ft ← inferType (Lean.mkConst (n s!"framed_{x}"))
+      let (α, c) := (ft.appFn!.appArg!, ft.appArg!)
+      let off := lit g.m.offset
+      let bound ← appNamed ``bnd [("σ", ex σ), ("α", ex α), ("c", ex c), ("st", ex st),
+        ("cap", ex (lit cap)), ("w", ex (lit (memberBits g.m))), ("hcap", ex hcap),
+        ("hw", ex (Lean.mkConst (n s!"bits_{x}"))), ("o", ex off), ("h", ex refl)]
+      withLocalDeclD `f (← mkArrow α α) fun f => do
+        let modified := mkApp get (mkApp2 (Lean.mkConst (n s!"modify_{x}")) s f)
+        let v := mkApp f (mkApp get s)
+        if g.m.isBitField then
+          let toBits ← mkAppOptM ``CBitField.toBits #[α, none]
+          let ofBits ← mkAppOptM ``CBitField.ofBits #[α, none]
+          let wUInt ← mkAppM ``Nat.toUInt64 #[lit g.m.bits]
+          let proof ← appNamed ``bitsValue_read_write [("α", ex α), ("w", ex (lit g.m.bits)),
+            ("enc", ex toBits), ("dec", ex (mkApp ofBits wUInt)),
+            ("h0", ex (mkApp3 (Lean.mkConst ``Nat.le_of_ble_eq_true) (lit 1) (lit g.m.bits) refl)),
+            ("h", ex (mkApp3 (Lean.mkConst ``Nat.le_of_ble_eq_true) (lit g.m.bits) (lit 64) refl)),
+            ("σ", ex σ), ("st", ex st), ("o", ex off), ("v", ex v), ("hb", ex bound)]
+          let some (_, _, rhs) := (← instantiateMVars (← inferType proof)).eq? | throwError "not an Eq"
+          simpThm (n s!"{x}_modify_{x}") (← mkForallFVars #[s, f] (← mkEq modified rhs))
+            (← mkLambdaFVars #[s, f] proof)
+        else if let some k := g.m.count then
+          let ebits := Lean.mkConst (n s!"ebits_{x}")
+          let lhs := (← inferType ebits).appFn!.appArg!
+          let (elemTy, ev) := (lhs.appFn!.appArg!, lhs.appArg!)
+          withLocalDeclD `h (← mkEq (← mkAppM ``Array.size #[v]) (lit k)) fun h => do
+            let arrBound ← appNamed ``arr_bnd [("σ", ex σ), ("α", ex elemTy), ("c", ex ev),
+              ("st", ex st), ("cap", ex (lit cap)), ("w", ex (lit g.m.bits)), ("hcap", ex hcap),
+              ("hw", ex ebits), ("o", ex off), ("n", ex (lit k)), ("h", ex refl)]
+            let proof ← appNamed ``arrayValue_read_write [("α", ex elemTy), ("c", ex ev),
+              ("hc", ex (← mkAppOptM ``FramedCValue.framed #[elemTy, ev, none])),
+              ("hrt", ex (← mkAppOptM ``LawfulCValue.roundTrip #[elemTy, ev, none])),
+              ("n", ex (lit k)), ("σ", ex σ), ("st", ex st), ("o", ex off), ("xs", ex v),
+              ("hxs", ex h), ("hb", ex arrBound)]
+            simpThm (n s!"{x}_modify_{x}") (← mkForallFVars #[s, f, h] (← mkEq modified v))
+              (← mkLambdaFVars #[s, f, h] proof)
+        else
+          let roundTrip ← mkAppOptM ``LawfulCValue.roundTrip #[α, c, none]
+          let inst ← synthInstance (mkApp (Lean.mkConst ``CStorage) σ)
+          let lawful ← synthInstance (mkApp2 (Lean.mkConst ``LawfulCStorage) σ inst)
+          let proof := mkAppN roundTrip #[σ, inst, lawful, st, off, v, bound]
+          simpThm (n s!"{x}_modify_{x}") (← mkForallFVars #[s, f] (← mkEq modified v))
+            (← mkLambdaFVars #[s, f] proof)
+      if let some k := g.m.count then
+        let ebits := Lean.mkConst (n s!"ebits_{x}")
+        let lhs := (← inferType ebits).appFn!.appArg!
+        let (elemTy, ev) := (lhs.appFn!.appArg!, lhs.appArg!)
+        let proof ← appNamed ``arrayValue_size [("α", ex elemTy), ("c", ex ev), ("n", ex (lit k)),
+          ("σ", ex σ), ("st", ex st), ("o", ex off)]
+        simpThm (n s!"{x}_size") (← mkForallFVars #[s] (← mkEq (← mkAppM ``Array.size #[mkApp get s]) (lit k)))
+          (← mkLambdaFVars #[s] proof)
 
 /-- The facts about each member that the generated proofs share: `S.bits_x`, `S.framed_x`, for an
 array `S.ebits_x`, for a covered member `S.stable_x`, and for one canonical whatever its bits
@@ -798,26 +835,11 @@ meta def addWfSets (self : Name) (gs : Array GMember) (cap : Nat) : TermElabM Un
   let infoAt (i : Nat) : MetaM MInfo := do
     let some mi := infos[i]? | throwError "no member {i}"
     return mi
-  -- The conjuncts of `WF st`, as `(a, b)` for each `a ∧ b`, and the last.
-  let conjs (st : Expr) : Array (Expr × Expr) × Expr := Id.run do
-    let mut t := wfVal.beta #[st]
-    let mut out := #[]
-    for _ in [0:parts - 1] do
-      out := out.push (t.appFn!.appArg!, t.appArg!)
-      t := t.appArg!
-    return (out, t)
   let andIntro (st : Expr) (proofs : Array Expr) : Expr :=
-    let (pairs, _) := conjs st
+    let (pairs, _) := wfConjs wfVal st parts
     pairs.zipIdx.foldr (init := proofs.back!) fun ((a, b), i) acc =>
       mkApp4 (Lean.mkConst ``And.intro) a b proofs[i]! acc
-  let hyps (st h : Expr) : Array Expr := Id.run do
-    let (pairs, _) := conjs st
-    let mut out := #[]
-    let mut rest := h
-    for (a, b) in pairs do
-      out := out.push (mkApp3 (Lean.mkConst ``And.left) a b rest)
-      rest := mkApp3 (Lean.mkConst ``And.right) a b rest
-    return out.push rest
+  let hyps (st h : Expr) : Array Expr := wfHyps wfVal st h parts
   -- `hP`: bits in `[o, o + w)` lie in member `k`, the `k`th disjunct of `S.InMember`.
   let inThis (k : Nat) : Expr → MetaM Expr := fun ty => forallTelescope ty fun xs body => do
     let some unfolded ← unfoldDefinition? body | throwError "cannot unfold {body}"
@@ -970,6 +992,88 @@ meta def addWfSets (self : Name) (gs : Array GMember) (cap : Nat) : TermElabM Un
         let value ← mkLambdaFVars #[st, h, iE, hi, v] (andIntro written proofs)
         addDecl (.thmDecl { name := n s!"wf_setElem_{g.m.name}", levelParams := [], type, value })
 
+/-- `S.storage_ext`: well-formed storages whose members read the same are equal. Bit `j` lies in
+some member, whose canonical bits agree, or is padding, zero in both. Built as a term. -/
+meta def addStorageExt (self : Name) (gs : Array GMember) (cap : Nat) : TermElabM Unit := do
+  let n (suffix : String) : Name := self ++ .mkSimple suffix
+  let lit (k : Nat) : Expr := mkNatLit k
+  let refl := mkApp2 (Lean.mkConst ``Eq.refl [1]) (Lean.mkConst ``Bool) (Lean.mkConst ``Bool.true)
+  let σ := (← inferType (Lean.mkConst (n "storage"))).bindingBody!
+  let inst ← synthInstance (mkApp (Lean.mkConst ``CStorage) σ)
+  let wf := Lean.mkConst (n "WF")
+  let wfVal := (← getConstInfo (n "WF")).value!
+  let cgs := gs.zipIdx.filter (·.1.hasConj)
+  let parts := 2 + cgs.size
+  -- Each member's type, `CValue`, and for an array the element's.
+  let values ← gs.mapM fun g => do
+    let ft ← inferType (Lean.mkConst (n s!"framed_{g.m.name}"))
+    let elem ← if g.m.count.isSome then do
+        let lhs := (← inferType (Lean.mkConst (n s!"ebits_{g.m.name}"))).appFn!.appArg!
+        pure (some (lhs.appFn!.appArg!, lhs.appArg!))
+      else pure none
+    return (ft.appFn!.appArg!, ft.appArg!, elem)
+  withLocalDeclD `st σ fun st => withLocalDeclD `st' σ fun st' => do
+  withLocalDeclD `h (mkApp wf st) fun h => withLocalDeclD `h' (mkApp wf st') fun h' => do
+    let read (α c s : Expr) (o : Nat) := mkAppN (Lean.mkConst ``CValue.read) #[α, c, σ, inst, s, lit o]
+    let eqTypes ← gs.zipIdx.mapM fun (g, i) => do
+      let (α, c, _) := values[i]!
+      mkEq (read α c st g.m.offset) (read α c st' g.m.offset)
+    withLocalDeclsDND (eqTypes.mapIdx fun i t => (Name.mkSimple s!"e{i}", t)) fun es => do
+      let hs := wfHyps wfVal st h parts
+      let hs' := wfHyps wfVal st' h' parts
+      let (hcap, hpad, hcap', hpad') := (hs[0]!, hs[1]!, hs'[0]!, hs'[1]!)
+      -- That member `i` is canonical in `s`: from the invariant, or whatever its bits.
+      let canon (g : GMember) (i : Nat) (s hcap : Expr) (hs : Array Expr) : Expr :=
+        match cgs.findIdx? (·.2 == i) with
+        | some k => hs[2 + k]!
+        | none => mkApp2 (Lean.mkConst (n s!"canon_{g.m.name}")) s hcap
+      let body ← withLocalDeclD `j (Lean.mkConst ``Nat) fun j => do
+        withLocalDeclD `hj (← mkLt j (← mkAppOptM ``capacity #[σ, inst, none, st])) fun hj => do
+          let hjCap ← mkAppM ``Nat.lt_of_lt_of_eq #[hj, hcap]
+          let inMemberJ := mkApp (Lean.mkConst (n "InMember")) j
+          let (disjuncts, lastDisjunct) ← inMemberDisjuncts inMemberJ
+          let memberProof (g : GMember) (i : Nat) (hm : Expr) : MetaM Expr := do
+            let (α, c, elem) := values[i]!
+            let common := [("σ", ex σ), ("st", ex st), ("st'", ex st'), ("cap", ex (lit cap)),
+              ("o", ex (lit g.m.offset)), ("hcap", ex hcap), ("hcap'", ex hcap'), ("hb", ex refl),
+              ("h", ex (canon g i st hcap hs)), ("h'", ex (canon g i st' hcap' hs')), ("hv", ex es[i]!),
+              ("j", ex j), ("hj", ex hm)]
+            match g.m.count, elem with
+            | some k, some (elemTy, ev) =>
+              appNamed ``bits_eq_known_elem (common ++ [("α", ex elemTy), ("c", ex ev),
+                ("hc", ex (← mkAppOptM ``FramedCValue.framed #[elemTy, ev, none])),
+                ("w", ex (lit g.m.bits)), ("n", ex (lit k)),
+                ("hw", ex (Lean.mkConst (n s!"ebits_{g.m.name}")))])
+            | _, _ =>
+              appNamed ``bits_eq_known (common ++ [("α", ex α), ("c", ex c),
+                ("hc", ex (Lean.mkConst (n s!"framed_{g.m.name}"))), ("w", ex (lit (memberBits g.m))),
+                ("hw", ex (Lean.mkConst (n s!"bits_{g.m.name}")))])
+          let goal ← mkEq (← mkAppOptM ``CStorage.readBits #[σ, inst, st, j, lit 1])
+            (← mkAppOptM ``CStorage.readBits #[σ, inst, st', j, lit 1])
+          -- Peel the disjuncts: member 0, else member 1, ...
+          let some lastMember := gs.back? | throwError "a struct needs a member"
+          let mut inMember ← withLocalDeclD `hm lastDisjunct fun hm => do
+            mkLambdaFVars #[hm] (← memberProof lastMember (gs.size - 1) hm)
+          for (((a, b), i), g) in disjuncts.zipIdx.reverse.zip gs.pop.reverse do
+            let rest := inMember
+            inMember ← withLocalDeclD `hm (mkApp2 (Lean.mkConst ``Or) a b) fun hm => do
+              let left ← withLocalDeclD `ha a fun ha => do mkLambdaFVars #[ha] (← memberProof g i ha)
+              mkLambdaFVars #[hm] (mkApp6 (Lean.mkConst ``Or.elim) a b goal hm left rest)
+          let notIn ← mkAppM ``Not #[inMemberJ]
+          let padding ← withLocalDeclD `hm notIn fun hm => do
+            let p := mkApp3 hpad j hjCap hm
+            let p' := mkApp3 hpad' j hjCap hm
+            mkLambdaFVars #[hm] (← mkEqTrans p (← mkEqSymm p'))
+          let em := mkApp (Lean.mkConst ``Classical.em) inMemberJ
+          mkLambdaFVars #[j, hj] (mkApp6 (Lean.mkConst ``Or.elim) inMemberJ notIn goal em inMember padding)
+      let capEq ← mkEqTrans hcap (← mkEqSymm hcap')
+      let proof ← appNamed ``storage_eq [("σ", ex σ), ("st", ex st), ("st'", ex st'),
+        ("hcap", ex capEq), ("h", ex body)]
+      let xs := #[st, st', h, h'] ++ es
+      let type ← mkForallFVars xs (← mkEq st st')
+      let value ← mkLambdaFVars xs proof
+      addDecl (.thmDecl { name := n "storage_ext", levelParams := [], type, value })
+
 /-- The struct's definitions and proofs. -/
 meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     (typedef : Option (Option Ident) := none) : CommandElabM Unit := do
@@ -1103,13 +1207,15 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
               (fun a => CCast.cast (ByteArray.mk a))),
       ← `(public instance : FramedCValue $name :=
             ⟨mapValue_framed _ (arrayValue_framed _ FramedCValue.framed $sizeLit (by decide)) _ _⟩)]
-  cmds := cmds ++ (← memberLemmas name gs)
   elabAll cmds
-  liftTermElabM <| addDisjointLemmas self gs cap
+  liftTermElabM do
+    addSelfLemmas self gs cap
+    addDisjointLemmas self gs cap
   cmds := #[]
   if allFaithful then
-    let (beforeCast, afterCast) ← extDecls name gs storage wfName wfZero small sizeLit
-      bitsLit backingLean inMember inMemberName
+    let (beforeCast, afterCast) ← extDecls name gs storage wfZero small sizeLit
+      bitsLit backingLean inMemberName
+    liftTermElabM <| addStorageExt self gs cap
     elabAll beforeCast
     liftTermElabM <| addCastSelf self gs
     cmds := cmds ++ afterCast
