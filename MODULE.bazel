@@ -8,7 +8,7 @@ bazel_dep(name = "rules_cc", version = "0.2.28")
 bazel_dep(name = "rules_lean")
 git_override(
     module_name = "rules_lean",
-    commit = "80e5ac8b67663f14db3dd1fd069dd23aef66c964",
+    commit = "6187d2883a138cbb1634a1753e67191159629909",
     remote = "https://github.com/reutermj/rules_lean",
 )
 
