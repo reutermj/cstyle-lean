@@ -82,3 +82,50 @@ static int nested() {
 }
 
 #guard nested == 14
+
+/-! Tagged unions with C's layout: each variant is a struct that starts with the tag. -/
+
+-- A 2-bit tag sharing its word with 62-bit members: 8 bytes in all.
+tagged union Value {
+  uint64_t tag : 2;
+  Int { int64_t v : 62; };
+  Ptr { uint64_t addr : 62; };
+  Nil;
+};
+
+-- Without a tag line the tag is a `uint8_t`.
+tagged union Item {
+  Circle { double r; };
+  Pair { uint8_t a; uint32_t b; };
+};
+
+static int64_t get(Value x) {
+  switch (x) {
+    case Int: return x.Int.v;
+    case Ptr: return (int64_t)x.Ptr.addr;
+    default: return 0;
+  }
+}
+
+static int64_t values() {
+  Value a = { .Int = { .v = -5 } };
+  Value b = { .Ptr = { .addr = 7 } };
+  Value c = { .tag = Value_Nil_tag };
+  return get(a) + get(b) + get(c) + (int64_t)b.tag;
+}
+
+static uint32_t items() {
+  Item i = { .Pair = { .a = 3, .b = 40 } };
+  uint32_t n = i.Pair.b + (uint32_t)i.Pair.a + (uint32_t)i.tag;
+  i.Circle.r = 1.0;
+  return n;
+}
+
+#guard values == -5 + 7 + 0 + 1
+#guard items == 44
+#guard CStyle.sizeOf Value == 8
+#guard CStyle.sizeOf Item == 16
+
+/-- Writing a variant sets the tag to the variant's own. -/
+theorem value_tag (s : Value) (p : Value.Int.Payload) : (s.modify_Int fun _ => p).tag = p.tag := by simp
+theorem item_tag (s : Item) (p : Item.Pair.Payload) : (s.modify_Pair fun _ => p).tag = p.tag := by simp

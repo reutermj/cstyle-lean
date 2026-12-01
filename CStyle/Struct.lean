@@ -185,7 +185,7 @@ meta def cLayout (packed : Bool) (fields : Array Field) (self : Name := .anonymo
     let unitAlign := if packed then 1 else t.align
     match f.width with
     | some w =>
-      if union then throwErrorAt w "a union member cannot be a bit field"
+      if union then offset := 0
       let width := w.getNat
       unless t.isInteger && t.cType != "size_t" && t.cType != "ssize_t" && !t.cType.startsWith "struct" && !t.cType.startsWith "union" do
         throwErrorAt f.type "a bit field must have an integer or `bool` type"
@@ -202,6 +202,9 @@ meta def cLayout (packed : Bool) (fields : Array Field) (self : Name := .anonymo
         -- An unnamed bit field is padding and does not affect alignment.
         align := max align unitAlign
       offset := offset + width
+      if union then
+        unionBits := max unionBits offset
+        offset := 0
     | none =>
       let some x := f.name | throwErrorAt f.ref "a member needs a name"
       let count ← f.size.mapM fun
@@ -449,7 +452,8 @@ meta partial def valueMask (env : Environment) (l : Layout) : Nat :=
 /-- The C side: the declaration, conversions, and a check of each member's position. -/
 meta def cSide (name : Ident) (kw cName : String) (isTypedef : Bool) (small : Bool) (size : Nat)
     (backingC : String)
-    (storage zero : Term) (layout : Layout) (members : Array (Member × String)) (packed : Bool) :
+    (storage zero : Term) (layout : Layout) (members : Array (Member × String)) (packed : Bool)
+    (extraC : String := "") :
     CommandElabM (Array (TSyntax `command)) := do
   let sizeLit := numLit size
   let bytesOf := mkIdentFrom name (name.getId ++ `cBytes)
@@ -501,7 +505,7 @@ static inline lean_obj_res {fn}_to_lean({kw} {cName} s) \{
 }{closing}
 
 _Static_assert(sizeof({kw} {cName}) == {size}, \"{kw} {cName}: size differs from Lean's layout\");
-
+{extraC}
 {convert}"
   let declName := mkIdentFrom name (name.getId ++ `cDecl)
   cmds := cmds.push (← `(public def $declName : String := $(Syntax.mkStrLit cDecl)))
@@ -1080,7 +1084,8 @@ meta def addAboveLemma (self : Name) (gs : Array GMember) (b : Nat) : TermElabM 
 
 /-- The struct's definitions and proofs. -/
 meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
-    (typedef : Option (Option Ident) := none) (union := false) : CommandElabM Unit := do
+    (typedef : Option (Option Ident) := none) (union := false) (cTag : Option String := none)
+    (extraC : String := "") : CommandElabM Unit := do
   let self := (← getCurrNamespace) ++ name.getId
   let selfNames := name.getId :: (match typedef with | some (some t) => [t.getId] | _ => [])
   let (layout, members) ← cLayout packed fields self selfNames union
@@ -1093,9 +1098,10 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     if reserved.contains m.name then
       throwErrorAt name "member `{m.name}` of `{name.getId}` has a name CStyle uses for the struct's own declarations; rename the member"
   -- C names: the struct's tag, and how C code spells the type.
-  let tag := match typedef with
-    | some (some t) => t.getId.getString!
-    | _ => name.getId.getString!
+  let tag := match cTag, typedef with
+    | some t, _ => t
+    | none, some (some t) => t.getId.getString!
+    | none, _ => name.getId.getString!
   let layout := { layout with
     cType := if typedef.isSome then name.getId.getString! else s!"{kw} {tag}" }
   let size := layout.size
@@ -1257,7 +1263,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   let layoutName := sub "cLayout"
   cmds := cmds.push (← `(@[expose] public def $layoutName : String := $(Syntax.mkStrLit layout.encode)))
   cmds := cmds ++ (← cSide name kw tag (typedef.isSome) small size backingC storage zero layout members
-    packed)
+    packed extraC)
   -- `T *` for this struct is a `Ptr` to its name.
   cmds := cmds.push (← `(public instance : Pointee $(quote self) $name := ⟨⟩))
   if let some (some t) := typedef then
@@ -1279,6 +1285,80 @@ where
     let some last := ts.back? | `(False)
     ts.pop.foldrM (fun t acc => `($t ∨ $acc)) last
 
+/-- The capacity in bits of the storage of a struct of `size` bytes. -/
+meta def capacityOf (size : Nat) : Nat :=
+  if size ≤ 1 then 8 else if size ≤ 2 then 16 else if size ≤ 4 then 32 else if size ≤ 8 then 64
+  else 8 * size
+
+/-- `tagged union T { [tag line] A { ... }; B; };`: each variant is a struct with C's layout,
+`T.A.Payload`, whose first member is the tag, and `T` is the union of the tag and those structs, as the
+C header declares it. A bit-field tag shares its word with the members after it. -/
+meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array Syntax) :
+    CommandElabM Unit := do
+  if variants.isEmpty then throwErrorAt name "a tagged union needs a variant"
+  let cName := name.getId.getString!
+  let tagField : Field := match tagLine with
+    | some t => mkField t ⟨t[0]⟩ (mkIdentFrom t[1] `tag)
+        (if t[2].getNumArgs == 2 then some ⟨t[2][1]⟩ else none)
+    | none => mkField name ⟨Syntax.node .none ``tyName #[mkIdent `uint8_t]⟩ (mkIdentFrom name `tag)
+  let tagType ← memberType tagField.type
+  unless tagType.isInteger && tagType.cType != "bool" do
+    throwErrorAt tagField.type "a tag must be an integer"
+  let tagBits := match tagField.width with
+    | some w => w.getNat
+    | none => tagType.bits
+  if variants.size > 2 ^ tagBits then
+    throwErrorAt tagField.type s!"{variants.size} variants need a tag of at least {Nat.log2 (variants.size - 1) + 1} bits"
+  let sub (s : String) : Ident := mkIdentFrom name (name.getId ++ s.toName)
+  -- The variants, each a struct starting with the tag.
+  for (v, k) in variants.zipIdx do
+    let x : Ident := ⟨v[0]⟩
+    if x.getId == `tag then throwErrorAt x "`tag` is the tag's name; rename the variant"
+    let fields := match optional? v[1] with
+      | some _ => v[1][1].getArgs.map parseField
+      | none => #[]
+    for f in fields do
+      if f.name.any (·.getId == `tag) then throwErrorAt f.ref "`tag` is the tag's name; rename the member"
+    let vName := mkIdentFrom x (name.getId ++ x.getId ++ `Payload)
+    elabCStruct vName false (#[tagField] ++ fields) (cTag := some s!"{cName}_{x.getId}")
+    elabCommand (← `(/-- The tag of this variant. -/
+      @[expose] public def $(mkIdentFrom x (vName.getId ++ `cTagValue)) : Nat := $(numLit k)))
+  -- The union, with an enum of the tags in its C declaration.
+  let enumC := "enum { " ++ ", ".intercalate (variants.toList.zipIdx.map fun (v, k) =>
+    s!"{cName}_{v[0].getId}_tag = {k}") ++ " };\n"
+  let members := #[tagField] ++ variants.map fun v =>
+    mkField v ⟨Syntax.node .none ``tyName #[mkIdent (name.getId ++ v[0].getId ++ `Payload)]⟩ ⟨v[0]⟩
+  elabCStruct name false members (typedef := some none) (union := true) (extraC := enumC)
+  let env ← getEnv
+  let self := (← getCurrNamespace) ++ name.getId
+  let some layout := getLayout? env self | throwError "no layout for {self}"
+  let tagTy ← typeTerm tagType.name
+  let cap := capacityOf layout.size
+  let mut cmds : Array (TSyntax `command) := #[
+    ← `(@[expose] public def $(sub "cVariants") : String :=
+        $(Syntax.mkStrLit (",".intercalate (variants.toList.map (·[0].getId.toString))))),]
+  for (v, k) in variants.zipIdx do
+    let x : Ident := ⟨v[0]⟩
+    let vName := mkIdentFrom x (name.getId ++ x.getId ++ `Payload)
+    cmds := cmds.push (← `(/-- The tag of variant `$x`, as the C header's enum names it. -/
+      public abbrev $(mkIdentFrom x (.mkSimple s!"{cName}_{x.getId}_tag")) : $tagTy := $(numLit k)))
+    -- After writing a variant, the tag reads that variant's tag.
+    let some vl := getLayout? env (self ++ x.getId ++ `Payload) | throwError "no layout for {x}"
+    let tw := numLit tagBits
+    let proof ← if vl.size ≤ 8 then
+        `(scalar_read_write_word $(numLit (8 * vl.size)) $tw $(numLit (capacityOf vl.size))
+            $(numLit cap) rfl rfl rfl rfl (fun t : $vName => t.storage) _ (fun _ _ => rfl)
+            (fun _ => rfl) s.storage s.wf.1 (f ($(sub x.getId.toString) s)))
+      else
+        `(scalar_read_write_bytes $(numLit vl.size) $tw $(numLit cap) rfl rfl rfl rfl
+            (fun t : $vName => t.storage) _ s.storage s.wf.1 (f ($(sub x.getId.toString) s))
+            ($(mkIdentFrom x (vName.getId ++ `storage_size)) _))
+    cmds := cmds.push (← `(@[simp] public theorem $(sub s!"tag_modify_{x.getId}") (s : $name)
+        (f : $vName → $vName) : ($(sub s!"modify_{x.getId}") s f).tag = (f ($(sub x.getId.toString) s)).tag := by
+      show (scalarValue $tw : CValue $tagTy).read _ 0 = (scalarValue $tw : CValue $tagTy).read _ 0
+      exact $proof))
+  for cmd in cmds do elabCommand cmd
+
 @[command_elab cdeclCmd] meta def elabCStructCmd : CommandElab := fun stx => do
   let d := stx[0]
   if d.isOfKind ``dStruct then
@@ -1288,6 +1368,8 @@ where
     let tag := (optional? d[3]).map (⟨·⟩)
     elabCStruct ⟨d[7]⟩ (firstAtom? d[1] == some "packed") (d[5].getArgs.map parseField) (some tag)
       (union := firstAtom? d[2] == some "union")
+  else if d.isOfKind ``dTagged then
+    elabCTagged ⟨d[3]⟩ (optional? d[5]) d[6].getArgs
   else throwUnsupportedSyntax
 
 /-! ## Member access -/

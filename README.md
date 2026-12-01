@@ -75,6 +75,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `union` | Every member at the first byte, so writing one reinterprets the others; see [Unions](#union-overlapping-members). |
 | `lean struct` | A Lean `structure`; see [Structs](#structs). |
 | `lean tagged union` | A Lean inductive type, one constructor per variant; see [Tagged unions](#tagged-unions). |
+| `tagged union` | C's layout: a union of one struct per variant, each starting with the tag, which may be a bit field; see [Tagged unions](#tagged-unions). |
 | `enum` | An `int32_t` type plus one constant per enumerator |
 | `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `packed`, `lean`, `enum`) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
 | `const T NAME = …;` at the top level | A `def` |
@@ -130,8 +131,8 @@ static uint32_t bits_of(float x) {
 
 A union is stored like a struct, and its members all start at the first byte; its size is its
 largest member's, rounded up to its alignment. A union can be `typedef`'d, `packed`, a member of a
-struct and shared with C. `{x}` initializes its first member, `{.f = x}` another. Members cannot
-be bit fields.
+struct and shared with C. `{x}` initializes its first member, `{.f = x}` another. A bit field
+member starts at bit 0, like every other member.
 
 Reading a member reinterprets the bytes, as C does: `bits_of(1.0f)` is `0x3f800000`. Each member
 reads back what was written to it (`(v.modify_f g).f = g v.f`), but writing one member changes the
@@ -167,7 +168,39 @@ as writing a C union's member makes it the active one. `s.tag` is the variant's 
 Proofs see the inductive type: `cases s` gives a goal per variant, and generated `@[simp]` lemmas
 say what each member and the tag read for each variant and after each write.
 
-A `tagged union` with C's layout, for sharing with C, is not supported yet.
+A `tagged union` has C's layout, so C code can share it. Each variant is a struct whose first
+member is the tag, `Value.Int.Payload` (in C `struct Value_Int`), and the tagged union is a C
+`union` of the tag and those structs. A tag line declares the tag; as a bit field it shares its
+word with the members after it:
+
+```c
+tagged union Value {
+  uint64_t tag : 2;
+  Int { int64_t v : 62; };
+  Ptr { uint64_t addr : 62; };
+  Nil;
+};
+```
+
+`Value` is 8 bytes. Without a tag line the tag is a `uint8_t`. The C header declares
+
+```c
+struct Value_Int { uint64_t tag : 2; int64_t v : 62; };
+/* ... */
+typedef union Value {
+  uint64_t tag : 2;
+  struct Value_Int Int;
+  struct Value_Ptr Ptr;
+  struct Value_Nil Nil;
+} Value;
+enum { Value_Int_tag = 0, Value_Ptr_tag = 1, Value_Nil_tag = 2 };
+```
+
+and Lean has the same `Value_Int_tag` constants. Members behave as in C: `v.Int.v = 1` writes
+that member only, and reading another variant's member reinterprets the bytes. An initializer
+naming a variant sets its tag, `Value v = { .Int = { .v = -5 } };`, and `switch (v)` takes
+variants as case labels. `(v.modify_Int f).tag = (f v.Int).tag` is a `@[simp]` lemma, so after
+writing a variant, proofs know which one `switch` takes.
 
 ### `lean struct`: a Lean structure
 

@@ -1760,6 +1760,116 @@ theorem bytes_copy_self {σ : Type} [CStorage σ] [LawfulCStorage σ] (n : Nat) 
     rw [hc.write_frame z 0 _ j 1 (by omega) (by omega) (by decide) (by decide) (by omega),
       hzpad j hj hnP, hxpad j hj hnP]
 
+/-! ## Tagged unions
+
+A tagged union is a union of structs that each start with the tag. Writing one of them puts that
+struct's bits in the union's storage, so the union's tag then reads the struct's tag. -/
+
+/-- Storages that agree on each bit of a range, even of different types, read it the same. -/
+theorem readBits_congr {σ τ : Type} [CStorage σ] [LawfulCStorage σ] [CStorage τ] [LawfulCStorage τ]
+    (X : σ) (Y : τ) (o w : Nat) (hw : w ≤ 64) (hX : o + w ≤ capacity X) (hY : o + w ≤ capacity Y)
+    (h : ∀ i, i < w → CStorage.readBits X (o + i) 1 = CStorage.readBits Y (o + i) 1) :
+    CStorage.readBits X o w = CStorage.readBits Y o w := by
+  apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  rw [LawfulCStorage.readBits_bit X o w i hw hX, LawfulCStorage.readBits_bit Y o w i hw hY]
+  by_cases hiw : i < w
+  · simp [hiw, h i hiw]
+  · simp [hiw]
+
+/-- Writing a struct stored in a word puts its bits in the storage. -/
+theorem bit_write_word {σ τ S : Type} [CStorage σ] [LawfulCStorage σ] [CStorage τ] [CBitField τ]
+    (B : Nat) (hB : B ≤ 64) (get : S → τ) (dec : UInt64 → S)
+    (hread : ∀ (x : τ) (j : Nat), CStorage.readBits x j 1 =
+      getBits (CBitField.toBits x) j.toUInt64 (1 : Nat).toUInt64)
+    (st : σ) (v : S) (j : Nat) (hj : j < B) (hb : B ≤ capacity st) :
+    CStorage.readBits ((bitsValue B (fun s => CBitField.toBits (get s)) dec).write st 0 v) j 1 =
+      CStorage.readBits (get v) j 1 := by
+  show CStorage.readBits (CStorage.writeBits st 0 B _) j 1 = _
+  rw [LawfulCStorage.readBits_writeBits_inner st 0 B _ j 1 (by decide) hB (Nat.zero_le _) (by omega)
+    (by omega), hread]
+  simp [getBits]
+
+/-- Writing a struct stored in bytes puts its bits in the storage. -/
+theorem bit_write_bytes {σ S : Type} [CStorage σ] [LawfulCStorage σ] (n : Nat) (get : S → ByteArray)
+    (of : Array UInt8 → S) (st : σ) (v : S) (j : Nat) (hj : j < n * 8) (hb : n * 8 ≤ capacity st) :
+    CStorage.readBits ((mapValue (arrayValue (inferInstance : CValue UInt8) n) (fun s => (get s).data)
+      of).write st 0 v) j 1 = CStorage.readBits (get v) j 1 := by
+  have hk : j / 8 < n := by omega
+  show CStorage.readBits ((List.range n).foldl (fun st i => (inferInstance : CValue UInt8).write st
+    (0 + i * (inferInstance : CValue UInt8).bits) ((get v).data[i]?.getD default)) st) j 1 = _
+  rw [fold_bit_eq FramedCValue.framed 0 n _ st j (j / 8) hk (by show 0 + j / 8 * 8 ≤ j; omega)
+    (by show j < 0 + j / 8 * 8 + 8; omega) (by show 0 + n * 8 ≤ _; omega)]
+  have hcap := foldl_write_capacity (FramedCValue.framed (α := UInt8)) 0
+    (fun i => (get v).data[i]?.getD default) (List.range (j / 8)) st
+  show CStorage.readBits (CStorage.writeBits _ (0 + j / 8 * 8) 8 _) j 1 = _
+  rw [LawfulCStorage.readBits_writeBits_inner _ _ 8 _ j 1 (by decide) (by decide) (by omega)
+    (by omega) (by rw [hcap]; omega)]
+  show _ = getByteBits (get v) j 1
+  have hmod : j - (0 + j / 8 * 8) = j % 8 := by omega
+  rw [hmod, getByteBits]
+  simp only [show (1 : Nat) ≠ 0 by decide, dite_false, show min (8 - j % 8) 1 = 1 by omega,
+    Nat.sub_self]
+  rw [show getByteBits (get v) (j + 1) 0 = 0 by simp [getByteBits]]
+  simp only [UInt64.zero_shiftLeft, UInt64.or_zero]
+  congr 3
+  simp only [byteAt]
+  split
+  · rename_i h
+    have hs : (get v).size = (get v).data.size := rfl
+    rw [Array.getElem?_eq_getElem (by omega)]
+    rfl
+  · rename_i h
+    have hs : (get v).size = (get v).data.size := rfl
+    rw [Array.getElem?_eq_none (by omega)]
+    rfl
+
+/-- After writing a struct stored in a word at bit 0, a scalar at bit 0 reads as it does in the
+struct. -/
+theorem scalar_read_write_word {σ τ S α : Type} [CStorage σ] [LawfulCStorage σ] [CStorage τ]
+    [LawfulCStorage τ] [CBitField τ] [CBitField α] (B tw N cap : Nat) (hB : Nat.ble B 64 = true)
+    (htw : Nat.ble tw B = true) (hBN : Nat.ble B N = true) (hBc : Nat.ble B cap = true)
+    (get : S → τ) (dec : UInt64 → S)
+    (hread : ∀ (x : τ) (j : Nat), CStorage.readBits x j 1 =
+      getBits (CBitField.toBits x) j.toUInt64 (1 : Nat).toUInt64)
+    (hN : ∀ x : τ, capacity x = N) (st : σ) (hcap : capacity st = cap) (v : S) :
+    (scalarValue tw : CValue α).read ((bitsValue B (fun s => CBitField.toBits (get s)) dec).write st 0 v) 0 =
+      (scalarValue tw : CValue α).read (get v) 0 := by
+  have hB := Nat.le_of_ble_eq_true hB
+  have htw := Nat.le_of_ble_eq_true htw
+  have hBN := Nat.le_of_ble_eq_true hBN
+  have hBc := Nat.le_of_ble_eq_true hBc
+  show CBitField.ofBits tw.toUInt64 (CStorage.readBits (CStorage.writeBits st 0 B _) 0 tw) =
+    CBitField.ofBits tw.toUInt64 (CStorage.readBits (get v) 0 tw)
+  congr 1
+  apply readBits_congr _ _ 0 tw (by omega)
+    (by rw [LawfulCStorage.capacity_writeBits]; omega) (by rw [hN]; omega)
+  intro i hi
+  have := bit_write_word B hB get dec hread st v (0 + i) (by omega) (by omega)
+  exact this
+
+/-- After writing a struct stored in bytes at bit 0, a scalar at bit 0 reads as it does in the
+struct. -/
+theorem scalar_read_write_bytes {σ S α : Type} [CStorage σ] [LawfulCStorage σ] [CBitField α]
+    (n tw cap : Nat) (hn : Nat.ble 1 n = true) (htw : Nat.ble tw (n * 8) = true)
+    (htw64 : Nat.ble tw 64 = true)
+    (hb : Nat.ble (n * 8) cap = true) (get : S → ByteArray) (of : Array UInt8 → S)
+    (st : σ) (hcap : capacity st = cap) (v : S) (hsize : (get v).size = n) :
+    (scalarValue tw : CValue α).read ((mapValue (arrayValue (inferInstance : CValue UInt8) n)
+      (fun s => (get s).data) of).write st 0 v) 0 = (scalarValue tw : CValue α).read (get v) 0 := by
+  have htw := Nat.le_of_ble_eq_true htw
+  have htw64 := Nat.le_of_ble_eq_true htw64
+  have hb := Nat.le_of_ble_eq_true hb
+  have hc := mapValue_framed _ (arrayValue_framed (inferInstance : CValue UInt8) FramedCValue.framed n
+    (Nat.le_of_ble_eq_true hn)) (fun s : S => (get s).data) of
+  show CBitField.ofBits tw.toUInt64 (CStorage.readBits ((mapValue (arrayValue (inferInstance : CValue UInt8) n)
+      (fun s => (get s).data) of).write st 0 v) 0 tw) =
+    CBitField.ofBits tw.toUInt64 (CStorage.readBits (get v) 0 tw)
+  congr 1
+  apply readBits_congr _ _ 0 tw htw64 (by rw [hc.capacity_write]; omega)
+    (by show 0 + tw ≤ 8 * (get v).size; omega)
+  intro i hi
+  exact bit_write_bytes n get of st v (0 + i) (by omega) (by omega)
+
 end CStyle
 
 end

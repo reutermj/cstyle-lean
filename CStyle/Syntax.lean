@@ -135,7 +135,9 @@ syntax (name := dStruct) (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 /-- A variant of a tagged union, with its members. -/
 syntax cvariant := ident ("{" cfield* "}")? ";"
-syntax (name := dTagged) (&"lean")? &"tagged" &"union" ident "{" cvariant* "}" ";" : cdecl
+/-- A tagged union's tag, `uint64_t tag : 2;`: its type and, as a bit field, its width. -/
+syntax ctagField := ctype &"tag" (" : " num)? ";"
+syntax (name := dTagged) (&"lean")? &"tagged" &"union" ident "{" (atomic(ctagField))? cvariant* "}" ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
 syntax (name := dTypedef) &"typedef" ctype ident ";" : cdecl
 syntax (name := dTypedefStruct) &"typedef" (&"packed" <|> &"lean")? (&"struct" <|> &"union") (ident)? "{" cfield* "}"
@@ -172,6 +174,10 @@ syntax (name := cDInit) "c_dinit%" "[" (ident " := " term),* "]" : term
 @[term_elab cDInit] meta def elabCDInit : Lean.Elab.Term.TermElab := fun stx expected? => do
   let ty ← Lean.Elab.Term.tryPostponeIfHasMVars expected? "a nested initializer needs its member's type"
   let mut acc ← `((default : $(← Lean.Elab.Term.exprToSyntax ty)))
+  -- A variant of a tagged union starts with its own tag.
+  if let some n := (← Lean.Meta.whnfR ty).getAppFn.constName? then
+    if (← getEnv).contains (n ++ `cTagValue) then
+      acc ← `($acc |>.modify_tag (fun _ => OfNat.ofNat $(mkIdent (n ++ `cTagValue))))
   for item in stx[2].getSepArgs do
     let x : Ident := ⟨item[0]⟩
     acc ← `($acc |>.$(mkIdentFrom x (.mkSimple s!"modify_{x.getId}")):ident (fun _ => $(⟨item[2]⟩)))
@@ -1032,6 +1038,11 @@ structure Field where
   size : Option (Option (TSyntax `cexpr))
   width : Option NumLit
 
+/-- A member `type name : width;`, for declarations that make up their own members. -/
+meta def mkField (ref : Syntax) (type : TSyntax `ctype) (name : Ident) (width : Option NumLit := none) :
+    Field :=
+  { ref, type, name := some name, size := none, width }
+
 meta def parseField (f : Syntax) : Field :=
   { ref := f, type := ⟨f[0]⟩, pointer := (optional? f[1]).isSome, name := (optional? f[2]).map (⟨·⟩),
     size := (optional? f[3]).map fun _ => (optional? f[3][1]).map (⟨·⟩),
@@ -1196,9 +1207,11 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     transStruct ⟨raw[2]⟩ fields
   | ``dEnum => transEnum ⟨raw[1]⟩ raw[3].getSepArgs
   | ``dTagged =>
-    unless firstAtom? raw[0] == some "lean" do
-      Macro.throwErrorAt raw[1] "a `tagged union` with C's layout is not supported yet; use `lean tagged union`"
-    transTagged ⟨raw[3]⟩ raw[5].getArgs
+    -- A `tagged union` with C's layout needs its members' layouts: CStyle.Struct elaborates it.
+    unless firstAtom? raw[0] == some "lean" do Macro.throwUnsupported
+    if (optional? raw[5]).isSome then
+      Macro.throwErrorAt raw[5] "a `lean tagged union` has no tag member to declare"
+    transTagged ⟨raw[3]⟩ raw[6].getArgs
   | ``dTypedef =>
     let name : Ident := ⟨raw[2]⟩
     return #[← `(command| public abbrev $name := $(← transType ⟨raw[1]⟩)),
