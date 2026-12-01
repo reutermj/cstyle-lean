@@ -98,3 +98,33 @@ heap bool merges() {
 #guard Mem.run merges
 -- 100 rounds of `malloc` and `free` use one block.
 #guard ((churn.run Mem.empty).2.bytes.size) ≤ 8 + 8 + 64
+
+/-! String literals in `heap` functions: a pointer into memory where a pointer is expected, with
+static storage, or an array. -/
+
+heap size_t ptr_len(char *s) {
+  size_t n = 0;
+  while (s[n] != 0) n++;
+  return n;
+}
+
+heap size_t literals() {
+  char *a = "hello";
+  char *b = "hello";
+  char arr[] = "hey";
+  size_t same = a == b ? 100 : 0;
+  size_t n = ptr_len(a);
+  size_t m = ptr_len("hi");
+  return same + n + m + strlen(arr);
+}
+
+heap int8_t literal_byte() {
+  char *s = "abc";
+  free(s);
+  char *t = malloc(4);
+  return s[1] + t[0];
+}
+
+#guard Mem.run literals == 100 + 5 + 2 + 3
+-- A literal is not freed, so its bytes survive a later `malloc`.
+#guard Mem.run literal_byte == 98

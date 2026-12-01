@@ -79,7 +79,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `const T NAME = …;` at the top level | A `def` |
 | `Point p = {1, 2};`, `Point p = { .y = 5 };`, `(Point){ .x = 1 }` | The struct with the members given, in order or by name, and the rest zero. |
 | Arrays: `T a[N];`, `T a[N] = {…};`, parameters `T a[]` | `Array T`. Reading out of bounds logs a panic and yields `0`; writing out of bounds does nothing. |
-| String literals: `"hello"`, `char s[] = "hi";`, `char name[8] = "bob";`, `strlen(s)` | A `char` array of the UTF-8 bytes and a terminating zero, of the element type the context expects (`uint8_t` too). A declared size pads with zeros. A `T a[]` parameter takes a literal. `strlen` counts the elements before the first zero. In a `heap` function a literal is an array, not a pointer into memory. |
+| String literals: `"hello"`, `char s[] = "hi";`, `char name[8] = "bob";`, `strlen(s)` | A `char` array of the UTF-8 bytes and a terminating zero, of the element type the context expects (`uint8_t` too). A declared size pads with zeros. A `T a[]` parameter takes a literal. `strlen` counts the elements before the first zero. In a `heap` function a literal used as a `char *` is a pointer into memory: like C's, it has static storage, so it is copied there once, the same literal gives the same pointer, and `free` leaves it alone. |
 | `(T)x` casts | Truncation and extension follow C's rules for integers. Converting a float to an integer saturates. |
 | Expressions | C's operators and precedence. A condition can be an integer, which is true when nonzero. |
 

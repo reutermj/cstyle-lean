@@ -172,13 +172,29 @@ syntax (name := cStr) "c_str%" str : term
       if e.isAppOfArity ``Array 1 then
         let t := e.appArg!
         if t.hasExprMVar then pure (← `(int8_t)) else pure (← Lean.Elab.Term.exprToSyntax t)
-      else if e.isMVar then pure (← `(int8_t))
-      else throwError "a string literal is a `char` array, but `{e}` is expected; in a `heap` \
-        function, copy it into memory from a `char s[] = \"...\";` array"
+      else if e.getAppFn.isMVar then pure (← `(int8_t))
+      else throwError "a string literal is a `char` array or, in a `heap` function, a pointer, \
+        but `{e}` is expected"
     | none => pure (← `(int8_t))
   let bytes := s.toUTF8.toList.map (·.toNat) ++ [0]
   let lits : Array Term := bytes.toArray.map fun b => ⟨(Syntax.mkNumLit (toString b)).raw⟩
   Lean.Elab.Term.elabTerm (← `((#[$lits,*] : Array $elem))) expected?
+
+/-- `c_hstr% "s"`: in a `heap` function, a string literal as an action on memory: the pointer
+`Mem.cstr` gives where a pointer is expected, otherwise the array `c_str%` gives. A `heap` function
+binds its literals first, so this waits until their uses settle the type. -/
+syntax (name := cHStr) "c_hstr%" str : term
+
+@[term_elab cHStr] meta def elabCHStr : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let lit : TSyntax `str := ⟨stx[1]⟩
+  let α? ← expected?.mapM fun e => do return (← instantiateMVars e).appArg!
+  if let some α := α? then
+    if (← Lean.Meta.whnfR α).getAppFn.isMVar then Lean.Elab.Term.tryPostpone
+  let isPtr ← match α? with
+    | some α => pure ((← Lean.Meta.whnfR α).isAppOfArity ``Ptr 1)
+    | none => pure false
+  if isPtr then Lean.Elab.Term.elabTerm (← `(Mem.cstr $lit)) expected?
+  else Lean.Elab.Term.elabTerm (← `(pure (c_str% $lit))) expected?
 
 /-! ## Pointers
 
@@ -873,10 +889,26 @@ meta partial def arrayLocals (s : Syntax) : Array Name :=
   let here := if s.isOfKind ``cdeclarator && s[2].getNumArgs > 0 then #[s[1].getId] else #[]
   s.getArgs.foldl (fun acc a => acc ++ arrayLocals a) here
 
+/-- A `heap` function's body with each string literal replaced by a variable, and the actions
+binding those variables, which run first. -/
+meta def bindStrings (body : Syntax) : MacroM (Syntax × Array (TSyntax `doElem)) := do
+  let (body, lits) ← (body.replaceM (m := StateT (Array Syntax) MacroM) fun s => do
+    unless s.isOfKind ``eStr do return none
+    let k := (← get).size
+    modify (·.push s[0])
+    return some (Syntax.node .none ``eVar #[mkIdent (.mkSimple s!"__cstr_{k}")])).run #[]
+  let binds ← lits.mapIdxM fun k lit =>
+    `(doElem| let $(mkIdent (.mkSimple s!"__cstr_{k}")):ident ← c_hstr% $(⟨lit⟩))
+  return (body, binds)
+
 meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
   let isStatic := (optional? d[0]).isSome
   let isInline := (optional? d[1]).isSome
   let isHeap := (optional? d[2]).isSome
+  let (d, strBinds) ← if isHeap then
+      let (body, binds) ← bindStrings d[9]
+      pure (d.setArg 9 body, binds)
+    else pure (d, #[])
   let name : Ident := ⟨d[5]⟩
   let params := d[7].getSepArgs
   let body := d[9][1].getArgs
@@ -914,7 +946,7 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
       unless isHeap do Macro.throwErrorAt d[4] "returning a pointer needs a `heap` function"
       ptrType ⟨d[3]⟩
     else transType ⟨d[3]⟩
-  let mut items := rebinds ++ (← transStmts ctx body)
+  let mut items := strBinds ++ rebinds ++ (← transStmts ctx body)
   -- A `void` function returning references returns them when control reaches its end.
   if !refs.isEmpty && scalarName? ⟨d[3]⟩ == some "void" &&
       !(body.back?.any (·.isOfKind ``sReturn)) then

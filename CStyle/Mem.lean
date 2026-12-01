@@ -41,6 +41,9 @@ structure Mem where
   /-- Freed blocks, as the address of the header and the size including it, by address. No two
   are adjacent. -/
   freeBlocks : List (Nat × Nat) := []
+  /-- String literals copied into memory, and their addresses: a literal has static storage, so
+  each is copied once. -/
+  strings : List (String × Nat) := []
 
 /-- Memory with nothing allocated. -/
 def Mem.empty : Mem := { bytes := zeroBytes 8 }
@@ -103,7 +106,7 @@ def Mem.alloc (size : Nat) : StateM Mem (Ptr n) := do
     | none =>
       let a := (m.bytes.size + 7) / 8 * 8
       (a, need, resizeBytes m.bytes (a + need), m.freeBlocks)
-  set ({ bytes := CValue.write bytes (8 * start) total.toUInt64, freeBlocks := free } : Mem)
+  set { m with bytes := CValue.write bytes (8 * start) total.toUInt64, freeBlocks := free }
   return ⟨(start + 8).toUInt64⟩
 
 /-- `free(p)`. `NULL`, and a pointer whose header is not that of an allocated block, are ignored. -/
@@ -114,8 +117,19 @@ def Mem.free (p : Ptr n) : StateM Mem Unit := do
   let start := addr - 8
   let total := (CValue.read m.bytes (8 * start) : UInt64).toNat
   let valid := total ≥ 16 && total % 8 == 0 && addr % 8 == 0 && start + total ≤ m.bytes.size &&
-    m.freeBlocks.all fun (b, t) => start + total ≤ b || b + t ≤ start
+    m.freeBlocks.all (fun (b, t) => start + total ≤ b || b + t ≤ start) &&
+    m.strings.all (·.2 != addr)
   if valid then set { m with freeBlocks := insertFree start total m.freeBlocks }
+
+/-- A string literal as a pointer: its UTF-8 bytes and a zero, copied into memory on first use. -/
+def Mem.cstr (s : String) : StateM Mem (Ptr n) := do
+  if let some a := (← get).strings.lookup s then return ⟨a.toUInt64⟩
+  let p : Ptr n ← Mem.alloc (s.utf8ByteSize + 1)
+  let bytes := s.toUTF8
+  modify fun m => { m with
+    bytes := (List.range bytes.size).foldl (fun b i => b.set! (p.addr.toNat + i) bytes[i]!) m.bytes,
+    strings := (s, p.addr.toNat) :: m.strings }
+  return p
 
 /-- `p + i`: the `i`th value of its type after `p`. -/
 @[inline] def Ptr.add [Pointee n α] [CValue α] (p : Ptr n) (i : Int) : Ptr n :=
