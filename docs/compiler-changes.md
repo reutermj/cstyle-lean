@@ -23,6 +23,7 @@ published). A ratio is the fork's after the change unless noted.
 | 17 | Return only the parts of a result its callers read (`_live` workers), following declarations that return the result as their own | a loop over a 2 KB array returns its finished counter too, a pair over the tuple limit, so the array was boxed | array_u64 4.1 → 3.5, array_u8_grid 5.5 → 3.4 (fork before → after) | f225b3eb24 |
 | 13 | Pass and return structs over 16 bytes by pointer; a caller copies an argument only if it still uses it (see below) | C's ABI copies a large struct into a callee and back out on every call | array_u64 3.5 → 2.6, array_u32 6.3 → 4.5, struct_arraymember 7.9 → 4.4, struct_mixed 1.5 → 0.9 | 17ce949e06 |
 | 18 | Read struct-typed constants in place, as C reads a `static const` table, and extract projections of them | a loop reading a constant table copied it from its global every iteration | matmul4 20 → 9.3 | e81e7540eb |
+| 19 | `[unboxed_array]` elements that are `[unboxed_struct]`s (`uarrGetS`/`uarrSetS`); a join point's struct parameter shares one C variable with the value every jump passes it (see below) | an array of structs is a heap `Array` of boxed structs; a loop body copied its whole array at each join point | array_structs 41 → 2.1 (with CStyle eda4293), sort 2.65 → 1.8 | 357899e134 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
 `compiler.flattenResult`, `compiler.liveResult`. The fork builds stage2 and passes Lean's test suite (except
@@ -204,6 +205,22 @@ after its lazy initialization, as C reads a `static const` table. In-place eleme
 by-pointer arguments copy it first, so the constant never changes. A projection of a closed struct
 is a closed term of its own. Passing such values to specializations as parameters instead was
 worse (matmul4 20 → 32): the loops it specialized lost their flattened state.
+
+### 19. Arrays of structs, and arrays through join points (done, 357899e134)
+
+**Gap.** `[unboxed_array]` took scalar elements only, so `struct Pt pts[64]` stayed an `Array` of
+boxed structs (array_structs 41×). And once it was unboxed, the loop body (a read, a branch on the
+index, a write, another branch) passed the 512-byte array through a chain of join points,
+assigning it at every jump: 93×.
+
+**Change made.** Element kind 6 is an `[unboxed_struct]`, read and written in place by `memcpy`
+like a scalar (`uarrGetS`/`uarrSetS` take the element's size for the interpreter, which copies
+between the byte array and the element's boxed constructor object). EmitC joins a join point's
+struct parameter and the value every jump passes it into one C variable when the join point's body
+does not otherwise use that value: union-find over these edges, each class named after its
+function parameter or its join point parameter whose scope holds the others, the rest not declared
+and the jumps' assignments to themselves dropped. CStyle declares fixed arrays of typed structs
+(eda4293).
 
 ## Structural limits
 
