@@ -310,3 +310,84 @@ theorem header_eq_iff (a b : Header) :
 theorem in_range_iff (x : uint32_t) : in_range x = true ↔ x < 100 ∧ x ≠ 0 := by
   simp [in_range, LIMIT]
   exact fun _ => decide_eq_true_iff
+
+/-! Typed structs: over 8 bytes, a struct of whole, aligned members is a Lean structure of them,
+so a member is a field and reading or writing it is no bit operation. `Particle` is 40 bytes:
+`hits` at 16, `tag` at 20, `alive` at 22, `charge` at 24 and `pos` at 28. -/
+
+struct Particle {
+  double x;
+  double v;
+  uint32_t hits;
+  struct Small tag;
+  bool alive;
+  int16_t charge;
+  struct Point pos;
+};
+
+-- A typed struct inside another: `p` is an object, `count` a `size_t`.
+struct Tracker {
+  struct Particle p;
+  size_t count;
+  uint8_t id;
+};
+
+-- A typed struct inside a packed one, which stores its bytes.
+packed struct Wrapped {
+  uint8_t kind;
+  struct Particle p;
+};
+
+struct Particle make_particle(double v) {
+  struct Particle p;
+  p.v = v;
+  p.alive = true;
+  p.charge = -2;
+  p.tag.y = 7;
+  return p;
+}
+
+struct Particle advance(struct Particle p, double dt) {
+  p.x += p.v * dt;
+  p.hits += 1;
+  p.pos.y = p.pos.y + 1;
+  return p;
+}
+
+struct Tracker make_tracker(struct Particle p, uint8_t id) {
+  struct Tracker t;
+  t.p = p;
+  t.id = id;
+  t.count = 1;
+  return t;
+}
+
+double wrapped_x(struct Particle p) {
+  struct Wrapped w;
+  w.kind = 1;
+  w.p = p;
+  w.p.x += 1.0;
+  return w.p.x;
+}
+
+#guard (advance (make_particle 2.0) 0.5).x == 1.0
+#guard (advance (make_particle 2.0) 0.5).pos.y == 1
+#guard (make_tracker (make_particle 2.0) 3).p.charge == -2
+#guard wrapped_x (advance (make_particle 2.0) 0.5) == 2.0
+#guard make_particle 2.0 == make_particle 2.0
+#guard make_particle 2.0 != make_particle 3.0
+-- Through raw words and back, as when stored in other structs or memory.
+#guard Particle.ofRaw (Particle.toRaw (advance (make_particle 2.0) 0.5)) == advance (make_particle 2.0) 0.5
+
+/-- A typed struct's members are fields: what was written reads back by `rfl`. -/
+theorem advance_x (p : Particle) (dt : double) : (advance p dt).x = p.x + p.v * dt := by
+  simp [advance]
+
+theorem advance_keeps_charge (p : Particle) (dt : double) : (advance p dt).charge = p.charge := by
+  simp [advance]
+
+theorem tracker_id (p : Particle) (id : uint8_t) : (make_tracker p id).id = id := by
+  simp [make_tracker]
+
+/-- Converting to raw words and back gives the struct back. -/
+example (p : Particle) : Particle.ofRaw (Particle.toRaw p) = p := Particle.ofRaw_toRaw p

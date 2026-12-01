@@ -104,13 +104,19 @@ Members can be integers, `bool`, `float`, `double`, `size_t`, enums, other `stru
 fixed-size arrays of these. An array's length is a number or an expression over fixed-width
 integer `const`s, such as `uint8_t cells[ROWS * COLS];`. Every member is zero until set.
 
-Up to 8 bytes, a struct is a single `uint8_t`…`uint64_t` holding its bytes, a plain integer at run
-time: no heap allocation and no reference counting. Up to 256 bytes a larger struct is stored in
-`UInt64` words (`CStyle.Words2` … `Words32`), one object of plain scalars; past that, in a
-`ByteArray` of exactly `sizeof` bytes. Member access through nested structs and arrays, as in `poly.points[i].x += 1`,
-compiles to one offset into those bytes. The write happens in place when nothing else references
-the struct, and nothing around the member is copied. Reading a nested struct or array as a whole,
-as in `struct Point p = poly.points[i];`, copies it, as C does.
+A struct of whole members (no bit fields or arrays, not packed) of 9 to 256 bytes is a Lean
+structure of its members: `s.x` is a field, and reading or writing it is no bit operation. With a
+Lean compiler that keeps structures unboxed (`@[unboxed_struct]`, a prototype that released Lean
+does not have), such a struct, and one of up to 8 bytes too, is a value with exactly C's layout,
+passed in registers or on the stack, and C code copies it with `memcpy`.
+
+Any other struct is stored as its bytes. Up to 8 bytes, that is a single `uint8_t`…`uint64_t`, a
+plain integer at run time: no heap allocation and no reference counting. Up to 256 bytes a larger
+one is stored in `UInt64` words (`CStyle.Words2` … `Words32`), one object of plain scalars; past
+that, in a `ByteArray` of exactly `sizeof` bytes. Member access through nested structs and arrays,
+as in `poly.points[i].x += 1`, compiles to one offset into those bytes. The write happens in place
+when nothing else references the struct, and nothing around the member is copied. Reading a nested
+struct or array as a whole, as in `struct Point p = poly.points[i];`, copies it, as C does.
 
 Casts convert to and from the raw integer or bytes, e.g. `(uint32_t)h` or
 `(struct Frame)bytes`, and clear padding bits.
@@ -366,11 +372,14 @@ like a string of bits and that each kind of member reads and writes only its own
 `implemented_by`, axioms or other unchecked code is involved: the storage operations that run are
 the ones the proofs are about.
 
-Every struct carries a proof, with no run-time cost, that its storage has the right size, that
-padding bits are zero, and that members are stored canonically (a `bool` is 0 or 1, a nested
-struct's padding is zero, a float `NaN` is the canonical one). Each member write comes with the
-proof that it keeps this. Integers, pointers and bit fields are canonical whatever their bits, so
-the invariant leaves them out.
+A struct stored as bytes carries a proof, with no run-time cost, that its storage has the right
+size, that padding bits are zero, and that members are stored canonically (a `bool` is 0 or 1, a
+nested struct's padding is zero, a float `NaN` is the canonical one). Each member write comes with
+the proof that it keeps this. Integers, pointers and bit fields are canonical whatever their bits,
+so the invariant leaves them out. A typed struct needs no invariant: its member lemmas hold by
+`rfl`. Where it is bytes, as a member of a struct stored as bytes or in `heap` memory, it is its
+raw form, `S.toRaw s`: its members written into zero words. `S.ofRaw_toRaw` proves the members read
+back from it.
 
 Proving all this when a struct is declared costs about 0.1 s for 8 members, 0.2 s for 16 and 0.6 s
 for 32 (with Lean's optimized build, on several cores). The proofs are built as terms and checked
@@ -385,9 +394,13 @@ one.
 ## Memory
 
 - Scalars and structs of up to 8 bytes live in registers and on the stack, with no reference
-  counting.
-- A larger struct is one reference-counted object: up to 256 bytes its `UInt64` words, past that a
-  `ByteArray`. Setting a member writes it in place when nothing else references the struct. An
+  counting. So do typed structs under a compiler with `@[unboxed_struct]`: a loop updating a
+  32-byte struct of four `double`s runs as fast as the same loop in C.
+- Under released Lean a typed struct is one reference-counted object of its members, written in
+  place when nothing else references it; the same loop takes about 10 times as long as in C, and
+  half as long as with the struct in words.
+- A larger struct stored as bytes is one reference-counted object: up to 256 bytes its `UInt64`
+  words, past that a `ByteArray`. Setting a member writes it in place when nothing else references the struct. An
   element of an array member is written in place; writing into a nested struct reads it, updates
   it and writes it back. In words, a member is read or written with a shift and a mask on the one
   or two words it spans, which at a constant offset compiles to a direct load or store of the

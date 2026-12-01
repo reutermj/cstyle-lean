@@ -12,3 +12,19 @@ lean_obj_res c_set_crc(b_lean_obj_arg bytes, uint16_t crc) {
   f.crc = crc;
   return Frame_to_lean(f);
 }
+
+// Typed structs: Lean passes them as constructor objects of their members.
+lean_obj_res c_kick(b_lean_obj_arg raw) {
+  struct Particle p = Particle_from_lean(raw);
+  p.v += 1.5;
+  p.hits += 1;
+  p.pos.y = 9;
+  return Particle_to_lean(p);
+}
+
+lean_obj_res c_track(b_lean_obj_arg raw) {
+  struct Tracker t = Tracker_from_lean(raw);
+  t.count = 42;
+  t.p.x = -1.0;
+  return Tracker_to_lean(t);
+}

@@ -62,6 +62,8 @@ cstyle_c_structs(
         "Frame",
         "Flags",
         "Small",
+        "Particle",
+        "Tracker",
     ],
 )
 

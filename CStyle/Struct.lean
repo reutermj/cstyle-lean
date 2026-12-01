@@ -12,9 +12,11 @@ Structs with C's memory layout, and member access into them.
 
 A `struct` (without `lean`) has the layout Clang and GCC give it under the System V ABI on
 little-endian targets (Linux and macOS on x86-64 and ARM64), so C code compiled for the target can
-share it. Up to 8 bytes it is stored in a single `uint8_t`..`uint64_t`, which Lean passes in
-registers and never reference counts; a larger one is stored in `UInt64` words (`CStyle.Words`) up
-to 256 bytes and in a `ByteArray` of exactly `sizeof` bytes past that. See
+share it. A struct of whole members over 8 bytes is a Lean structure of them (`isTyped`); under a
+compiler with `[unboxed_struct]` so is a smaller one, and either is then an unboxed value with C's
+layout. Any other struct is stored as its bytes: up to 8 bytes in a single `uint8_t`..`uint64_t`,
+which Lean passes in registers and never reference counts; a larger one in `UInt64` words
+(`CStyle.Words`) up to 256 bytes and in a `ByteArray` of exactly `sizeof` bytes past that. See
 `CStorage` and `CValue` in CStyle.Runtime.
 
 Each struct records its layout in `<name>.cLayout`, which structs containing it and the member
@@ -52,15 +54,19 @@ structure Layout where
   cType : String := ""
   /-- A union: every member starts at bit 0. -/
   isUnion : Bool := false
+  /-- How Lean holds a value of the struct: `u8`..`u64` for a scalar of its bytes, `words` or
+  `bytes` for raw storage in an object, `boxed` for a structure of its members in an object, and
+  `sstruct` for a structure of its members that an unboxing compiler keeps as a value. -/
+  repr : String := ""
   deriving Inhabited
 
 meta def Layout.encode (l : Layout) : String :=
-  "\n".intercalate <| s!"{l.size} {l.align} {l.isUnion}" :: l.cType :: l.members.toList.map fun m =>
+  "\n".intercalate <| s!"{l.size} {l.align} {l.isUnion} {l.repr}" :: l.cType :: l.members.toList.map fun m =>
     s!"{m.name} {m.offset} {m.bits} {m.count.getD 0} {m.count.isSome} {m.isBitField} {m.type}"
 
 meta def Layout.decode (s : String) : Option Layout := do
   let lines := s.splitOn "\n"
-  let [size, align, isUnion] := (lines.head?.getD "").splitOn " " | none
+  let [size, align, isUnion, repr] := (lines.head?.getD "").splitOn " " | none
   let cType := lines.tail.head?.getD ""
   let members ← lines.tail.tail.mapM fun line => do
     let [name, offset, bits, count, isArray, isBitField, type] := line.splitOn " " | none
@@ -68,7 +74,7 @@ meta def Layout.decode (s : String) : Option Layout := do
              count := if isArray == "true" then count.toNat? else none,
              type := type.toName, isBitField := isBitField == "true" }
   return { size := ← size.toNat?, align := ← align.toNat?, members := members.toArray, cType,
-           isUnion := isUnion == "true" }
+           isUnion := isUnion == "true", repr }
 
 /-- The layout of the struct `n`, if it has C's layout. -/
 meta def getLayout? (env : Environment) (n : Name) : Option Layout := do
@@ -77,6 +83,9 @@ meta def getLayout? (env : Environment) (n : Name) : Option Layout := do
   Layout.decode s
 
 meta def alignUp (n a : Nat) : Nat := (n + a - 1) / a * a
+
+/-- A Lean structure of its members, rather than raw storage. -/
+meta def Layout.isTyped (l : Layout) : Bool := l.repr == "boxed" || l.repr == "sstruct"
 
 /-- A member of type `T *` has type name `CStyle.PtrTo ++ T`. -/
 meta def ptrToPrefix : Name := `CStyle.PtrTo
@@ -483,7 +492,7 @@ meta def capacityOf (size : Nat) : Nat :=
 meta def cSide (name : Ident) (kw cName : String) (isTypedef : Bool) (small : Bool) (size : Nat)
     (backingC : String)
     (storage zero : Term) (layout : Layout) (members : Array (Member × String)) (packed : Bool)
-    (extraC : String := "") (words := false) :
+    (extraC : String := "") (words := false) (convert? : Option String := none) :
     CommandElabM (Array (TSyntax `command)) := do
   let sizeLit := numLit size
   let bytesOf := mkIdentFrom name (name.getId ++ `cBytes)
@@ -548,6 +557,7 @@ static inline lean_obj_res {fn}_to_lean({kw} {cName} s) \{
   return bytes;
 }
 "
+  let convert := convert?.getD convert
   let attr := if packed then " __attribute__((packed))" else ""
   let body := "\n".intercalate (members.map (·.2)).toList
   let opening := if isTypedef then s!"typedef {kw} {cName}" else s!"{kw} {cName}"
@@ -1134,6 +1144,393 @@ meta def addAboveLemma (self : Name) (gs : Array GMember) (b : Nat) : TermElabM 
     let value ← mkLambdaFVars #[j, hj] proof
     addDecl (.thmDecl { name := n "above_not_inMember", levelParams := [], type, value })
 
+/-- Elaborates `cmds` in order. With `CSTYLE_DEBUG` set, each error is followed by its command. -/
+meta def elabCmds (cmds : Array (TSyntax `command)) : CommandElabM Unit := do
+  let debug := (← IO.getEnv "CSTYLE_DEBUG").isSome
+  for cmd in cmds do
+    let before := (← get).messages.toList.length
+    elabCommand cmd
+    if debug then
+      let msgs := (← get).messages.toList.drop before
+      if msgs.any (·.severity == .error) then
+        logInfo m!"errors above come from:\n{cmd}"
+
+/-- What every struct gets after its own declarations (`cmds`, elaborated first): `Repr`, its
+layout, the C side, `Pointee`, its typedef name and its spellings. -/
+meta def structTail (cmds : Array (TSyntax `command)) (name : Ident) (self : Name) (layout : Layout)
+    (members : Array (Member × String)) (typedef : Option (Option Ident)) (kw tag : String)
+    (small : Bool) (size : Nat) (backingC : String) (storage zero : Term) (packed : Bool)
+    (extraC : String) (words spelling : Bool) (convert? : Option String := none) :
+    CommandElabM Unit := do
+  let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
+  let mut cmds := cmds
+  let named := layout.members.map fun m => mkIdentFrom name (.mkSimple m.name)
+  cmds := cmds.push (← liftMacroM <| structRepr name named)
+  cmds := cmds.push (← `(@[expose] public def $(sub "cLayout") : String := $(Syntax.mkStrLit layout.encode)))
+  cmds := cmds ++ (← cSide name kw tag (typedef.isSome) small size backingC storage zero layout members
+    packed extraC words convert?)
+  -- `T *` for this struct is a `Ptr` to its name.
+  cmds := cmds.push (← `(public instance : Pointee $(quote self) $name := ⟨⟩))
+  if let some (some t) := typedef then
+    if t.getId != name.getId then
+      cmds := cmds.push (← `(public abbrev $t := $name))
+      cmds := cmds.push (← `(public instance : Pointee $(quote ((← getCurrNamespace) ++ t.getId)) $name := ⟨⟩))
+  -- How C may spell the type: by its tag with the keyword, by a typedef name without.
+  if spelling then
+    match typedef with
+    | none => cmds := cmds.push (← spellingCmd name [kw])
+    | some none => cmds := cmds.push (← spellingCmd name ["typedef"])
+    | some (some t) =>
+      if t.getId == name.getId then cmds := cmds.push (← spellingCmd name [kw, "typedef"])
+      else cmds := cmds ++ #[← spellingCmd t [kw], ← spellingCmd name ["typedef"]]
+  elabCmds cmds
+
+/-! ## Typed structs -/
+
+
+/-- How Lean holds a member in a constructor object: in `bytes` of the scalar area, in a `usize`
+slot, as an unboxed struct of `bytes` (inline in another unboxed struct, an object otherwise), or
+as an object. -/
+inductive LeanRepr where
+  | scalar (bytes : Nat)
+  | usize
+  | sstruct (bytes : Nat)
+  | object
+
+/-- The scalar or struct the type `n` names, through typedefs and enums. -/
+meta partial def resolveType (env : Environment) (n : Name) : Name :=
+  if (getLayout? env n).isSome || (scalarOfName? n).isSome then n else
+  match env.find? n with
+  | some (.defnInfo d) => match d.value.consumeMData with
+    | .const next _ => resolveType env next
+    | _ => n
+  | _ => n
+
+meta def leanRepr (env : Environment) (n : Name) : Option LeanRepr :=
+  if ptrToPrefix.isPrefixOf n then some (.scalar 8) else
+  let n := resolveType env n
+  if let some l := getLayout? env n then
+    some <| match l.repr with
+      | "u8" => .scalar 1 | "u16" => .scalar 2 | "u32" => .scalar 4 | "u64" => .scalar 8
+      | "sstruct" => .sstruct l.size
+      | _ => .object
+  else match scalarOfName? n with
+    | some "size_t" | some "ssize_t" => some .usize
+    | some c => (scalarInfo c).bind (·.2) |>.map (.scalar <| · / 8)
+    | none => none
+
+/-- Whether the compiler can keep a struct of these members as an unboxed value with C's layout:
+it has `[unboxed_struct]`, and every member is a scalar other than `size_t` and `ssize_t` (whose
+size Lean leaves to the platform) or an unboxed struct. A struct of up to 8 bytes in raw storage
+is a scalar of its storage's size, which C agrees with only when that is also its alignment. -/
+meta def unboxable (env : Environment) (layout : Layout) : Bool :=
+  isAttribute env `unboxed_struct && layout.members.all fun m =>
+    match leanRepr env m.type with
+    | some (.scalar _) => (getLayout? env (resolveType env m.type)).all fun l => l.size == l.align
+    | some (.sstruct _) => true
+    | _ => false
+
+/-- Whether a struct is a Lean structure of its members rather than raw storage: a struct of
+whole, aligned members (no bit fields or arrays, not packed, not a union) of up to `8 * maxWords`
+bytes, over 8 of them unless the compiler keeps it unboxed. A smaller one is otherwise stored in a
+scalar, which needs no allocation. -/
+meta def isTyped (env : Environment) (union packed : Bool) (layout : Layout) : Bool :=
+  !union && !packed && layout.size ≤ 8 * maxWords &&
+    layout.members.all (fun m => !m.isBitField && m.count.isNone) &&
+    (8 < layout.size || unboxable env layout)
+
+/-- The name C's conversion functions for a type spelled `cType` start with. -/
+meta def convertName (cType : String) : String := (cType.splitOn " ").getLast!
+
+/-- `lean_sstruct_<n>`, the C type an unboxing compiler gives a `n`-byte struct, declared once
+per translation unit. -/
+meta def sstructDecl (n : Nat) : String :=
+  s!"#ifndef LEAN_SSTRUCT_{n}_DEFINED
+#define LEAN_SSTRUCT_{n}_DEFINED
+typedef struct \{ _Alignas(8) uint8_t data[{n}]; } lean_sstruct_{n};
+#endif
+"
+
+/-- The C conversion functions of a typed struct: a copy of its bytes when it is an unboxed
+struct, and otherwise member by member to and from the constructor object, which orders members
+as Lean does (objects, then `usize`s, then scalars by decreasing size). -/
+meta def typedConvert (env : Environment) (kw cName fn : String) (layout : Layout)
+    (reprs : Array LeanRepr) (unboxed : Bool) : String := Id.run do
+  let ty := s!"{kw} {cName}"
+  if unboxed then
+    let n := layout.size
+    return sstructDecl n ++ s!"
+static inline {ty} {fn}_from_lean(lean_sstruct_{n} raw) \{
+  {ty} s;
+  memcpy(&s, raw.data, sizeof s);
+  return s;
+}
+
+static inline lean_sstruct_{n} {fn}_to_lean({ty} s) \{
+  lean_sstruct_{n} raw;
+  memset(&raw, 0, sizeof raw);
+  memcpy(raw.data, &s, sizeof s);
+  return raw;
+}
+"
+  -- Where Lean puts each member: object index, `usize` slot, or scalar offset.
+  let mut objs := 0
+  let mut slots := #[]
+  for r in reprs do
+    match r with
+    | .object | .sstruct _ => slots := slots.push objs; objs := objs + 1
+    | _ => slots := slots.push 0
+  let mut usizes := 0
+  for (r, i) in reprs.zipIdx do
+    if r matches .usize then slots := slots.set! i (objs + usizes); usizes := usizes + 1
+  let mut off := 0
+  for bytes in [8, 4, 2, 1] do
+    for (r, i) in reprs.zipIdx do
+      if let .scalar b := r then
+        if b == bytes then slots := slots.set! i off; off := off + b
+  let mut from_ := ""
+  let mut to_ := ""
+  for ((m, r), i) in (layout.members.zip reprs).zipIdx do
+    let x := m.name
+    let k := slots[i]!
+    let inner := (getLayout? env (resolveType env m.type)).map (convertName ·.cType)
+    match r, inner with
+    | .scalar b, some f =>
+      from_ := from_ ++ s!"  \{ uint{8 * b}_t r; memcpy(&r, sc + {k}, {b}); s.{x} = {f}_from_lean(r); }\n"
+      to_ := to_ ++ s!"  \{ uint{8 * b}_t r = {f}_to_lean(s.{x}); memcpy(sc + {k}, &r, {b}); }\n"
+    | .scalar b, none =>
+      from_ := from_ ++ s!"  memcpy(&s.{x}, sc + {k}, {b});\n"
+      to_ := to_ ++ s!"  memcpy(sc + {k}, &s.{x}, {b});\n"
+    | .usize, _ =>
+      from_ := from_ ++ s!"  \{ size_t r = lean_ctor_get_usize(o, {k}); memcpy(&s.{x}, &r, sizeof r); }\n"
+      to_ := to_ ++ s!"  \{ size_t r; memcpy(&r, &s.{x}, sizeof r); lean_ctor_set_usize(o, {k}, r); }\n"
+    | .sstruct n, some f =>
+      from_ := from_ ++ s!"  \{ lean_sstruct_{n} r; memcpy(r.data, lean_ctor_scalar_cptr(lean_ctor_get(o, {k})), {n}); s.{x} = {f}_from_lean(r); }\n"
+      to_ := to_ ++ s!"  \{ lean_sstruct_{n} r = {f}_to_lean(s.{x}); lean_object *b = lean_alloc_ctor(0, 0, {n}); memcpy(lean_ctor_scalar_cptr(b), r.data, {n}); lean_ctor_set(o, {k}, b); }\n"
+    | _, some f =>
+      from_ := from_ ++ s!"  s.{x} = {f}_from_lean(lean_ctor_get(o, {k}));\n"
+      to_ := to_ ++ s!"  lean_ctor_set(o, {k}, {f}_to_lean(s.{x}));\n"
+    | _, none => pure ()
+  let sstructs := reprs.filterMap fun | .sstruct n => some n | _ => none
+  return String.join (sstructs.toList.eraseDups.map sstructDecl) ++ s!"
+static inline {ty} {fn}_from_lean(b_lean_obj_arg o) \{
+  {ty} s;
+  uint8_t *sc = (uint8_t *)lean_ctor_obj_cptr(o) + sizeof(void *) * {objs + usizes};
+  memset(&s, 0, sizeof s);
+{from_}  return s;
+}
+
+static inline lean_obj_res {fn}_to_lean({ty} s) \{
+  lean_object *o = lean_alloc_ctor(0, {objs}, sizeof(size_t) * {usizes} + {off});
+  uint8_t *sc = (uint8_t *)lean_ctor_obj_cptr(o) + sizeof(void *) * {objs + usizes};
+{to_}  return o;
+}
+"
+
+/-- `S.y_modify_x : (s.modify_x f).y = s.y` and `S.x_modify_x : (s.modify_x f).x = f s.x`, all by
+`rfl`, built as terms. -/
+meta def addTypedModifyLemmas (self : Name) (layout : Layout) : TermElabM Unit := do
+  let n (suffix : String) : Name := self ++ .mkSimple suffix
+  withLocalDeclD `s (Lean.mkConst self) fun s => do
+    for mx in layout.members do
+      let α := (← inferType (Lean.mkConst (n mx.name))).bindingBody!
+      withLocalDeclD `f (← mkArrow α α) fun f => do
+        let modified := mkApp2 (Lean.mkConst (n s!"modify_{mx.name}")) s f
+        for my in layout.members do
+          let get := Lean.mkConst (n my.name)
+          let rhs := if my.name == mx.name then mkApp f (mkApp get s) else mkApp get s
+          let type ← mkForallFVars #[s, f] (← mkEq (mkApp get modified) rhs)
+          let name := n s!"{my.name}_modify_{mx.name}"
+          addDecl (.thmDecl { name, levelParams := [], type,
+                              value := ← mkLambdaFVars #[s, f] (← mkEqRefl rhs) })
+          addSimpTheorem simpExtension name (post := true) (inv := false) .global (eval_prio default)
+
+/-- The facts about a typed struct's raw form that make it a faithful member: `S.read_toRaw_x`
+(each member reads back from the raw form), `S.ofRaw_toRaw`, `S.toRaw_pad` (bits outside members
+are zero) and `S.toRaw_ofRaw` (zero storage converts back to itself). Built as terms whose side
+conditions are `Nat.ble` of literals the kernel evaluates. -/
+meta def addTypedRawLemmas (self : Name) (layout : Layout) (cap : Nat)
+    (allZero : Nat → Nat → MetaM Expr) : TermElabM Unit := do
+  let n (suffix : String) : Name := self ++ .mkSimple suffix
+  let lit (k : Nat) : Expr := mkNatLit k
+  let refl := mkApp2 (Lean.mkConst ``Eq.refl [1]) (Lean.mkConst ``Bool) (Lean.mkConst ``Bool.true)
+  let toRaw := Lean.mkConst (n "toRaw")
+  let ofRaw := Lean.mkConst (n "ofRaw")
+  let σ := (← inferType toRaw).bindingBody!
+  let zero := (← inferType (← allZero 0 0)).appFn!.appFn!.appArg!
+  let ms := layout.members
+  let names := ms.map (·.name)
+  let offsets := ms.map (·.offset)
+  let widths := ms.map (·.bits)
+  let tys ← ms.mapM fun m => return (← inferType (Lean.mkConst (n m.name))).bindingBody!
+  let cs ← tys.mapM fun α => synthInstance (mkApp (Lean.mkConst ``CValue) α)
+  let write (i : Nat) (st v : Expr) : MetaM Expr :=
+    mkAppOptM ``CValue.write #[tys[i]!, cs[i]!, σ, none, st, lit offsets[i]!, v]
+  let read (i : Nat) (st : Expr) : MetaM Expr :=
+    mkAppOptM ``CValue.read #[tys[i]!, cs[i]!, σ, none, st, lit offsets[i]!]
+  let thm (name : Name) (type value : Expr) : MetaM Unit :=
+    addDecl (.thmDecl { name, levelParams := [], type, value })
+  withLocalDeclD `s (Lean.mkConst self) fun s => do
+    -- The raw form after writing the first `k` members.
+    let mut states := #[zero]
+    for i in [0:ms.size] do
+      states := states.push (← write i states[i]! (mkApp (Lean.mkConst (n names[i]!)) s))
+    -- Member `i` reads back: its own write, then each later write is past it.
+    for i in [0:ms.size] do
+      let get := mkApp (Lean.mkConst (n names[i]!)) s
+      let mut p ← appNamed ``read_write_self [("α", ex tys[i]!), ("σ", ex σ), ("st", ex states[i]!),
+        ("o", ex (lit offsets[i]!)), ("v", ex get), ("h", ex refl)]
+      for k in [i + 1:ms.size] do
+        let step ← appNamed ``read_write_after [("α", ex tys[k]!), ("β", ex tys[i]!), ("σ", ex σ),
+          ("st", ex states[k]!), ("o", ex (lit offsets[k]!)), ("o'", ex (lit offsets[i]!)),
+          ("v", ex (mkApp (Lean.mkConst (n names[k]!)) s)), ("hd", ex refl), ("h", ex refl),
+          ("h'", ex refl)]
+        p ← mkEqTrans step p
+      thm (n s!"read_toRaw_{names[i]!}")
+        (← mkForallFVars #[s] (← mkEq (← read i (mkApp toRaw s)) get)) (← mkLambdaFVars #[s] p)
+    let back := mkApp ofRaw (mkApp toRaw s)
+    let ext := mkAppN (Lean.mkConst (n "ext")) (#[back, s] ++
+      ms.map fun m => mkApp (Lean.mkConst (n s!"read_toRaw_{m.name}")) s)
+    thm (n "ofRaw_toRaw") (← mkForallFVars #[s] (← mkEq back s)) (← mkLambdaFVars #[s] ext)
+    -- A bit in no member is zero: no write touches it.
+    withLocalDeclD `j (Lean.mkConst ``Nat) fun j => do
+    withLocalDeclD `hj (← mkLt j (lit cap)) fun hj => do
+    let inMember := mkApp (Lean.mkConst (n "InMember")) j
+    withLocalDeclD `hn (mkNot inMember) fun hn => do
+      let (pairs, last) ← inMemberDisjuncts inMember
+      let readBit (st : Expr) : MetaM Expr :=
+        mkAppOptM ``CStorage.readBits #[σ, none, st, j, lit 1]
+      let mut p := mkAppN (← allZero 0 cap) #[j, ← mkAppM ``Nat.zero_le #[j], hj]
+      for i in [0:ms.size] do
+        -- Bit `j` is not in member `i`: that would be the `i`th disjunct of `S.InMember j`.
+        let hout ← withLocalDeclD `h ((pairs[i]?.map (·.1)).getD last) fun h => do
+          let mut inj := h
+          if h : i < pairs.size then
+            inj := mkApp3 (Lean.mkConst ``Or.inl) pairs[i].1 pairs[i].2 inj
+          for k in (List.range (min i pairs.size)).reverse do
+            inj := mkApp3 (Lean.mkConst ``Or.inr) pairs[k]!.1 pairs[k]!.2 inj
+          mkLambdaFVars #[h] (mkApp hn inj)
+        let step ← appNamed ``readBit_write_outside [("α", ex tys[i]!), ("σ", ex σ),
+          ("st", ex states[i]!), ("o", ex (lit offsets[i]!)),
+          ("v", ex (mkApp (Lean.mkConst (n names[i]!)) s)), ("j", ex j), ("hb", ex refl),
+          ("hj", ex hj), ("hout", ex hout)]
+        p ← mkEqTrans step p
+      thm (n "toRaw_pad")
+        (← mkForallFVars #[s, j, hj, hn] (← mkEq (← readBit (mkApp toRaw s)) (toExpr (0 : UInt64))))
+        (← mkLambdaFVars #[s, j, hj, hn] p)
+  -- Zero storage converts to the struct of what its members read, which writes back as zero.
+  let mut q ← mkEqRefl zero
+  let mut st := zero
+  for i in [0:ms.size] do
+    let w := widths[i]!
+    let hz ← allZero offsets[i]! w
+    q ← appNamed ``write_zero_canon [("α", ex tys[i]!), ("σ", ex σ), ("st", ex st), ("z", ex zero),
+      ("h", ex q), ("o", ex (lit offsets[i]!)), ("hb", ex refl), ("hz", ex hz)]
+    st ← write i st (← read i zero)
+  thm (n "toRaw_ofRaw") (← mkEq (mkApp toRaw (mkApp ofRaw zero)) zero) q
+
+/-- A typed struct (`isTyped`): a Lean structure of its members, marked `[unboxed_struct]` when
+the compiler has the attribute and every member is a scalar or unboxed struct laid out as in C.
+Its raw form, the members written into zero words, makes it a member of other structs. -/
+meta def elabTypedStruct (name : Ident) (self : Name) (layout : Layout)
+    (members : Array (Member × String)) (typedef : Option (Option Ident)) (kw tag : String)
+    (packed : Bool) (extraC : String) (spelling : Bool) : CommandElabM Unit := do
+  let env ← getEnv
+  let size := layout.size
+  -- The raw form: the scalar or words raw storage would be.
+  let cap := capacityOf size
+  let sizeLit := numLit size
+  let capLit := numLit cap
+  let (wordsTy, zero, allZeroName) ← if size ≤ 8 then
+      let ty := mkCIdent (.mkSimple s!"uint{cap}_t")
+      pure (ty, ← `((0 : $ty)), Name.str `CStyle s!"allZero_uint{cap}")
+    else
+      let ty := mkCIdent (.str `CStyle s!"Words{cap / 64}")
+      pure (ty, ← `((Words.zero : $ty)), ``allZero_words)
+  let σ ← liftTermElabM <| elabType wordsTy
+  let allZero (o n : Nat) : MetaM Expr :=
+    if size ≤ 8 then pure (mkApp2 (Lean.mkConst allZeroName) (mkNatLit o) (mkNatLit n))
+    else appNamed ``allZero_words [("σ", ex σ), ("o", ex (mkNatLit o)), ("n", ex (mkNatLit n))]
+  let reprs ← layout.members.mapM fun m => do
+    let some r := leanRepr env m.type | throwError "member `{m.name}` has no Lean representation"
+    return r
+  let unboxed := unboxable env layout
+  let layout := { layout with repr := if unboxed then "sstruct" else "boxed" }
+  let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
+  let xs := layout.members.map fun m => mkIdentFrom name (.mkSimple m.name)
+  let tys ← layout.members.mapM fun m => typeTerm m.type
+  let vals ← layout.members.mapM fun m => memberValue m
+  let offs := layout.members.map fun m => numLit m.offset
+  let structCmd ← if unboxed then
+      `(@[unboxed_struct] public structure $name where $[$xs:ident : $tys]*)
+    else `(public structure $name where $[$xs:ident : $tys]*)
+  let s := mkIdent `s
+  let raw := mkIdent `raw
+  let j := mkIdent `j
+  let toRawBody ← (xs.zip (vals.zip offs)).foldlM (init := zero) fun acc (x, v, o) =>
+    `(($v).write $acc $o ($s |>.$x:ident))
+  let reads ← (vals.zip offs).mapM fun (v, o) => `(($v).read $raw $o)
+  let inMemberBody ← mkOrT (← layout.members.mapM fun m =>
+    `($(numLit m.offset) ≤ $j ∧ $j < $(numLit m.offset) + $(numLit (memberBits m))))
+  let t := mkIdent `t
+  let es := xs.mapIdx fun i _ => mkIdent (.mkSimple s!"e{i}")
+  let eBinders ← (xs.zip es).mapM fun (x, e) =>
+    `(Lean.Parser.Term.bracketedBinderF| ($e : ($s |>.$x:ident) = ($t |>.$x:ident)))
+  let eqs (a b : Ident) : CommandElabM Term := do
+    mkAnd (← xs.mapM fun x => `(($a |>.$x:ident) = ($b |>.$x:ident)))
+  let h := mkIdent `h
+  let defaults : Array Term := xs.map fun _ => ⟨(mkIdent `default).raw⟩
+  let mut cmds := #[structCmd,
+    ← `(public instance : Inhabited $name := ⟨⟨$defaults,*⟩⟩)]
+  for (x, ty) in xs.zip tys do
+    cmds := cmds.push (← `(@[expose, inline] public def $(sub s!"modify_{x.getId}") ($s : $name)
+        (f : $ty → $ty) : $name := { $s with $x:ident := f ($s |>.$x:ident) }))
+  cmds := cmds ++ #[
+    ← `(public theorem $(sub "ext") ($s $t : $name) $eBinders* : $s = $t := by
+          cases $s:ident; cases $t:ident; dsimp only at *; subst_vars; rfl),
+    ← `(public theorem $(sub "ext_iff") {$s $t : $name} : $s = $t ↔ $(← eqs s t) :=
+          ⟨fun h => by subst h; exact $(← mkTuple (xs.map fun _ => (⟨(mkIdent `rfl).raw⟩ : Term))),
+           fun $h:ident => $(sub "ext") $s $t $(← conjParts h xs.size)*⟩),
+    ← `(open CStyle.FloatEq in
+        public instance : DecidableEq $name := fun a b =>
+          decidable_of_iff _ ($(sub "ext_iff") (s := a) (t := b)).symm),
+    ← `(/-- The members of a `$name`, written into zero words where C puts them. -/
+        @[expose, noinline] public def $(sub "toRaw") ($s : $name) : $wordsTy := $toRawBody),
+    ← `(/-- The `$name` whose members are in raw words. -/
+        @[expose, noinline] public def $(sub "ofRaw") ($raw : $wordsTy) : $name := ⟨$reads,*⟩),
+    ← `(/-- Bit `j` of a `$name`'s raw form lies in a member. -/
+        @[expose] public def $(sub "InMember") ($j : Nat) : Prop := $inMemberBody),
+    ← `(public instance : CCast $name $wordsTy := ⟨$(sub "toRaw")⟩),
+    ← `(public instance : CCast $wordsTy $name := ⟨$(sub "ofRaw")⟩),
+    ← `(public instance : CValue $name := copiedValue $sizeLit $(sub "toRaw") $(sub "ofRaw") $zero),
+    ← `(public instance : FramedCValue $name := ⟨copied_framed $sizeLit rfl _ _ _⟩),
+    ← `(public instance : CCast $name ByteArray :=
+          ⟨fun s => ⟨(arrayValue (inferInstance : CValue UInt8) $sizeLit).read ($(sub "toRaw") s) 0⟩⟩),
+    ← `(public instance : CCast ByteArray $name :=
+          ⟨fun b => $(sub "ofRaw") ((arrayValue (inferInstance : CValue UInt8) $sizeLit).write $zero 0 b.data)⟩)]
+  elabCmds cmds
+  liftTermElabM do
+    addTypedModifyLemmas self layout
+    addTypedRawLemmas self layout cap allZero
+  let hm := mkIdent `hm
+  let allZeroAll ← if size ≤ 8 then `($(mkCIdent allZeroName) 0 $capLit)
+    else `(allZero_words (σ := $wordsTy) 0 $capLit)
+  let faithful ← `(public instance : FaithfulCValue $name where
+      framed := copied_framed $sizeLit rfl _ _ _
+      roundTrip := copied_roundTrip $sizeLit rfl $(sub "toRaw") $(sub "ofRaw") $zero (cap := $capLit)
+        (P := $(sub "InMember")) rfl rfl (fun _ $hm:ident => by unfold $(sub "InMember"):ident at $hm:ident; omega)
+        (fun $j:ident hj _ => $allZeroAll $j (Nat.zero_le _) (by omega))
+        (fun _ => rfl) $(sub "toRaw_pad") $(sub "ofRaw_toRaw")
+      zeroCanon := copied_zeroCanon $sizeLit rfl _ _ _ rfl ($(mkCIdent allZeroName) 0 _) $(sub "toRaw_ofRaw"))
+  let convert := typedConvert env kw tag (if typedef.isSome then name.getId.getString! else tag)
+    layout reprs unboxed
+  structTail #[faithful] name self layout members typedef kw tag false size "" wordsTy zero packed
+    extraC true spelling (some convert)
+where
+  mkOrT (ts : Array Term) : CommandElabM Term := do
+    let some last := ts.back? | `(False)
+    ts.pop.foldrM (fun t acc => `($t ∨ $acc)) last
+
 /-- The struct's definitions and proofs. -/
 meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     (typedef : Option (Option Ident) := none) (union := false) (cTag : Option String := none)
@@ -1177,6 +1574,10 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     if small then `($(mkCIdent (.str `CStyle s!"allZero_{backingC.dropEnd 2}")) $o $n)
     else if words then `(allZero_words (σ := $wordsTy) $o $n)
     else `(allZero_bytes $sizeLit $o $n)
+  if isTyped (← getEnv) union packed layout then
+    return ← elabTypedStruct name self layout members typedef kw tag packed extraC spelling
+  let layout := { layout with
+    repr := if small then backingLean.toLower.replace "uint" "u" else if words then "words" else "bytes" }
   let gs ← layout.members.mapM (mkGMember name union)
   let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
   let wfName := sub "WF"
@@ -1325,38 +1726,10 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     elabAll beforeCast
     liftTermElabM <| addCastSelf self gs
   if small || words then liftTermElabM <| addAboveLemma self gs (8 * size)
-  cmds := afterCast
-  let named := layout.members.map fun m => mkIdentFrom name (.mkSimple m.name)
-  cmds := cmds.push (← liftMacroM <| structRepr name named)
-  let layoutName := sub "cLayout"
-  cmds := cmds.push (← `(@[expose] public def $layoutName : String := $(Syntax.mkStrLit layout.encode)))
-  cmds := cmds ++ (← cSide name kw tag (typedef.isSome) small size backingC storage zero layout members
-    packed extraC words)
-  -- `T *` for this struct is a `Ptr` to its name.
-  cmds := cmds.push (← `(public instance : Pointee $(quote self) $name := ⟨⟩))
-  if let some (some t) := typedef then
-    if t.getId != name.getId then
-      cmds := cmds.push (← `(public abbrev $t := $name))
-      cmds := cmds.push (← `(public instance : Pointee $(quote ((← getCurrNamespace) ++ t.getId)) $name := ⟨⟩))
-  -- How C may spell the type: by its tag with the keyword, by a typedef name without.
-  if spelling then
-    match typedef with
-    | none => cmds := cmds.push (← spellingCmd name [kw])
-    | some none => cmds := cmds.push (← spellingCmd name ["typedef"])
-    | some (some t) =>
-      if t.getId == name.getId then cmds := cmds.push (← spellingCmd name [kw, "typedef"])
-      else cmds := cmds ++ #[← spellingCmd t [kw], ← spellingCmd name ["typedef"]]
-  elabAll cmds
+  structTail afterCast name self layout members typedef kw tag small size backingC storage zero
+    packed extraC words spelling
 where
-  elabAll (cmds : Array (TSyntax `command)) : CommandElabM Unit := do
-    let debug := (← IO.getEnv "CSTYLE_DEBUG").isSome
-    for cmd in cmds do
-      let before := (← get).messages.toList.length
-      elabCommand cmd
-      if debug then
-        let msgs := (← get).messages.toList.drop before
-        if msgs.any (·.severity == .error) then
-          logInfo m!"errors above come from:\n{cmd}"
+  elabAll (cmds : Array (TSyntax `command)) : CommandElabM Unit := elabCmds cmds
   mkOr (ts : Array Term) : CommandElabM Term := do
     let some last := ts.back? | `(False)
     ts.pop.foldrM (fun t acc => `($t ∨ $acc)) last
@@ -1426,7 +1799,12 @@ meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array 
     -- After writing a variant, the tag reads that variant's tag.
     let some vl := getLayout? env (self ++ x.getId ++ `Payload) | throwError "no layout for {x}"
     let tw := numLit tagBits
-    let proof ← if vl.size ≤ 8 then
+    let proof ← if vl.isTyped then
+        `((scalar_read_write_copied $(numLit vl.size) $tw $(numLit cap) rfl rfl rfl rfl
+            (fun t : $vName => $(mkIdentFrom x (vName.getId ++ `toRaw)) t) _ _ s.storage s.wf.1
+            (f ($(sub x.getId.toString) s)) rfl).trans
+            ($(mkIdentFrom x (vName.getId ++ `read_toRaw_tag)) _))
+      else if vl.size ≤ 8 then
         `(scalar_read_write_word $(numLit (8 * vl.size)) $tw $(numLit (capacityOf vl.size))
             $(numLit cap) rfl rfl rfl rfl (fun t : $vName => t.storage) _ (fun _ _ => rfl)
             (fun _ => rfl) s.storage s.wf.1 (f ($(sub x.getId.toString) s)))
@@ -1439,7 +1817,7 @@ meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array 
             ($(mkIdentFrom x (vName.getId ++ `storage_size)) _))
     cmds := cmds.push (← `(@[simp] public theorem $(sub s!"tag_modify_{x.getId}") (s : $name)
         (f : $vName → $vName) : ($(sub s!"modify_{x.getId}") s f).tag = (f ($(sub x.getId.toString) s)).tag := by
-      show (scalarValue $tw : CValue $tagTy).read _ 0 = (scalarValue $tw : CValue $tagTy).read _ 0
+      show (scalarValue $tw : CValue $tagTy).read _ 0 = _
       exact $proof))
   for cmd in cmds do elabCommand cmd
 
@@ -1583,10 +1961,11 @@ meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr
       return ← readThrough (← elabTerm (← `(Ptr.add $s ($i : Int))) none) α rest
   | _ => pure ()
   if let some (_, layout) ← layoutOf? base then
-    -- A direct member reads through its getter, which keeps proof goals readable.
+    -- A direct member reads through its getter, which keeps proof goals readable. So does every
+    -- member of a typed struct, which is a field.
     if let .field f :: rest := steps then
-      if rest.isEmpty then
-        return ← elabTerm (← `($s |>.$f:ident)) none
+      if rest.isEmpty || layout.isTyped then
+        return ← elabPathRead (← elabTerm (← `($s |>.$f:ident)) none) rest
     let (some place, rest) ← walk (← getEnv) layout steps
       | throwError "a struct can only be followed by `.member`"
     return ← elabPathRead (← elabTerm (← readPlace s place) none) rest

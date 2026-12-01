@@ -1969,6 +1969,61 @@ theorem scalar_read_write_copied {τ α : Type} [CStorage τ] [LawfulCStorage τ
 
 end Copied
 
+/-! ## Typed structs
+
+A struct of whole, aligned members is a Lean structure of them. As a member of other structs it is
+the bytes of its raw form (`copiedValue`): its members written in turn into zero words. The lemmas
+below are what the proofs generated for each such struct apply once per member, with every bound a
+`Nat.ble` of literals. -/
+
+section Typed
+
+variable {σ : Type} [CStorage σ] [LawfulCStorage σ]
+
+/-- A member reads what was last written to it. -/
+theorem read_write_self [c : CValue α] [LawfulCValue α] (st : σ) (o : Nat) (v : α)
+    (h : Nat.ble (o + c.bits) (capacity st) = true) : c.read (c.write st o v) o = v :=
+  LawfulCValue.roundTrip (α := α) st o v (Nat.le_of_ble_eq_true h)
+
+/-- A member is unchanged by a write past its end. -/
+theorem read_write_after [c : CValue α] [FramedCValue α] [d : CValue β] [FramedCValue β]
+    (st : σ) (o o' : Nat) (v : α) (hd : Nat.ble (o' + d.bits) o = true)
+    (h : Nat.ble (o + c.bits) (capacity st) = true) (h' : Nat.ble (o' + d.bits) (capacity st) = true) :
+    d.read (c.write st o v) o' = d.read st o' :=
+  read_write_disjoint FramedCValue.framed FramedCValue.framed st o o' v
+    (Or.inr (Nat.le_of_ble_eq_true hd)) (Nat.le_of_ble_eq_true h) (Nat.le_of_ble_eq_true h')
+
+/-- A bit outside a member is unchanged by writing the member. -/
+theorem readBit_write_outside [c : CValue α] [FramedCValue α] (st : σ) (o : Nat) (v : α) (j : Nat)
+    (hb : Nat.ble (o + c.bits) (capacity st) = true) (hj : j < capacity st)
+    (hout : ¬ (o ≤ j ∧ j < o + c.bits)) :
+    CStorage.readBits (c.write st o v) j 1 = CStorage.readBits st j 1 :=
+  have := Nat.le_of_ble_eq_true hb
+  (FramedCValue.framed (α := α)).write_frame st o v j 1 this (by omega) (by decide) (by decide)
+    (by omega)
+
+/-- Writing what a member of zero storage reads leaves the storage zero. -/
+theorem write_zero_canon [c : CValue α] [FaithfulCValue α] {st z : σ} (h : st = z) (o : Nat)
+    (hb : Nat.ble (o + c.bits) (capacity z) = true) (hz : AllZero z o c.bits) :
+    c.write st o (c.read z o) = z := by
+  subst h; exact FaithfulCValue.zeroCanon (α := α) st o (Nat.le_of_ble_eq_true hb) hz
+
+end Typed
+
+namespace FloatEq
+
+/-- Floats are equal when their bits are, `NaN`s included: Lean has one `NaN`. Scoped, since Lean
+leaves `Float` without `DecidableEq` (`==` is IEEE 754 equality); typed structs compare by it. -/
+scoped instance : DecidableEq Float := fun a b =>
+  decidable_of_iff (a.toBits = b.toBits)
+    ⟨fun h => by rw [← Float.ofBits_toBits a, h, Float.ofBits_toBits], fun h => h ▸ rfl⟩
+
+scoped instance : DecidableEq Float32 := fun a b =>
+  decidable_of_iff (a.toBits = b.toBits)
+    ⟨fun h => by rw [← Float32.ofBits_toBits a, h, Float32.ofBits_toBits], fun h => h ▸ rfl⟩
+
+end FloatEq
+
 end CStyle
 
 end
