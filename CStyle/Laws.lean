@@ -649,8 +649,8 @@ lawful_scalar ISize 64
 Lean models a `Float` as its IEEE 754 bits, with every `NaN` the one canonical `NaN`
 (`Float.Model`). Decoding the bits of a modeled float gives it back, so floats read back what was
 written. A `NaN` with another payload decodes to the canonical one, so a float member is canonical
-only by the struct's invariant, like a `bool`. Compiled code keeps `NaN` payloads; proofs see the
-model. -/
+only by the struct's invariant, like a `bool`. Lean's runtime canonicalizes `NaN`s in the same
+conversions, so compiled code behaves as the model does. -/
 
 section Floats
 

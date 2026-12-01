@@ -378,8 +378,9 @@ by Lean's kernel, without elaboration or tactics; the `(s.modify_x f).y = s.y` l
 pair of members, are most of what remains for large structs.
 
 Floats are proved about through Lean's model of them, which is their IEEE 754 bits with every
-`NaN` the canonical one. Compiled code keeps a `NaN`'s payload, so a proof about the bits of a
-`NaN` is about the model, not the machine. Nothing else differs.
+`NaN` the canonical one. Compiled code agrees: Lean's runtime canonicalizes a `NaN` whenever it
+converts a float to or from its bits, so a `NaN` written into a struct reads back as the canonical
+one.
 
 ## Memory
 
