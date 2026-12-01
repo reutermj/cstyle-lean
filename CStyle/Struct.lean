@@ -1959,6 +1959,20 @@ meta def localFixedArray? (elem n : Term) : TermElabM (Option Name) := do
   let some name ← fixedArrayName? (← elabType elem) k | return none
   return if (← getEnv).contains name then some name else none
 
+/-- The C index `CIndex.toNat x` as a `USize`, when `x` is a `uint8_t` … `uint32_t` or `size_t`, whose
+values are all `USize`s on every platform. -/
+meta def usizeIndex? (i : Term) : TermElabM (Option Term) := do
+  -- The index arrives as `CIndex.toNat x`, quoted in `CStyle.Syntax` (so with macro scopes).
+  unless i.raw.isOfKind ``Lean.Parser.Term.app &&
+      [`CIndex.toNat, ``CIndex.toNat].contains i.raw[0].getId.eraseMacroScopes &&
+      i.raw[1].getNumArgs == 1 do
+    return none
+  let x : Term := ⟨i.raw[1][0]⟩
+  let ty ← whnfR (← instantiateMVars (← inferType (← elabTerm x none)))
+  if ty.isConstOf ``USize then return some x
+  if [``UInt8, ``UInt16, ``UInt32].any ty.isConstOf then return some (← `(($x).toUSize))
+  return none
+
 /-- The fixed array whose value `e` is, if it is one. -/
 meta def fixedArrayOf? (e : Expr) : MetaM (Option Name) := do
   let .const c [] ← whnfR (← instantiateMVars (← inferType e)) | return none
@@ -1992,6 +2006,34 @@ meta def fixedArrayOf? (e : Expr) : MetaM (Option Name) := do
             a.set i (f (a.get i))),
       ← `(@[expose, inline] public def $(sub `ofArray) (xs : Array $ty) : $id :=
             ⟨Array.ofFn (n := $nLit) fun j => xs[j.val]?.getD default, by simp⟩),
+      -- With a `USize` index, as a `uint32_t` or `size_t` C index is: compared and converted
+      -- without `Nat`, which would box it.
+      ← `(@[expose, inline] public def $(sub `getU) (a : $id) (i : USize) : $ty :=
+            if h : i < $nLit then a.data.uget i (by rw [a.size_eq]; simpa [USize.lt_iff_toNat_lt] using h)
+            else a.get i.toNat),
+      ← `(@[expose, inline] public def $(sub `setU) (a : $id) (i : USize) (v : $ty) : $id :=
+            if h : i < $nLit then
+              ⟨a.data.uset i v (by rw [a.size_eq]; simpa [USize.lt_iff_toNat_lt] using h),
+                by simp [a.size_eq]⟩
+            else a.set i.toNat v),
+      ← `(@[expose, inline] public def $(sub `modifyU) (a : $id) (i : USize) (f : $ty → $ty) : $id :=
+            a.setU i (f (a.getU i))),
+      ← `(@[simp] public theorem $(sub `getU_eq) (a : $id) (i : USize) : a.getU i = a.get i.toNat := by
+            unfold $(sub `getU):ident $(sub `get):ident
+            by_cases h : i < $nLit
+            · have h' : i.toNat < $nLit := by simpa [USize.lt_iff_toNat_lt] using h
+              simp [h, h', Array.uget]
+            · simp [h]),
+      ← `(@[simp] public theorem $(sub `setU_eq) (a : $id) (i : USize) (v : $ty) :
+            a.setU i v = a.set i.toNat v := by
+            unfold $(sub `setU):ident $(sub `set):ident
+            by_cases h : i < $nLit
+            · have h' : i.toNat < $nLit := by simpa [USize.lt_iff_toNat_lt] using h
+              simp [h, h', Array.uset]
+            · simp [h]),
+      ← `(@[simp] public theorem $(sub `modifyU_eq) (a : $id) (i : USize) (f : $ty → $ty) :
+            a.modifyU i f = a.modify i.toNat f := by
+            simp [$(sub `modifyU):ident, $(sub `modify):ident]),
       ← `(public instance : Inhabited $id := ⟨$(sub `ofArray) #[]⟩),
       ← `(public instance : Coe $id (Array $ty) := ⟨(·.data)⟩),
       ← `(public instance : Coe (Array $ty) $id := ⟨$(sub `ofArray)⟩)] do
@@ -2050,6 +2092,8 @@ meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr
   | .field f :: rest => elabPathRead (← elabTerm (← `($s |>.$f:ident)) none) rest
   | .index i :: rest =>
     if let some arr ← fixedArrayOf? base then
+      if let some u ← usizeIndex? i then
+        return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `getU)) $s $u)) none) rest
       return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `get)) $s $i)) none) rest
     elabPathRead (← elabTerm (← `($s[$i]!)) none) rest
   | .deref :: rest => elabPathRead base rest
@@ -2142,7 +2186,10 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
   let h ← exprToSyntax h
   let modified ← match step with
     | .field f => `($s |>.$(modifyName f):ident $h)
-    | .index i => `($s |>.modify $i $h)
+    | .index i =>
+      match ← fixedArrayOf? base, ← usizeIndex? i with
+      | some arr, some u => `($(mkIdent (arr ++ `modifyU)) $s $u $h)
+      | _, _ => `($s |>.modify $i $h)
     | .deref => pure h
   elabTermEnsuringType modified ty
 
