@@ -111,6 +111,7 @@ meta def memberType (t : TSyntax `ctype) : CommandElabM MemberType := do
     return { name := n, bits, align := bits / 8, cType := c, isInteger }
   let ref := t.raw[if t.raw.isOfKind ``tyName then 0 else 1]
   let n ← liftTermElabM <| realizeGlobalConstNoOverloadWithInfo ref
+  checkSpelling ref (typeKeyword t) ref.getId n
   -- Follow typedefs (and enums, which are `int32_t`) to a scalar or a struct. The member keeps
   -- the name it was declared with, which is what proof goals show.
   let env ← getEnv
@@ -135,9 +136,14 @@ meta def pointerType (t : TSyntax `ctype) (self : Name) (selfNames : List Name) 
   let target ← match scalarName? t with
     | some c => pure (scalarInfo c).get!.1
     | none =>
-      try liftTermElabM <| realizeGlobalConstNoOverloadWithInfo ref
-      catch _ =>
+      try
+        let n ← liftTermElabM <| realizeGlobalConstNoOverloadWithInfo ref
+        checkSpelling ref (typeKeyword t) ref.getId n
+        pure n
+      catch e =>
         if selfNames.contains ref.getId then pure self
+        else if (← liftTermElabM <| try discard <| realizeGlobalConstNoOverloadWithInfo ref; pure true
+            catch _ => pure false) then throw e
         else throwErrorAt ref "unknown type `{ref.getId}`"
   let cTarget := match scalarName? t with
     | some c => c
@@ -1085,7 +1091,7 @@ meta def addAboveLemma (self : Name) (gs : Array GMember) (b : Nat) : TermElabM 
 /-- The struct's definitions and proofs. -/
 meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     (typedef : Option (Option Ident) := none) (union := false) (cTag : Option String := none)
-    (extraC : String := "") : CommandElabM Unit := do
+    (extraC : String := "") (spelling := true) : CommandElabM Unit := do
   let self := (← getCurrNamespace) ++ name.getId
   let selfNames := name.getId :: (match typedef with | some (some t) => [t.getId] | _ => [])
   let (layout, members) ← cLayout packed fields self selfNames union
@@ -1270,6 +1276,14 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     if t.getId != name.getId then
       cmds := cmds.push (← `(public abbrev $t := $name))
       cmds := cmds.push (← `(public instance : Pointee $(quote ((← getCurrNamespace) ++ t.getId)) $name := ⟨⟩))
+  -- How C may spell the type: by its tag with the keyword, by a typedef name without.
+  if spelling then
+    match typedef with
+    | none => cmds := cmds.push (← spellingCmd name [kw])
+    | some none => cmds := cmds.push (← spellingCmd name ["typedef"])
+    | some (some t) =>
+      if t.getId == name.getId then cmds := cmds.push (← spellingCmd name [kw, "typedef"])
+      else cmds := cmds ++ #[← spellingCmd t [kw], ← spellingCmd name ["typedef"]]
   elabAll cmds
 where
   elabAll (cmds : Array (TSyntax `command)) : CommandElabM Unit := do
@@ -1294,7 +1308,7 @@ meta def capacityOf (size : Nat) : Nat :=
 `T.A.Payload`, whose first member is the tag, and `T` is the union of the tag and those structs, as the
 C header declares it. A bit-field tag shares its word with the members after it. -/
 meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array Syntax)
-    (cTag : Option Ident := none) : CommandElabM Unit := do
+    (cTag : Option Ident := none) (isTypedef := false) : CommandElabM Unit := do
   if variants.isEmpty then throwErrorAt name "a tagged union needs a variant"
   let cName := name.getId.getString!
   let tagField : Field := match tagLine with
@@ -1321,6 +1335,7 @@ meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array 
       if f.name.any (·.getId == `tag) then throwErrorAt f.ref "`tag` is the tag's name; rename the member"
     let vName := mkIdentFrom x (name.getId ++ x.getId ++ `Payload)
     elabCStruct vName false (#[tagField] ++ fields) (cTag := some s!"{cName}_{x.getId}")
+      (spelling := false)
     elabCommand (← `(/-- The tag of this variant. -/
       @[expose] public def $(mkIdentFrom x (vName.getId ++ `cTagValue)) : Nat := $(numLit k)))
   -- The union, with an enum of the tags in its C declaration.
@@ -1330,6 +1345,14 @@ meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array 
     mkField v ⟨Syntax.node .none ``tyName #[mkIdent (name.getId ++ v[0].getId ++ `Payload)]⟩ ⟨v[0]⟩
   -- Always a typedef in C, so C code writes `Value` as Lean does; a tag also names it `union Tag`.
   elabCStruct name false members (typedef := some cTag) (union := true) (extraC := enumC)
+    (spelling := false)
+  -- Spelled as declared: `tagged union V` is `union V`, a typedef name bare.
+  elabCommand <| ← match isTypedef, cTag with
+    | false, _ => spellingCmd name ["union"]
+    | true, some t =>
+      if t.getId == name.getId then spellingCmd name ["union", "typedef"]
+      else do elabCommand (← spellingCmd t ["union"]); spellingCmd name ["typedef"]
+    | true, none => spellingCmd name ["typedef"]
   let env ← getEnv
   let self := (← getCurrNamespace) ++ name.getId
   let some layout := getLayout? env self | throwError "no layout for {self}"
@@ -1372,7 +1395,7 @@ meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array 
   else if d.isOfKind ``dTagged then
     elabCTagged ⟨d[2]⟩ (optional? d[4]) d[5].getArgs
   else if d.isOfKind ``dTypedefTagged then
-    elabCTagged ⟨d[8]⟩ (optional? d[5]) d[6].getArgs ((optional? d[3]).map (⟨·⟩))
+    elabCTagged ⟨d[8]⟩ (optional? d[5]) d[6].getArgs ((optional? d[3]).map (⟨·⟩)) (isTypedef := true)
   else throwUnsupportedSyntax
 
 /-! ## Member access -/

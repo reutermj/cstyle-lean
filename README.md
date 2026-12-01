@@ -78,8 +78,9 @@ and depend on `@cstyle_lean//:CStyle`.
 | `tagged union` | C's layout: a union of one struct per variant, each starting with the tag, which may be a bit field; see [Tagged unions](#tagged-unions). |
 | `enum` | An `int32_t` type plus one constant per enumerator |
 | `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `packed`, `lean`, `enum`, `union`, `lean union`, `tagged union`) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
+| Type names | As in C: a struct, union or enum is written with its keyword, `struct Point`, unless a `typedef` named it, and a `typedef` name without one. Anything else is an error that says how to write it. |
 | `const T NAME = …;` at the top level | A `def` |
-| `Point p = {1, 2};`, `Point p = { .y = 5 };`, `(Point){ .x = 1 }` | The struct with the members given, in order or by name, and the rest zero. |
+| `struct Point p = {1, 2};`, `struct Point p = { .y = 5 };`, `(struct Point){ .x = 1 }` | The struct with the members given, in order or by name, and the rest zero. |
 | Nested initializers: `{ .inner = { .b = 7 }, .n = 3 }` | A member's initializer may itself list members. |
 | Arrays: `T a[N];`, `T a[N] = {…};`, parameters `T a[]` | `Array T`. Reading out of bounds logs a panic and yields `0`; writing out of bounds does nothing. |
 | String literals: `"hello"`, `char s[] = "hi";`, `char name[8] = "bob";`, `strlen(s)` | A `char` array of the UTF-8 bytes and a terminating zero, of the element type the context expects (`uint8_t` too). A declared size pads with zeros. A `T a[]` parameter takes a literal. `strlen` counts the elements before the first zero. In a `heap` function a literal used as a `char *` is a pointer into memory: like C's, it has static storage, so it is copied there once, the same literal gives the same pointer, and `free` leaves it alone. |
@@ -147,7 +148,7 @@ lean union Shape {
   Empty;
 };
 
-static double area(Shape s) {
+static double area(union Shape s) {
   switch (s) {
     case Circle: return 3.0 * s.Circle.r * s.Circle.r;
     case Rect: return s.Rect.w * s.Rect.h;
@@ -156,7 +157,7 @@ static double area(Shape s) {
   return 0.0;
 }
 
-Shape s = { .Circle = { .r = 2.0 } };
+union Shape s = { .Circle = { .r = 2.0 } };
 ```
 
 A `lean union` is a Lean inductive type with a constructor per variant, `Shape.ofCircle`,
@@ -198,7 +199,7 @@ enum { Value_Int_tag = 0, Value_Ptr_tag = 1, Value_Nil_tag = 2 };
 
 and Lean has the same `Value_Int_tag` constants. Members behave as in C: `v.Int.v = 1` writes
 that member only, and reading another variant's member reinterprets the bytes. An initializer
-naming a variant sets its tag, `Value v = { .Int = { .v = -5 } };`, and `switch (v)` takes
+naming a variant sets its tag, `union Value v = { .Int = { .v = -5 } };`, and `switch (v)` takes
 variants as case labels. `(v.modify_Int f).tag = (f v.Int).tag` is a `@[simp]` lemma, so after
 writing a variant, proofs know which one `switch` takes.
 

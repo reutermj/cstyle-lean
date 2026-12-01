@@ -12,7 +12,7 @@ lean union Shape {
   Empty;
 };
 
-static double area(Shape s) {
+static double area(union Shape s) {
   switch (s) {
     case Circle: return 3.0 * s.Circle.r * s.Circle.r;
     case Rect: return s.Rect.w * s.Rect.h;
@@ -21,7 +21,7 @@ static double area(Shape s) {
   return 0.0;
 }
 
-static Shape grow(Shape s) {
+static union Shape grow(union Shape s) {
   if (s.tag == 1) {
     s.Rect.w += 1.0;
   }
@@ -29,9 +29,9 @@ static Shape grow(Shape s) {
 }
 
 static double make() {
-  Shape c = (Shape){ .Circle = { .r = 2.0 } };
-  Shape r = (Shape){ .Rect = { .w = 2.0, .h = 3.0 } };
-  Shape e = (Shape){ .Circle = { .r = 1.0 } };
+  union Shape c = (union Shape){ .Circle = { .r = 2.0 } };
+  union Shape r = (union Shape){ .Rect = { .w = 2.0, .h = 3.0 } };
+  union Shape e = (union Shape){ .Circle = { .r = 1.0 } };
   e.Rect.h = 5.0;
   return area(c) + area(grow(r)) + area(e);
 }
@@ -43,7 +43,7 @@ lean union Token {
   Op { char symbol; };
 };
 
-static int64_t eval_op(Token a, Token op, Token b) {
+static int64_t eval_op(union Token a, union Token op, union Token b) {
   int64_t x = a.Num.value;
   int64_t y = b.Num.value;
   switch (op) {
@@ -76,7 +76,7 @@ struct Outer {
 };
 
 static int nested() {
-  Shape s = { .Rect = { .w = 4.0, .h = 0.5 } };
+  union Shape s = { .Rect = { .w = 4.0, .h = 0.5 } };
   struct Outer o = { .inner = { .b = 7 }, .n = 3 };
   return (int)s.Rect.w + (int)o.inner.b + (int)o.n + (int)o.inner.a;
 }
@@ -99,7 +99,7 @@ tagged union Item {
   Pair { uint8_t a; uint32_t b; };
 };
 
-static int64_t get(Value x) {
+static int64_t get(union Value x) {
   switch (x) {
     case Int: return x.Int.v;
     case Ptr: return (int64_t)x.Ptr.addr;
@@ -108,14 +108,14 @@ static int64_t get(Value x) {
 }
 
 static int64_t values() {
-  Value a = { .Int = { .v = -5 } };
-  Value b = { .Ptr = { .addr = 7 } };
-  Value c = { .tag = Value_Nil_tag };
+  union Value a = { .Int = { .v = -5 } };
+  union Value b = { .Ptr = { .addr = 7 } };
+  union Value c = { .tag = Value_Nil_tag };
   return get(a) + get(b) + get(c) + (int64_t)b.tag;
 }
 
 static uint32_t items() {
-  Item i = { .Pair = { .a = 3, .b = 40 } };
+  union Item i = { .Pair = { .a = 3, .b = 40 } };
   uint32_t n = i.Pair.b + (uint32_t)i.Pair.a + (uint32_t)i.tag;
   i.Circle.r = 1.0;
   return n;
@@ -136,7 +136,7 @@ lean union Light {
   Green;
 };
 
-static int go(Light l) {
+static int go(union Light l) {
   switch (l) {
     case Green: return 1;
     default: return 0;

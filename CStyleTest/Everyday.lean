@@ -48,7 +48,7 @@ static int points() {
   Pt p = {1, 2};
   Pt q = { .y = 5 };
   struct Pixel px = {10, 20, 30, 4095};
-  Named n = {7, 100};
+  struct Named n = {7, 100};
   return p.x + p.y + q.x + q.y + (int)px.b + (int)px.alpha + n.id + (int)n.score;
 }
 

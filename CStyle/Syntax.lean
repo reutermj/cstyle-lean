@@ -32,6 +32,11 @@ declare_syntax_cat cdecl (behavior := both)
 
 /-! ## Types -/
 
+/-- `c_type% "struct" X`: the type `X`, spelled `struct X` (or bare, for `""`) as C allows. -/
+syntax (name := cType) "c_type%" str ident : term
+/-- `c_ptrto% "struct" X`: the name a pointer to `struct X` points to, checking its spelling. -/
+syntax (name := cPtrTo) "c_ptrto%" str ident : term
+
 /-- A type name: `uint32_t`, `bool`, a typedef, a struct declared with `typedef`. -/
 syntax (name := tyName) ident : ctype
 /-- `unsigned int`, `long long`, `signed char`, ...: C's integer types by size. -/
@@ -376,15 +381,78 @@ meta def scalarName? (t : TSyntax `ctype) : Option String :=
     | _ => none
   else none
 
+/-- The first token in `s`. -/
+meta partial def firstAtom? (s : Syntax) : Option String :=
+  if s.isAtom then some s.getAtomVal else s.getArgs.findSome? firstAtom?
+
+/-- The keyword a type is spelled with, `struct`, `union` or `enum`, or `""` for none. -/
+meta def typeKeyword (t : TSyntax `ctype) : String :=
+  if t.raw.isOfKind ``tyStruct then (firstAtom? t.raw[0]).getD "struct"
+  else if t.raw.isOfKind ``tyEnum then "enum"
+  else ""
+
 meta def transType (t : TSyntax `ctype) : MacroM Term := do
   if let some s := scalarName? t then
     if let some (n, _) := scalarInfo s then
       return mkCIdentFrom t n
-  -- A typedef, struct or enum is a Lean type of that name.
-  return ⟨t.raw[if t.raw.isOfKind ``tyName then 0 else 1]⟩
+  -- A typedef, struct or enum is a Lean type of that name, spelled as C allows.
+  let x : Ident := ⟨t.raw[if t.raw.isOfKind ``tyName then 0 else 1]⟩
+  `(c_type% $(Syntax.mkStrLit (typeKeyword t)) $x)
 
 /-- `c_name% T`: the full name of the type `T`, as a `Name`, for `Ptr`. -/
 syntax (name := cName) "c_name%" ident : term
+
+/-! ### Spelling types as C does
+
+C names a struct, union or enum by its tag with the keyword, `struct Point`, and by a `typedef`
+name without one. Each such name `X` records how C may spell it in `X.cSpelling`: `"struct"`,
+`"union"`, `"enum"`, `"typedef"`, or a tag that is also the typedef name, `"struct,typedef"`. A
+name without the record, such as `uint32_t` or a Lean type, is spelled bare. -/
+
+/-- The declaration recording how C may spell the type `name`. -/
+meta def spellingCmd [Monad m] [MonadQuotation m] (name : Ident) (spellings : List String) :
+    m (TSyntax `command) :=
+  `(command| @[expose] public def $(mkIdentFrom name (name.getId ++ `cSpelling)) : String :=
+      $(Syntax.mkStrLit (",".intercalate spellings)))
+
+/-- Checks that `kw n` (or bare `n`, for `kw = ""`) is how C spells the type `full` names. -/
+meta def checkSpelling [Monad m] [MonadEnv m] [MonadError m] (ref : Syntax) (kw : String)
+    (n full : Name) : m Unit := do
+  let spellings := match (← getEnv).find? (full ++ `cSpelling) with
+    | some (.defnInfo d) => match d.value.consumeMData with
+      | .lit (.strVal s) => some (s.splitOn ",")
+      | _ => none
+    | _ => none
+  match spellings, kw with
+  | none, "" => pure ()
+  | none, _ => throwErrorAt ref "`{n}` is not a {kw}; write `{n}`"
+  | some ss, "" =>
+    unless ss.contains "typedef" do
+      let article := if ss.head! == "enum" then "an" else "a"
+      throwErrorAt ref "write `{ss.head!} {n}`: `{n}` is {article} {ss.head!} tag, not a `typedef` name"
+  | some ss, _ =>
+    unless ss.contains kw do
+      match ss.filter (· != "typedef") with
+      | other :: _ =>
+        let article := if other == "enum" then "an" else "a"
+        throwErrorAt ref "`{n}` is {article} {other}: write `{other} {n}`"
+      | [] => throwErrorAt ref "`{n}` is a `typedef` name: write `{n}` without `{kw}`"
+
+
+@[term_elab cType] meta def elabCType : Lean.Elab.Term.TermElab := fun stx _ => do
+  let some kw := stx[1].isStrLit? | Lean.Elab.throwUnsupportedSyntax
+  let x := stx[2]
+  if let some full ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo x catch _ => pure none) then
+    checkSpelling x kw x.getId full
+  Lean.Elab.Term.elabType x
+
+
+@[term_elab cPtrTo] meta def elabCPtrTo : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let some kw := stx[1].isStrLit? | Lean.Elab.throwUnsupportedSyntax
+  let x := stx[2]
+  if let some full ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo x catch _ => pure none) then
+    checkSpelling x kw x.getId full
+  Lean.Elab.Term.elabTerm (← `(c_name% $(⟨x⟩))) expected?
 
 /-- `c_init% (T) [a, b]`: the struct `T` with its members, in order, set to `a`, `b`. -/
 syntax (name := cInit) "c_init%" "(" term ")" "[" term,* "]" : term
@@ -681,20 +749,17 @@ meta def transSimple (ctx : Ctx) (s : TSyntax `csimple) : MacroM (Array (TSyntax
 meta def mkSeq (items : Array (TSyntax `doElem)) : MacroM (TSyntax ``Parser.Term.doSeq) :=
   if items.isEmpty then `(Lean.Parser.Term.doSeq| pure ()) else `(Lean.Parser.Term.doSeq| $[$items:doElem]*)
 
-/-- The first token in `s`. -/
-meta partial def firstAtom? (s : Syntax) : Option String :=
-  if s.isAtom then some s.getAtomVal else s.getArgs.findSome? firstAtom?
-
 /-- `opt` is an optional syntax node; its first element, if present. -/
 meta def optional? (opt : Syntax) : Option Syntax :=
   if opt.getNumArgs == 0 then none else some opt[0]
 
 /-- `T *`: a pointer to the type `t` names. -/
 meta def ptrType (t : TSyntax `ctype) : MacroM Term := do
-  let n : Ident := match scalarName? t with
-    | some s => mkIdentFrom t (.mkSimple s)
-    | none => ⟨t.raw[if t.raw.isOfKind ``tyName then 0 else 1]⟩
-  `(Ptr (c_name% $n))
+  match scalarName? t with
+  | some s => `(Ptr (c_name% $(mkIdentFrom t (.mkSimple s))))
+  | none =>
+    let n : Ident := ⟨t.raw[if t.raw.isOfKind ``tyName then 0 else 1]⟩
+    `(Ptr (c_ptrto% $(Syntax.mkStrLit (typeKeyword t)) $n))
 
 meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doElem)) := do
   let isConst := (optional? d[0]).isSome
@@ -1190,13 +1255,15 @@ meta def transEnum (name : Ident) (items : Array Syntax) :
   return cmds
 
 /-- `typedef struct Tag {...} Name;`: `struct Tag` names the same type as `Name`. -/
-meta def tagAlias (tag : Syntax) (name : Ident) : MacroM (Array (TSyntax `command)) := do
+meta def tagAlias (tag : Syntax) (name : Ident) (kw : String) :
+    MacroM (Array (TSyntax `command)) := do
   match optional? tag with
   | some t =>
-    if t.getId == name.getId then return #[]
+    if t.getId == name.getId then return #[← spellingCmd name [kw, "typedef"]]
     return #[← `(command| public abbrev $(⟨t⟩):ident := $name),
-      ← `(command| public instance : Pointee (c_name% $(⟨t⟩)) $name := ⟨⟩)]
-  | none => return #[]
+      ← `(command| public instance : Pointee (c_name% $(⟨t⟩)) $name := ⟨⟩),
+      ← spellingCmd ⟨t⟩ [kw], ← spellingCmd name ["typedef"]]
+  | none => return #[← spellingCmd name ["typedef"]]
 
 meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := do
   let raw := d.raw
@@ -1206,20 +1273,20 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     -- Structs with C's layout need the layouts of their members, so CStyle.Struct elaborates them.
     unless firstAtom? raw[0] == some "lean" do
       Macro.throwUnsupported
-    transStruct ⟨raw[2]⟩ fields
-  | ``dEnum => transEnum ⟨raw[1]⟩ raw[3].getSepArgs
+    return (← transStruct ⟨raw[2]⟩ fields).push (← spellingCmd ⟨raw[2]⟩ ["struct"])
+  | ``dEnum => return (← transEnum ⟨raw[1]⟩ raw[3].getSepArgs).push (← spellingCmd ⟨raw[1]⟩ ["enum"])
   | ``dTagged =>
     -- A `tagged union` with C's layout needs its members' layouts: CStyle.Struct elaborates it.
     unless firstAtom? raw[0] == some "lean" do Macro.throwUnsupported
     if (optional? raw[4]).isSome then
       Macro.throwErrorAt raw[4] "a `lean union` has no tag member to declare"
-    transTagged ⟨raw[2]⟩ raw[5].getArgs
+    return (← transTagged ⟨raw[2]⟩ raw[5].getArgs).push (← spellingCmd ⟨raw[2]⟩ ["union"])
   | ``dTypedefTagged =>
     unless firstAtom? raw[1] == some "lean" do Macro.throwUnsupported
     if (optional? raw[5]).isSome then
       Macro.throwErrorAt raw[5] "a `lean union` has no tag member to declare"
     let name : Ident := ⟨raw[8]⟩
-    return (← transTagged name raw[6].getArgs) ++ (← tagAlias raw[3] name)
+    return (← transTagged name raw[6].getArgs) ++ (← tagAlias raw[3] name "union")
   | ``dTypedef =>
     let name : Ident := ⟨raw[2]⟩
     return #[← `(command| public abbrev $name := $(← transType ⟨raw[1]⟩)),
@@ -1227,12 +1294,12 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
   | ``dTypedefEnum =>
     let name : Ident := ⟨raw[6]⟩
     let cmds ← transEnum name raw[4].getSepArgs
-    return cmds ++ (← tagAlias raw[2] name)
+    return cmds ++ (← tagAlias raw[2] name "enum")
   | ``dTypedefStruct =>
     unless firstAtom? raw[1] == some "lean" do
       Macro.throwUnsupported
     let name : Ident := ⟨raw[7]⟩
-    return (← transStruct name (raw[5].getArgs.map parseField)) ++ (← tagAlias raw[3] name)
+    return (← transStruct name (raw[5].getArgs.map parseField)) ++ (← tagAlias raw[3] name "struct")
   | ``dConst =>
     return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← transExpr ⟨raw[4]⟩))]
   | ``dFun => transFun raw

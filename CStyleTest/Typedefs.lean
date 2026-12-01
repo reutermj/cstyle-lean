@@ -88,3 +88,13 @@ static int32_t lean_point() {
 }
 
 #guard lean_point == 4
+
+/-! Types are spelled as C spells them: a tag with its keyword, a `typedef` name without. -/
+
+/-- error: write `struct Pt`: `Pt` is a struct tag, not a `typedef` name -/
+#guard_msgs in
+static int32_t bare_tag(Pt p) { return p.x; }
+
+/-- error: `LPoint` is a `typedef` name: write `LPoint` without `struct` -/
+#guard_msgs in
+static int32_t keyword_typedef(struct LPoint p) { return p.x; }
