@@ -175,6 +175,24 @@ syntax (name := cFirst) "c_first%" term:max term:max : term
     saved.restore
     Lean.Elab.Term.elabTermEnsuringType stx[2] expected?
 
+/-- `c_flit% 1.5`: a float literal. Where the context expects a `double` or `float` it is
+`Float.ofBits` of the literal's bits, computed when elaborating. Lean compiles `1.5` to
+`Float.ofScientific 15 true 1`, which it computes, with arbitrary-precision arithmetic, each time
+it runs when it fails to lift it out as a constant, as it does inside a branch on a `bool`. -/
+syntax (name := cFloatLit) "c_flit%" scientific : term
+
+@[term_elab cFloatLit] meta def elabCFloatLit : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let some (m, sign, e) := stx[1].isScientificLit? | Lean.Elab.throwUnsupportedSyntax
+  if let some ty ← Lean.Elab.Term.tryPostponeIfHasMVars? expected? then
+    let ty ← Lean.Meta.whnfR ty
+    if ty.isConstOf ``Float then
+      let bits := (OfScientific.ofScientific m sign e : Float).toBits
+      return mkApp (mkConst ``Float.ofBits) (toExpr bits)
+    if ty.isConstOf ``Float32 then
+      let bits := (OfScientific.ofScientific m sign e : Float32).toBits
+      return mkApp (mkConst ``Float32.ofBits) (toExpr bits)
+  Lean.Elab.Term.elabTermEnsuringType stx[1] expected?
+
 /-- `c_dinit% [x := v, ...]`: the value of the type the context expects, zero but for the members
 given, as in a nested designated initializer. -/
 syntax (name := cDInit) "c_dinit%" "[" (ident " := " term),* "]" : term
@@ -534,7 +552,8 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   match raw.getKind with
   | ``eVar =>
     if raw[0].getId == `NULL then `(NULL) else return ⟨raw[0]⟩
-  | ``eNum | ``eSci => return ⟨raw[0]⟩
+  | ``eNum => return ⟨raw[0]⟩
+  | ``eSci => `(c_flit% $(⟨raw[0]⟩))
   | ``eSuffixed =>
     let ty := match raw[1].getId.toString.toLower with
       | "u" => some ``uint32_t
@@ -543,7 +562,9 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
       | "f" => some ``float
       | _ => none
     let some ty := ty | Macro.throwErrorAt raw[1] s!"unknown literal suffix `{raw[1].getId}`"
-    `(($(⟨raw[0]⟩) : $(mkCIdentFrom raw[1] ty)))
+    let lit : Term ← if raw[0].isOfKind scientificLitKind then `(c_flit% $(⟨raw[0]⟩))
+      else pure ⟨raw[0]⟩
+    `(($lit : $(mkCIdentFrom raw[1] ty)))
   | ``eChar =>
     let some c := raw[0].isCharLit? | Macro.throwErrorAt raw[0] "bad character literal"
     return ⟨(Syntax.mkNumLit (toString c.toNat)).raw⟩
