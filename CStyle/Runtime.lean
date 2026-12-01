@@ -432,6 +432,28 @@ def fillOnes [CStorage σ] (st : σ) (offset width : Nat) : σ :=
     let w := min 64 (width - 64 * i)
     CStorage.writeBits st (offset + 64 * i) w (lowBits w.toUInt64)
 
+/-- The part of a struct's C test that sets each member's bits, and then all of them, in C and
+compares the bytes with Lean's `fillOnes` on zero storage. `members` are each member's name, the C
+statements that set its bits, and its bit offset and width. One generic function keeps the code
+generated per struct small. -/
+def cCheckStruct [CStorage σ] (cName : String) (zero : σ) (bytesOf : σ → List UInt8)
+    (members : List (String × String × Nat × Nat)) : String :=
+  let block (what assign : String) (st : σ) : String :=
+    s!"  \{
+    struct {cName} s;
+    memset(&s, 0, sizeof s);
+{assign}    static const unsigned char expected[] = \{" ++ cByteList (bytesOf st) ++ s!"};
+    if (memcmp(&s, expected, sizeof s) != 0) \{
+      fprintf(stderr, \"struct {cName}: {what} differs from Lean's layout\\n\");
+      failures++;
+    }
+  }
+"
+  let each := members.map fun (name, assign, o, w) =>
+    block s!"member {name}" assign (fillOnes zero o w)
+  let all := members.foldl (init := zero) fun st (_, _, o, w) => fillOnes st o w
+  String.join (each ++ [block "all members" (String.join (members.map (·.2.1))) all])
+
 end CStyle
 
 end

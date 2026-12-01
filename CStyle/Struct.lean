@@ -213,14 +213,6 @@ meta def memberValue [Monad m] [MonadQuotation m] (mem : Member) (element := fal
     `((arrayValue (inferInstance : CValue $elem) $(numLit n)))
   else `((inferInstance : CValue $elem))
 
-/-- A proof that `memberValue mem` reads and writes only its own bits. -/
-meta def memberFramed [Monad m] [MonadQuotation m] (mem : Member) : m Term := do
-  let elem ← typeTerm mem.type
-  if mem.isBitField then `(bitsValue_framed $(numLit mem.bits) _ _ (by decide) (by decide))
-  else if let some n := mem.count then
-    `(arrayValue_framed _ (FramedCValue.framed (α := $elem)) $(numLit n) (by decide))
-  else `(FramedCValue.framed (α := $elem))
-
 /-- The member's Lean type. -/
 meta def memberType' [Monad m] [MonadQuotation m] (mem : Member) : m Term := do
   let elem ← typeTerm mem.type
@@ -255,7 +247,7 @@ structure GMember where
   m : Member
   faith : Faith
   x : Ident
-  /-- Its `CValue`, its proof of `Framed`, and the same for one element of an array. -/
+  /-- Its `CValue`, the lemma that it is `Framed`, and the same for one element of an array. -/
   val : Term
   framed : Term
   ev : Term
@@ -267,17 +259,14 @@ structure GMember where
   eb : NumLit
   stable : Term
   zeroCanon : Term
-  /-- `(val).bits = width` and, for an array, `(ev).bits = eb`: lemmas declared once per struct, as
-  are `framed` and `stable`, which name them. -/
+  /-- `(val).bits = width` and, for an array, `(ev).bits = eb`: lemmas `addMemberFacts` declares,
+  as are `framed` and `stable`, which name them. -/
   bitsId : Ident
   ebitsId : Ident
-  framedProof : Term
-  stableProof : Term
   /-- Every bit pattern is canonical (`CValue.AlwaysCanon`, of an element for an array), so the
-  struct's invariant leaves the member out; `alwaysProof` proves it and `canonId` names the lemma
-  that a struct's member is canonical. -/
+  struct's invariant leaves the member out; `canonId` names the lemma that the member of a struct's
+  storage is canonical. -/
   always : Bool
-  alwaysProof : Term
   canonId : Ident
 
 /-- Whether the struct's invariant says the member is canonical. -/
@@ -287,50 +276,19 @@ meta def mkGMember (name : Ident) (m : Member) : CommandElabM GMember := do
   let faith ← faithOf m
   let elem ← typeTerm m.type
   let w := numLit m.bits
-  let (stable, zeroCanon) ← match faith with
-    | .bits => pure (← `(scalarValue_stable (α := $elem) $w (by decide) (by decide) (by decide)),
-                     ← `(scalarValue_zeroCanon (α := $elem) $w (by decide) (by decide) (by decide)))
-    | _ => pure (← `(stable_of_roundTrip (LawfulCValue.roundTrip (α := $elem))),
-                 ← `(FaithfulCValue.zeroCanon (α := $elem)))
+  let zeroCanon ← match faith with
+    | .bits => `(scalarValue_zeroCanon' (α := $elem) $w rfl rfl rfl)
+    | _ => `(FaithfulCValue.zeroCanon (α := $elem))
   let sub (s : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple s!"{s}_{m.name}")
-  let (always, alwaysProof) ← match faith with
-    | .bits => pure (true, ← `(scalarValue_alwaysCanon (α := $elem) $w (by decide) (by decide) (by decide)))
-    | .full =>
-      if ← hasInstance ``AlwaysCanonCValue m.type then
-        pure (true, ← `(AlwaysCanonCValue.always (α := $elem)))
-      else pure (false, ← `(trivial))
-    | .none => pure (false, ← `(trivial))
-  return { always, alwaysProof, canonId := sub "canon", m, faith, x := mkIdentFrom name (.mkSimple m.name), val := ← memberValue m,
-           framed := sub "framed", ev := ← `((inferInstance : CValue $elem)),
+  let always ← match faith with
+    | .bits => pure true
+    | .full => hasInstance ``AlwaysCanonCValue m.type
+    | .none => pure false
+  return { always, canonId := sub "canon", m, faith, x := mkIdentFrom name (.mkSimple m.name),
+           val := ← memberValue m, framed := sub "framed", ev := ← `((inferInstance : CValue $elem)),
            ef := ← `(FramedCValue.framed (α := $elem)), ty := ← memberType' m,
            off := numLit m.offset, width := numLit (memberBits m), eb := numLit m.bits,
-           stable := sub "stable", zeroCanon, bitsId := sub "bits", ebitsId := sub "ebits",
-           framedProof := ← memberFramed m, stableProof := stable }
-
-/-- The facts about each member that the generated proofs share. -/
-meta def memberFacts (g : GMember) : CommandElabM (Array (TSyntax `command)) := do
-  let framedId : Ident := ⟨g.framed.raw⟩
-  let stableId : Ident := ⟨g.stable.raw⟩
-  let mut cmds := #[
-    ← `(public theorem $(g.bitsId) : ($(g.val)).bits = $(g.width) := rfl),
-    ← `(public theorem $framedId:ident : ($(g.val)).Framed := $(g.framedProof))]
-  if g.m.count.isSome then
-    cmds := cmds.push (← `(public theorem $(g.ebitsId) : ($(g.ev)).bits = $(g.eb) := rfl))
-  unless g.faith.isNone do
-    let v := if g.m.count.isSome then g.ev else g.val
-    cmds := cmds.push (← `(public theorem $stableId:ident : ($v).Stable := $(g.stableProof)))
-  return cmds
-
-/-- A proof of the `k`th of `n` disjuncts `a ∨ b ∨ ...` from a proof `p` of it. -/
-meta def orIntro (k n : Nat) (p : Term) : CommandElabM Term := do
-  let mut t ← if k + 1 == n then pure p else `(Or.inl $p)
-  for _ in [0:k] do
-    t ← `(Or.inr $t)
-  return t
-
-/-- `Or.inl rfl` when the range `[o, o + w)` ends before `[o', ...)` starts, else `Or.inr rfl`. -/
-meta def sideOf (o w o' : Nat) : CommandElabM Term :=
-  if o + w ≤ o' then `(Or.inl rfl) else `(Or.inr rfl)
+           stable := sub "stable", zeroCanon, bitsId := sub "bits", ebitsId := sub "ebits" }
 
 /-- The conjunct of `S.WF` for member `g` of storage `st`. -/
 meta def canonConj (g : GMember) (st : Term) : CommandElabM Term := do
@@ -347,41 +305,6 @@ meta def mkAnd (ts : Array Term) : CommandElabM Term := do
 /-- `⟨a, b, ...⟩`. -/
 meta def mkTuple (ts : Array Term) : CommandElabM Term :=
   if h : ts.size = 1 then pure ts[0] else `(⟨$ts,*⟩)
-
-/-- A write to a struct's storage: by `framed`, of `bits` bits, at `off`; for one element `i` of
-an array member (`hi : i < n`), `elem` holds them and `bits` is about the element. -/
-structure Writer where
-  framed : Term
-  off : Term
-  bits : Ident
-  /-- The bits the write may touch: its whole member. -/
-  start : Nat
-  width : Nat
-  elem : Option (Ident × Ident) := none
-
-/-- Proof that member `g` of a well-formed struct stays canonical after a write `w` elsewhere. -/
-meta def keepCanon (g : GMember) (h : Ident) (w : Writer) (hcap : Ident) (v : Term) :
-    CommandElabM Term := do
-  if g.faith.isNone then return ← `(trivial)
-  let gw := memberBits g.m
-  match g.m.count, w.elem with
-  | none, none =>
-    `(canon_write_disjoint $(g.framed) $(w.framed) $h $(w.off) $v
-        $(← if g.m.offset + gw ≤ w.start then `(disj_lt $(g.bitsId) $(w.bits) rfl)
-          else `(disj_gt $(g.bitsId) $(w.bits) rfl))
-        (bnd $hcap $(g.bitsId) rfl) (bnd $hcap $(w.bits) rfl))
-  | some _, none =>
-    `(fun e he => canon_write_disjoint $(g.ef) $(w.framed) ($h e he) $(w.off) $v
-        (elem_disj $(g.ebitsId) $(w.bits) he $(← sideOf g.m.offset gw w.start))
-        (elem_bnd $hcap $(g.ebitsId) he rfl) (bnd $hcap $(w.bits) rfl))
-  | none, some (_, hi) =>
-    `(canon_write_disjoint $(g.framed) $(w.framed) $h $(w.off) $v
-        (disj_elem $(g.bitsId) $(w.bits) $hi $(← sideOf g.m.offset gw w.start))
-        (bnd $hcap $(g.bitsId) rfl) (elem_bnd $hcap $(w.bits) $hi rfl))
-  | some _, some (_, hi) =>
-    `(fun e he => canon_write_disjoint $(g.ef) $(w.framed) ($h e he) $(w.off) $v
-        (elem_disj_elem $(g.ebitsId) $(w.bits) he $hi $(← sideOf g.m.offset gw w.start))
-        (elem_bnd $hcap $(g.ebitsId) he rfl) (elem_bnd $hcap $(w.bits) $hi rfl))
 
 /-- `h.1`, `h.2.1`, ..., `h.2.2...2`: the parts of a proof of a `n`-fold conjunction. -/
 meta def conjParts (h : Ident) (n : Nat) : CommandElabM (Array Term) := do
@@ -667,38 +590,15 @@ _Static_assert(sizeof(struct {cName}) == {size}, \"struct {cName}: size differs 
   cmds := cmds.push (← `(public def $declName : String := $(Syntax.mkStrLit cDecl)))
   -- Each member's bits set, in C through the member and in Lean on the raw storage: the bytes
   -- must agree. Then all members at once.
-  let fill (m : Member) : CommandElabM (String × Term) := do
+  let checks ← layout.members.mapM fun m => do
     let cType := (members.find? (·.1.name == m.name)).map (·.2.trimAscii.toString.splitOn " " |>.head!) |>.getD ""
     let c := if m.isBitField then s!"    s.{m.name} = {cAllOnes m cType};\n"
       else s!"    memset(&s.{m.name}, 0xFF, sizeof s.{m.name});\n"
-    return (c, ← `(fun (st : $storage) => fillOnes st $(numLit m.offset) $(numLit (memberBits m))))
-  let mut parts : Array Term := #[]
-  let mut everything := zero
-  let mut assignAll := ""
-  for m in layout.members do
-    let (c, f) ← fill m
-    parts := parts.push (← checkBlock cName s!"member {m.name}" c bytesOf (← `($f $zero)))
-    everything ← `($f $everything)
-    assignAll := assignAll ++ c
-  parts := parts.push (← checkBlock cName "all members" assignAll bytesOf everything)
+    `(($(Syntax.mkStrLit m.name), $(Syntax.mkStrLit c), $(numLit m.offset), $(numLit (memberBits m))))
   let checkName := mkIdentFrom name (name.getId ++ `cCheck)
-  cmds := cmds.push (← `(public def $checkName : String := String.join [$parts,*]))
+  cmds := cmds.push (← `(public def $checkName : String :=
+      cCheckStruct $(Syntax.mkStrLit cName) $zero $bytesOf [$checks,*]))
   return cmds
-where
-  /-- C code that sets members of a zeroed struct and compares its bytes with Lean's. -/
-  checkBlock (cName what assign : String) (bytesOf : Ident) (value : Term) : CommandElabM Term := do
-    let before := s!"  \{
-    struct {cName} s;
-    memset(&s, 0, sizeof s);
-{assign}    static const unsigned char expected[] = \{"
-    let after := s!"};
-    if (memcmp(&s, expected, sizeof s) != 0) \{
-      fprintf(stderr, \"struct {cName}: {what} differs from Lean's layout\\n\");
-      failures++;
-    }
-  }
-"
-    `($(Syntax.mkStrLit before) ++ cByteList ($bytesOf $value) ++ $(Syntax.mkStrLit after))
 
 /-- The `@[simp]` lemmas `S.y_modify_x : (s.modify_x f).y = s.y` for different members `x` and `y`
 of the struct `self`. There are n² of them, so they are built as terms and checked by the kernel
@@ -743,6 +643,332 @@ meta def addDisjointLemmas (self : Name) (gs : Array GMember) (cap : Nat) : Term
           addDecl (.thmDecl { name, levelParams := [], type, value := ← mkLambdaFVars #[s, f] proof })
           addSimpTheorem simpExtension name (post := true) (inv := false) .global (eval_prio default)
 
+/-- `f` applied to its arguments up to the last one `args` names. Each named argument is made from
+the binder's type; instance arguments are synthesized. Naming every argument keeps the proof terms
+below independent of the order of the lemmas' binders. -/
+meta def appNamed (f : Name) (args : List (String × (Expr → MetaM Expr))) : MetaM Expr := do
+  let mut e := Lean.mkConst f
+  let mut ty := (← getConstInfo f).type
+  let mut left := args.length
+  while left > 0 do
+    let .forallE n d b bi := ty
+      | throwError "{f} has no binders for the rest of {args.map (·.1)}"
+    match args.lookup n.eraseMacroScopes.toString with
+    | some mk =>
+      left := left - 1
+      let a ← mk d
+      e := mkApp e a
+      ty := b.instantiate1 a
+    | none =>
+      unless bi.isInstImplicit do throwError "{f}: no argument for {n}"
+      let a ← synthInstance d
+      e := mkApp e a
+      ty := b.instantiate1 a
+  return e
+
+/-- An argument that is `e`. -/
+meta def ex (e : Expr) : Expr → MetaM Expr := fun _ => pure e
+
+/-- `Or.inl rfl` or `Or.inr rfl` for an `Or` of two `Nat.ble` facts. -/
+meta def orRfl (left : Bool) : Expr → MetaM Expr := fun ty => do
+  let some (a, b) := ty.app2? ``Or | throwError "not an Or: {ty}"
+  let refl := mkApp2 (Lean.mkConst ``Eq.refl [1]) (Lean.mkConst ``Bool) (Lean.mkConst ``Bool.true)
+  return if left then mkApp3 (Lean.mkConst ``Or.inl) a b refl
+    else mkApp3 (Lean.mkConst ``Or.inr) a b refl
+
+/-- A member's `CValue` terms, read off the lemmas `memberFacts` declared. -/
+structure MInfo where
+  g : GMember
+  /-- The member's type, its `CValue`, and `S.framed_x`, `S.bits_x`, `S.stable_x`. -/
+  α : Expr
+  c : Expr
+  framed : Expr
+  bits : Expr
+  stable : Expr
+  /-- For an array: the element's type, `CValue`, `Framed` proof and `S.ebits_x`. -/
+  elem : Option (Expr × Expr × Expr × Expr)
+
+/-- A write into a struct's storage, for proving that it keeps other members canonical. -/
+structure EWriter where
+  β : Expr
+  d : Expr
+  framed : Expr
+  bits : Expr
+  /-- Its bit width, and where it writes. -/
+  w : Nat
+  o : Expr
+  /-- The bits it may touch: its whole member. -/
+  start : Nat
+  width : Nat
+  /-- For element `i` (`hi : i < n`) of an array: `i`, `hi` and `n`. -/
+  elem : Option (Expr × Expr × Nat) := none
+
+/-- The facts about each member that the generated proofs share: `S.bits_x`, `S.framed_x`, for an
+array `S.ebits_x`, for a covered member `S.stable_x`, and for one canonical whatever its bits
+`S.canon_x`. Built as terms, without `decide`: there are several per member. -/
+meta def addMemberFacts (self : Name) (gs : Array GMember) (storage : Term) (cap : Nat) :
+    TermElabM Unit := do
+  let n (suffix : String) : Name := self ++ .mkSimple suffix
+  let lit (k : Nat) : Expr := mkNatLit k
+  let refl := mkApp2 (Lean.mkConst ``Eq.refl [1]) (Lean.mkConst ``Bool) (Lean.mkConst ``Bool.true)
+  let thm (name : String) (type value : Expr) : TermElabM Unit :=
+    addDecl (.thmDecl { name := n name, levelParams := [], type, value })
+  let σ ← elabType storage
+  for g in gs do
+    let x := g.m.name
+    let elemTy ← elabType (← typeTerm g.m.type)
+    let cElem ← synthInstance (mkApp (Lean.mkConst ``CValue) elemTy)
+    let w := memberBits g.m
+    let (α, c) ← match g.m.count with
+      | some k => pure (mkApp (Lean.mkConst ``Array [0]) elemTy,
+          ← mkAppOptM ``arrayValue #[elemTy, none, cElem, lit k])
+      | none =>
+        if g.m.isBitField then pure (elemTy, ← mkAppOptM ``scalarValue #[elemTy, none, lit g.m.bits])
+        else pure (elemTy, cElem)
+    let bitsOf (α c : Expr) (k : Nat) : MetaM Expr := do
+      mkEq (← mkAppOptM ``CValue.bits #[α, c]) (lit k)
+    thm s!"bits_{x}" (← bitsOf α c w) (← mkEqRefl (lit w))
+    let framedElem ← mkAppOptM ``FramedCValue.framed #[elemTy, cElem, none]
+    let framed ← match g.m.count with
+      | some k => appNamed ``arrayValue_framed' [("α", ex elemTy), ("c", ex cElem),
+          ("hc", ex framedElem), ("n", ex (lit k)), ("hn", ex refl)]
+      | none =>
+        if g.m.isBitField then appNamed ``scalarValue_framed' [("α", ex elemTy),
+          ("w", ex (lit g.m.bits)), ("h0", ex refl), ("h64", ex refl)]
+        else pure framedElem
+    thm s!"framed_{x}" (← mkAppOptM ``CValue.Framed #[α, c]) framed
+    if g.m.count.isSome then
+      thm s!"ebits_{x}" (← bitsOf elemTy cElem g.m.bits) (← mkEqRefl (lit g.m.bits))
+    if g.faith.isNone then continue
+    -- Stability and canonicity are about one element of an array.
+    let (sα, sc) := if g.m.count.isSome then (elemTy, cElem) else (α, c)
+    let stable ← if g.m.isBitField then
+        appNamed ``scalarValue_stable' [("α", ex elemTy), ("w", ex (lit g.m.bits)), ("h0", ex refl),
+          ("hw", ex refl), ("h64", ex refl)]
+      else do
+        appNamed ``stable_of_roundTrip [("α", ex sα), ("c", ex sc),
+          ("h", ex (← mkAppOptM ``LawfulCValue.roundTrip #[sα, sc, none]))]
+    thm s!"stable_{x}" (← mkAppOptM ``CValue.Stable #[sα, sc]) stable
+    unless g.always do continue
+    let always ← if g.m.isBitField then
+        appNamed ``scalarValue_alwaysCanon' [("α", ex elemTy), ("w", ex (lit g.m.bits)),
+          ("h0", ex refl), ("hw", ex refl), ("h64", ex refl)]
+      else mkAppOptM ``AlwaysCanonCValue.always #[sα, sc, none]
+    let value ← withLocalDeclD `st σ fun st => do
+      withLocalDeclD `hcap (← mkEq (← mkAppOptM ``capacity #[σ, none, none, st]) (lit cap)) fun hcap => do
+        let p ← match g.m.count with
+          | some k => appNamed ``canon_known_elem [("σ", ex σ), ("α", ex sα), ("c", ex sc),
+              ("h", ex always), ("st", ex st), ("cap", ex (lit cap)), ("w", ex (lit g.m.bits)),
+              ("hcap", ex hcap), ("hw", ex (Lean.mkConst (n s!"ebits_{x}"))),
+              ("o", ex (lit g.m.offset)), ("n", ex (lit k)), ("hb", ex refl)]
+          | none => appNamed ``canon_known [("σ", ex σ), ("α", ex sα), ("c", ex sc), ("h", ex always),
+              ("st", ex st), ("cap", ex (lit cap)), ("w", ex (lit w)), ("hcap", ex hcap),
+              ("hw", ex (Lean.mkConst (n s!"bits_{x}"))), ("o", ex (lit g.m.offset)), ("hb", ex refl)]
+        mkLambdaFVars #[st, hcap] p
+    thm s!"canon_{x}" (← instantiateMVars (← inferType value)) value
+
+/-- `S.wf_set_x : WF st → WF (write st off v)` and `S.wf_setElem_x` for each member, built as terms
+for the kernel: elaborating them took most of a struct's time. -/
+meta def addWfSets (self : Name) (gs : Array GMember) (cap : Nat) : TermElabM Unit := do
+  let n (suffix : String) : Name := self ++ .mkSimple suffix
+  let cst (suffix : String) : Expr := Lean.mkConst (n suffix)
+  let lit (k : Nat) : Expr := mkNatLit k
+  let refl := mkApp2 (Lean.mkConst ``Eq.refl [1]) (Lean.mkConst ``Bool) (Lean.mkConst ``Bool.true)
+  let σ := (← inferType (Lean.mkConst (n "storage"))).bindingBody!
+  let inst ← synthInstance (mkApp (Lean.mkConst ``CStorage) σ)
+  let wf := cst "WF"
+  let wfVal := (← getConstInfo (n "WF")).value!
+  let inMember := cst "InMember"
+  let cgs := gs.zipIdx.filter (·.1.hasConj)
+  let parts := 2 + cgs.size
+  let infos ← gs.mapM fun g => do
+    let framed := cst s!"framed_{g.m.name}"
+    let ft ← inferType framed
+    let elem ← if g.m.count.isSome then do
+        let ebits := cst s!"ebits_{g.m.name}"
+        let lhs := (← inferType ebits).appFn!.appArg!
+        let (elemTy, ev) := (lhs.appFn!.appArg!, lhs.appArg!)
+        let ef ← mkAppOptM ``FramedCValue.framed #[elemTy, ev, none]
+        pure (some (elemTy, ev, ef, ebits))
+      else pure none
+    return {
+      g, α := ft.appFn!.appArg!, c := ft.appArg!, framed, bits := cst s!"bits_{g.m.name}",
+      stable := cst s!"stable_{g.m.name}", elem : MInfo }
+  let infoAt (i : Nat) : MetaM MInfo := do
+    let some mi := infos[i]? | throwError "no member {i}"
+    return mi
+  -- The conjuncts of `WF st`, as `(a, b)` for each `a ∧ b`, and the last.
+  let conjs (st : Expr) : Array (Expr × Expr) × Expr := Id.run do
+    let mut t := wfVal.beta #[st]
+    let mut out := #[]
+    for _ in [0:parts - 1] do
+      out := out.push (t.appFn!.appArg!, t.appArg!)
+      t := t.appArg!
+    return (out, t)
+  let andIntro (st : Expr) (proofs : Array Expr) : Expr :=
+    let (pairs, _) := conjs st
+    pairs.zipIdx.foldr (init := proofs.back!) fun ((a, b), i) acc =>
+      mkApp4 (Lean.mkConst ``And.intro) a b proofs[i]! acc
+  let hyps (st h : Expr) : Array Expr := Id.run do
+    let (pairs, _) := conjs st
+    let mut out := #[]
+    let mut rest := h
+    for (a, b) in pairs do
+      out := out.push (mkApp3 (Lean.mkConst ``And.left) a b rest)
+      rest := mkApp3 (Lean.mkConst ``And.right) a b rest
+    return out.push rest
+  -- `hP`: bits in `[o, o + w)` lie in member `k`, the `k`th disjunct of `S.InMember`.
+  let inThis (k : Nat) : Expr → MetaM Expr := fun ty => forallTelescope ty fun xs body => do
+    let some unfolded ← unfoldDefinition? body | throwError "cannot unfold {body}"
+    let mut t := unfolded.headBeta
+    let mut outer := #[]
+    for _ in [0:k] do
+      let some (a, b) := t.app2? ``Or | throwError "not an Or: {t}"
+      outer := outer.push (a, b)
+      t := b
+    let mut p ← if k + 1 < gs.size then do
+        let some (a, b) := t.app2? ``Or | throwError "not an Or: {t}"
+        let some (l, r) := a.app2? ``And | throwError "not an And: {a}"
+        pure (mkApp3 (Lean.mkConst ``Or.inl) a b (mkApp4 (Lean.mkConst ``And.intro) l r xs[1]! xs[2]!))
+      else do
+        let some (l, r) := t.app2? ``And | throwError "not an And: {t}"
+        pure (mkApp4 (Lean.mkConst ``And.intro) l r xs[1]! xs[2]!)
+    for (a, b) in outer.reverse do
+      p := mkApp3 (Lean.mkConst ``Or.inr) a b p
+    mkLambdaFVars xs p
+  let bound (mi : MInfo) (st hcap : Expr) : MetaM Expr :=
+    appNamed ``bnd [("σ", ex σ), ("α", ex mi.α), ("c", ex mi.c), ("st", ex st), ("cap", ex (lit cap)),
+      ("w", ex (lit (memberBits mi.g.m))), ("hcap", ex hcap), ("hw", ex mi.bits),
+      ("o", ex (lit mi.g.m.offset)), ("h", ex refl)]
+  let elemBound (elemTy ev ebits : Expr) (off eb count : Nat) (e he st hcap : Expr) : MetaM Expr :=
+    appNamed ``elem_bnd [("σ", ex σ), ("α", ex elemTy), ("c", ex ev), ("st", ex st),
+      ("cap", ex (lit cap)), ("w", ex (lit eb)), ("hcap", ex hcap), ("hw", ex ebits),
+      ("o", ex (lit off)), ("n", ex (lit count)), ("e", ex e), ("he", ex he), ("h", ex refl)]
+  let elemOffset (off eb : Nat) (e : Expr) : MetaM Expr := do mkAdd (lit off) (← mkMul e (lit eb))
+  -- Member `mi`, canonical by `h`, stays canonical after the write `w`.
+  let keep (mi : MInfo) (h : Expr) (w : EWriter) (st hcap v : Expr) : MetaM Expr := do
+    let g := mi.g
+    let left := g.m.offset + memberBits g.m ≤ w.start
+    let writerBound ← match w.elem with
+      | none => appNamed ``bnd [("σ", ex σ), ("α", ex w.β), ("c", ex w.d), ("st", ex st),
+          ("cap", ex (lit cap)), ("w", ex (lit w.w)), ("hcap", ex hcap), ("hw", ex w.bits),
+          ("o", ex w.o), ("h", ex refl)]
+      | some (i, hi, count) => elemBound w.β w.d w.bits w.start w.w count i hi st hcap
+    let base := [("σ", ex σ), ("β", ex w.β), ("d", ex w.d), ("hd", ex w.framed), ("st", ex st),
+      ("o'", ex w.o), ("v", ex v), ("hb'", ex writerBound)]
+    match mi.elem with
+    | none =>
+      let disj ← match w.elem with
+        | none =>
+          if left then appNamed ``disj_lt [("α", ex mi.α), ("β", ex w.β), ("c", ex mi.c),
+              ("d", ex w.d), ("wc", ex (lit (memberBits g.m))), ("wd", ex (lit w.w)),
+              ("hwc", ex mi.bits), ("_hwd", ex w.bits), ("o", ex (lit g.m.offset)), ("o'", ex w.o),
+              ("h", ex refl)]
+          else appNamed ``disj_gt [("α", ex mi.α), ("β", ex w.β), ("c", ex mi.c), ("d", ex w.d),
+              ("wc", ex (lit (memberBits g.m))), ("wd", ex (lit w.w)), ("_hwc", ex mi.bits),
+              ("hwd", ex w.bits), ("o", ex (lit g.m.offset)), ("o'", ex w.o), ("h", ex refl)]
+        | some (i, hi, count) =>
+          appNamed ``disj_elem [("α", ex mi.α), ("β", ex w.β), ("c", ex mi.c), ("d", ex w.d),
+            ("wc", ex (lit (memberBits g.m))), ("wd", ex (lit w.w)), ("hwc", ex mi.bits),
+            ("hwd", ex w.bits), ("o", ex (lit g.m.offset)), ("o'", ex (lit w.start)),
+            ("m", ex (lit count)), ("i", ex i), ("hi", ex hi), ("h", orRfl left)]
+      appNamed ``canon_write_disjoint (base ++ [("α", ex mi.α), ("c", ex mi.c),
+        ("hc", ex mi.framed), ("o", ex (lit g.m.offset)), ("h", ex h), ("hdisj", ex disj),
+        ("hb", ex (← bound mi st hcap))])
+    | some (elemTy, ev, ef, ebits) =>
+      let count := g.m.count.getD 0
+      withLocalDeclD `e (Lean.mkConst ``Nat) fun e => do
+      withLocalDeclD `he (← mkLt e (lit count)) fun he => do
+        let disj ← match w.elem with
+          | none => appNamed ``elem_disj [("α", ex elemTy), ("β", ex w.β), ("c", ex ev),
+              ("d", ex w.d), ("wc", ex (lit g.m.bits)), ("wd", ex (lit w.w)), ("hwc", ex ebits),
+              ("hwd", ex w.bits), ("o", ex (lit g.m.offset)), ("o'", ex w.o), ("n", ex (lit count)),
+              ("e", ex e), ("he", ex he), ("h", orRfl left)]
+          | some (i, hi, wcount) => appNamed ``elem_disj_elem [("α", ex elemTy), ("β", ex w.β),
+              ("c", ex ev), ("d", ex w.d), ("wc", ex (lit g.m.bits)), ("wd", ex (lit w.w)),
+              ("hwc", ex ebits), ("hwd", ex w.bits), ("o", ex (lit g.m.offset)),
+              ("o'", ex (lit w.start)), ("n", ex (lit count)), ("m", ex (lit wcount)), ("e", ex e),
+              ("i", ex i), ("he", ex he), ("hi", ex hi), ("h", orRfl left)]
+        let p ← appNamed ``canon_write_disjoint (base ++ [("α", ex elemTy), ("c", ex ev),
+          ("hc", ex ef), ("o", ex (← elemOffset g.m.offset g.m.bits e)), ("h", ex (mkApp2 h e he)),
+          ("hdisj", ex disj),
+          ("hb", ex (← elemBound elemTy ev ebits g.m.offset g.m.bits count e he st hcap))])
+        mkLambdaFVars #[e, he] p
+  for (mi, i) in infos.zipIdx do
+    let g := mi.g
+    -- Writing the whole member.
+    withLocalDeclD `st σ fun st => withLocalDeclD `h (mkApp wf st) fun h => do
+    withLocalDeclD `v mi.α fun v => do
+      let hs := hyps st h
+      let (hcap, hpad) := (hs[0]!, hs[1]!)
+      let written := mkAppN (Lean.mkConst ``CValue.write) #[mi.α, mi.c, σ, inst, st, lit g.m.offset, v]
+      let capProof ← mkEqTrans (← appNamed ``CValue.Framed.capacity_write [("α", ex mi.α),
+        ("c", ex mi.c), ("self", ex mi.framed), ("σ", ex σ), ("st", ex st),
+        ("o", ex (lit g.m.offset)), ("v", ex v)]) hcap
+      let padProof ← appNamed ``pad_write [("σ", ex σ), ("α", ex mi.α), ("c", ex mi.c),
+        ("hc", ex mi.framed), ("st", ex st), ("cap", ex (lit cap)), ("o", ex (lit g.m.offset)),
+        ("w", ex (lit (memberBits g.m))), ("P", ex inMember), ("hcap", ex hcap), ("hw", ex mi.bits),
+        ("hb", ex refl), ("hP", inThis i), ("hpad", ex hpad), ("v", ex v)]
+      let writer : EWriter := {
+        β := mi.α, d := mi.c, framed := mi.framed, bits := mi.bits,
+        w := memberBits g.m, o := lit g.m.offset, start := g.m.offset, width := memberBits g.m }
+      let mut proofs := #[capProof, padProof]
+      for ((_, i'), k) in cgs.zipIdx do
+        let h' := hs[2 + k]!
+        proofs := proofs.push <| ← if i' == i then
+            match mi.elem with
+            | none => appNamed ``canon_write [("σ", ex σ), ("α", ex mi.α), ("c", ex mi.c),
+                ("hc", ex mi.framed), ("hs", ex mi.stable), ("st", ex st),
+                ("o", ex (lit g.m.offset)), ("v", ex v), ("hb", ex (← bound mi st hcap))]
+            | some (elemTy, ev, ef, ebits) =>
+              withLocalDeclD `e (Lean.mkConst ``Nat) fun e => do
+              withLocalDeclD `he (← mkLt e (lit (g.m.count.getD 0))) fun he => do
+                let arrBound ← appNamed ``arr_bnd [("σ", ex σ), ("α", ex elemTy), ("c", ex ev),
+                  ("st", ex st), ("cap", ex (lit cap)), ("w", ex (lit g.m.bits)), ("hcap", ex hcap),
+                  ("hw", ex ebits), ("o", ex (lit g.m.offset)), ("n", ex (lit (g.m.count.getD 0))),
+                  ("h", ex refl)]
+                mkLambdaFVars #[e, he] (← appNamed ``array_write_canon [("α", ex elemTy),
+                  ("σ", ex σ), ("c", ex ev), ("hc", ex ef), ("hs", ex mi.stable),
+                  ("n", ex (lit (g.m.count.getD 0))), ("st", ex st), ("o", ex (lit g.m.offset)),
+                  ("xs", ex v), ("hb", ex arrBound), ("e", ex e), ("he", ex he)])
+          else keep (← infoAt i') h' writer st hcap v
+      let type ← mkForallFVars #[st, h, v] (mkApp wf written)
+      let value ← mkLambdaFVars #[st, h, v] (andIntro written proofs)
+      addDecl (.thmDecl { name := n s!"wf_set_{g.m.name}", levelParams := [], type, value })
+    -- Writing one element of an array member.
+    if let (some count, some (elemTy, ev, ef, ebits)) := (g.m.count, mi.elem) then
+      withLocalDeclD `st σ fun st => withLocalDeclD `h (mkApp wf st) fun h => do
+      withLocalDeclD `i (Lean.mkConst ``Nat) fun iE => do
+      withLocalDeclD `hi (← mkLt iE (lit count)) fun hi => do
+      withLocalDeclD `v elemTy fun v => do
+        let hs := hyps st h
+        let (hcap, hpad) := (hs[0]!, hs[1]!)
+        let eo ← elemOffset g.m.offset g.m.bits iE
+        let written := mkAppN (Lean.mkConst ``CValue.write) #[elemTy, ev, σ, inst, st, eo, v]
+        let capProof ← mkEqTrans (← appNamed ``CValue.Framed.capacity_write [("α", ex elemTy),
+          ("c", ex ev), ("self", ex ef), ("σ", ex σ), ("st", ex st), ("o", ex eo), ("v", ex v)]) hcap
+        let padProof ← appNamed ``pad_write_elem [("σ", ex σ), ("α", ex elemTy), ("c", ex ev),
+          ("hc", ex ef), ("st", ex st), ("cap", ex (lit cap)), ("o", ex (lit g.m.offset)),
+          ("w", ex (lit g.m.bits)), ("n", ex (lit count)), ("i", ex iE), ("P", ex inMember),
+          ("hcap", ex hcap), ("hw", ex ebits), ("hi", ex hi), ("hb", ex refl), ("hP", inThis i),
+          ("hpad", ex hpad), ("v", ex v)]
+        let writer : EWriter := {
+          β := elemTy, d := ev, framed := ef, bits := ebits, w := g.m.bits,
+          o := eo, start := g.m.offset, width := memberBits g.m, elem := some (iE, hi, count) }
+        let mut proofs := #[capProof, padProof]
+        for ((_, i'), k) in cgs.zipIdx do
+          let h' := hs[2 + k]!
+          proofs := proofs.push <| ← if i' == i then
+              appNamed ``canon_write_elem [("σ", ex σ), ("α", ex elemTy), ("c", ex ev),
+                ("hc", ex ef), ("hs", ex mi.stable), ("st", ex st), ("cap", ex (lit cap)),
+                ("w", ex (lit g.m.bits)), ("hcap", ex hcap), ("hw", ex ebits),
+                ("o", ex (lit g.m.offset)), ("n", ex (lit count)), ("hb", ex refl), ("h", ex h'),
+                ("i", ex iE), ("hi", ex hi), ("v", ex v)]
+            else keep (← infoAt i') h' writer st hcap v
+        let type ← mkForallFVars #[st, h, iE, hi, v] (mkApp wf written)
+        let value ← mkLambdaFVars #[st, h, iE, hi, v] (andIntro written proofs)
+        addDecl (.thmDecl { name := n s!"wf_setElem_{g.m.name}", levelParams := [], type, value })
+
 /-- The struct's definitions and proofs. -/
 meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     (typedef : Option (Option Ident) := none) : CommandElabM Unit := do
@@ -779,9 +1005,6 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   let wfZero := sub "wf_zero"
   let j := mkIdent `j
   let st := mkIdent `st
-  let hcap := mkIdent `hcap
-  let hpad := mkIdent `hpad
-  let hs := gs.mapIdx fun i _ => mkIdent (.mkSimple s!"h{i}")
   -- `j` lies in some member.
   -- `j` lies in some member: a definition, since proofs mention it once per member.
   let inMemberName := sub "InMember"
@@ -792,15 +1015,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   let cgs := gs.zipIdx.filter (·.1.hasConj)
   let conjs ← cgs.mapM (canonConj ·.1 st)
   let mut cmds : Array (TSyntax `command) := #[]
-  for g in gs do
-    cmds := cmds ++ (← memberFacts g)
-    if g.always then
-      let proof ← match g.m.count with
-        | some _ => `(fun e he => $(g.alwaysProof) $st ($(g.off) + e * $(g.eb))
-            (elem_bnd $hcap $(g.ebitsId) he rfl))
-        | none => `($(g.alwaysProof) $st $(g.off) (bnd $hcap $(g.bitsId) rfl))
-      cmds := cmds.push (← `(public theorem $(g.canonId) ($st : $storage) ($hcap : capacity $st = $capLit) :
-          $(← canonConj g st) := $proof))
+  liftTermElabM <| addMemberFacts self gs storage cap
   cmds := cmds.push (← `(
     /-- Bit `j` of a `$name`'s storage lies in a member. -/
     @[expose] public def $inMemberName ($j : Nat) : Prop := $inMemberBody))
@@ -829,35 +1044,19 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     ← `(public instance : DecidableEq $name := fun a b =>
           if h : a.storage = b.storage then isTrue (by cases a; cases b; simp_all)
           else isFalse fun e => h (e ▸ rfl))]
-  -- Getters, and writes that keep the invariant.
-  let pattern ← mkTuple (#[(⟨hcap.raw⟩ : Term), ⟨hpad.raw⟩] ++ cgs.map fun (_, i) => ⟨hs[i]!.raw⟩)
-  for (g, i) in gs.zipIdx do
+  elabAll cmds
+  liftTermElabM <| addWfSets self gs cap
+  cmds := #[]
+  -- Getters, and writes that keep the invariant (`addWfSets`).
+  for g in gs do
     let get := sub g.m.name
     cmds := cmds.push (← `(@[expose, inline] public def $get (s : $name) : $(g.ty) :=
         ($(g.val)).read s.storage $(g.off)))
-    -- Writing the whole member.
     let v := mkIdent `v
-    let selfConj ← if g.faith.isNone then `(trivial) else match g.m.count with
-      | some n => `(fun e he => array_write_canon $(g.ef) $(g.stable) $(numLit n) $st $(g.off) $v
-          (arr_bnd $hcap $(g.ebitsId) rfl) e he)
-      | none => `(canon_write $(g.framed) $(g.stable) $st $(g.off) $v (bnd $hcap $(g.bitsId) rfl))
-    let writer : Writer := { framed := g.framed, off := g.off, bits := g.bitsId,
-                             start := g.m.offset, width := memberBits g.m }
-    let mut setConjs := #[]
-    for (g', i') in cgs do
-      setConjs := setConjs.push <| ← if i' == i then pure selfConj
-        else keepCanon g' hs[i']! writer hcap v
-    let inThis ← orIntro i gs.size (← `(⟨h1, h2⟩))
-    let padProof ← `(pad_write (P := $inMemberName) $(g.framed) $hcap $(g.bitsId) rfl
-        (fun _ h1 h2 => $inThis) $hpad $v)
     let wfSet := sub s!"wf_set_{g.m.name}"
     let set := sub s!"set_{g.m.name}"
     let modify := mkIdentFrom name (name.getId ++ (modifyName g.x).getId)
     cmds := cmds ++ #[
-      ← `(public theorem $wfSet ($st : $storage) (h : $wfName $st) ($v : $(g.ty)) :
-            $wfName (($(g.val)).write $st $(g.off) $v) :=
-          match h with
-          | $pattern => $(← mkTuple (#[← `((($(g.framed)).capacity_write $st $(g.off) $v).trans $hcap), padProof] ++ setConjs))),
       ← `(@[expose, inline] public def $set (s : $name) ($v : $(g.ty)) : $name :=
             ⟨($(g.val)).write s.storage $(g.off) $v, $wfSet s.storage s.wf $v⟩),
       ← `(@[expose, inline] public def $modify (s : $name) (f : $(g.ty) → $(g.ty)) : $name :=
@@ -867,25 +1066,10 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
       let iI := mkIdent `i
       let hi := mkIdent `hi
       let eo ← `($(g.off) + $iI * $(g.eb))
-      let selfConj ← if g.faith.isNone then `(trivial) else
-        `(canon_write_elem $(g.ef) $(g.stable) $hcap $(g.ebitsId) rfl $(hs[i]!) $iI $hi $v)
-      let writer : Writer := { framed := g.ef, off := eo, bits := g.ebitsId, start := g.m.offset,
-                               width := memberBits g.m, elem := some (iI, hi) }
-      let mut elemConjs := #[]
-      for (g', i') in cgs do
-        elemConjs := elemConjs.push <| ← if i' == i then pure selfConj
-          else keepCanon g' hs[i']! writer hcap v
-      let inThis ← orIntro i gs.size (← `(⟨h1, h2⟩))
-      let padProof ← `(pad_write_elem (P := $inMemberName) $(g.ef) $hcap $(g.ebitsId)
-          $hi rfl (fun _ h1 h2 => $inThis) $hpad $v)
       let wfSetElem := sub s!"wf_setElem_{g.m.name}"
       let modifyElem := sub s!"modifyElem_{g.m.name}"
       let elem ← typeTerm g.m.type
       cmds := cmds ++ #[
-        ← `(public theorem $wfSetElem ($st : $storage) (h : $wfName $st) ($iI : Nat)
-              ($hi : $iI < $(numLit n)) ($v : $elem) : $wfName (($(g.ev)).write $st $eo $v) :=
-            match h with
-            | $pattern => $(← mkTuple (#[← `((($(g.ef)).capacity_write $st $eo $v).trans $hcap), padProof] ++ elemConjs))),
         ← `(@[expose, inline] public def $modifyElem (s : $name) ($iI : Nat) (f : $elem → $elem) : $name :=
               if $hi:ident : $iI < $(numLit n) then
                 ⟨($(g.ev)).write s.storage $eo (f (($(g.ev)).read s.storage $eo)), $wfSetElem s.storage s.wf $iI $hi _⟩

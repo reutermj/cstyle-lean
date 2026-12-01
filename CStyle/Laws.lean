@@ -1364,11 +1364,11 @@ theorem elem_bnd {c : CValue α} {st : σ} {cap w : Nat} (hcap : capacity st = c
     o + e * w + c.bits ≤ capacity st := by
   have := Nat.le_of_ble_eq_true h; have := elem_le n w e he; omega
 
-theorem disj_lt {c : CValue α} {d : CValue β} {wc wd : Nat} (hwc : c.bits = wc) (_ : d.bits = wd)
+theorem disj_lt {c : CValue α} {d : CValue β} {wc wd : Nat} (hwc : c.bits = wc) (_hwd : d.bits = wd)
     {o o' : Nat} (h : Nat.ble (o + wc) o' = true) : o + c.bits ≤ o' ∨ o' + d.bits ≤ o :=
   Or.inl (hwc ▸ Nat.le_of_ble_eq_true h)
 
-theorem disj_gt {c : CValue α} {d : CValue β} {wc wd : Nat} (_ : c.bits = wc) (hwd : d.bits = wd)
+theorem disj_gt {c : CValue α} {d : CValue β} {wc wd : Nat} (_hwc : c.bits = wc) (hwd : d.bits = wd)
     {o o' : Nat} (h : Nat.ble (o' + wd) o = true) : o + c.bits ≤ o' ∨ o' + d.bits ≤ o :=
   Or.inr (hwd ▸ Nat.le_of_ble_eq_true h)
 
@@ -1467,6 +1467,44 @@ theorem bits_eq_known_elem [Inhabited α] {c : CValue α} (hc : c.Framed) {st st
     have := Nat.lt_div_mul_add (a := j - o) hpos; omega
   exact bits_eq_of_canon hc (h _ hq) (h' _ hq) (array_elem_eq c n hv _ hq)
     (elem_bnd hcap rfl hq hb) (elem_bnd hcap' rfl hq hb) j (by omega) (by omega)
+
+/-! Facts about members, with their side conditions as closed `Nat.ble` facts. -/
+
+theorem scalarValue_framed' [CBitField α] (w : Nat) (h0 : Nat.ble 1 w = true)
+    (h64 : Nat.ble w 64 = true) : (scalarValue w : CValue α).Framed :=
+  bitsValue_framed w _ _ (Nat.le_of_ble_eq_true h0) (Nat.le_of_ble_eq_true h64)
+
+theorem scalarValue_stable' [CBitField α] [LawfulCBitField α] (w : Nat) (h0 : Nat.ble 1 w = true)
+    (hw : Nat.ble w (LawfulCBitField.width α) = true) (h64 : Nat.ble w 64 = true) :
+    (scalarValue w : CValue α).Stable :=
+  scalarValue_stable w (Nat.le_of_ble_eq_true h0) (Nat.le_of_ble_eq_true hw)
+    (Nat.le_of_ble_eq_true h64)
+
+theorem scalarValue_zeroCanon' [CBitField α] [LawfulCBitField α] (w : Nat)
+    (h0 : Nat.ble 1 w = true) (hw : Nat.ble w (LawfulCBitField.width α) = true)
+    (h64 : Nat.ble w 64 = true) : (scalarValue w : CValue α).ZeroCanon :=
+  scalarValue_zeroCanon w (Nat.le_of_ble_eq_true h0) (Nat.le_of_ble_eq_true hw)
+    (Nat.le_of_ble_eq_true h64)
+
+theorem scalarValue_alwaysCanon' [CBitField α] [LawfulCBitField α] (w : Nat)
+    (h0 : Nat.ble 1 w = true) (hw : Nat.ble w (LawfulCBitField.width α) = true)
+    (h64 : Nat.ble w 64 = true) : (scalarValue w : CValue α).AlwaysCanon :=
+  scalarValue_alwaysCanon w (Nat.le_of_ble_eq_true h0) (Nat.le_of_ble_eq_true hw)
+    (Nat.le_of_ble_eq_true h64)
+
+theorem arrayValue_framed' [Inhabited α] (c : CValue α) (hc : c.Framed) (n : Nat)
+    (hn : Nat.ble 1 n = true) : (arrayValue c n).Framed :=
+  arrayValue_framed c hc n (Nat.le_of_ble_eq_true hn)
+
+theorem canon_known {c : CValue α} (h : c.AlwaysCanon) {st : σ} {cap w : Nat}
+    (hcap : capacity st = cap) (hw : c.bits = w) {o : Nat} (hb : Nat.ble (o + w) cap = true) :
+    c.Canon st o :=
+  h st o (bnd hcap hw hb)
+
+theorem canon_known_elem {c : CValue α} (h : c.AlwaysCanon) {st : σ} {cap w : Nat}
+    (hcap : capacity st = cap) (hw : c.bits = w) {o n : Nat} (hb : Nat.ble (o + n * w) cap = true) :
+    ∀ e, e < n → c.Canon st (o + e * w) :=
+  fun _ he => h st _ (elem_bnd hcap hw he hb)
 
 end Known
 
