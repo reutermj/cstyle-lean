@@ -71,6 +71,14 @@ meta def getLayout? (env : Environment) (n : Name) : Option Layout := do
 
 meta def alignUp (n a : Nat) : Nat := (n + a - 1) / a * a
 
+/-- A member of type `T *` has type name `CStyle.PtrTo ++ T`. -/
+meta def ptrToPrefix : Name := `CStyle.PtrTo
+
+/-- The Lean type a member's type name stands for. -/
+meta def typeTerm [Monad m] [MonadQuotation m] (n : Name) : m Term :=
+  if ptrToPrefix.isPrefixOf n then `(Ptr $(quote (n.replacePrefix ptrToPrefix .anonymous)))
+  else pure (mkCIdent n)
+
 meta def hexByte (b : Nat) : String :=
   let digits := Nat.toDigits 16 b
   "0x" ++ String.ofList (if digits.length == 1 then '0' :: digits else digits)
@@ -114,11 +122,32 @@ meta def memberType (t : TSyntax `ctype) : CommandElabM MemberType := do
     target := next
   throwErrorAt t "`{n}` has no C layout: it is a `lean struct` or not a C type"
 
+/-- A pointer member, `T *x`: 64 bits. `self` is the struct being declared, which may point to
+itself before it exists. -/
+meta def pointerType (t : TSyntax `ctype) (self : Name) (selfNames : List Name) (packed : Bool) :
+    CommandElabM MemberType := do
+  let ref := t.raw[if t.raw.isOfKind ``tyName then 0 else 1]
+  let target ← match scalarName? t with
+    | some c => pure (scalarInfo c).get!.1
+    | none =>
+      try liftTermElabM <| realizeGlobalConstNoOverloadWithInfo ref
+      catch _ =>
+        if selfNames.contains ref.getId then pure self
+        else throwErrorAt ref "unknown type `{ref.getId}`"
+  let cTarget := match scalarName? t with
+    | some c => c
+    | none =>
+      if t.raw.isOfKind ``tyStruct then s!"struct {ref.getId}"
+      else ref.getId.toString
+  return { name := ptrToPrefix ++ target, bits := 64, align := if packed then 1 else 8,
+           cType := s!"{cTarget} *", isInteger := false }
+
 /-- Places members as Clang and GCC do on System V targets: members are aligned to their type's
 alignment, a bit field moves to the next unit of its declared type rather than cross it, a named
 bit field aligns the struct like its type does, and the size is rounded up to the alignment. In a
 `packed` struct everything is byte aligned and bit fields pack back to back. -/
-meta def cLayout (packed : Bool) (fields : Array Field) :
+meta def cLayout (packed : Bool) (fields : Array Field) (self : Name := .anonymous)
+    (selfNames : List Name := []) :
     CommandElabM (Layout × Array (Member × String)) := do
   let mut offset := 0
   let mut align := 1
@@ -126,7 +155,7 @@ meta def cLayout (packed : Bool) (fields : Array Field) :
   for f in fields do
     if f.name.any (·.getId == `storage) then
       throwErrorAt f.ref "`storage` is reserved for the struct's bytes"
-    let t ← memberType f.type
+    let t ← if f.pointer then pointerType f.type self selfNames packed else memberType f.type
     let name := f.name.map (·.getId.toString) |>.getD ""
     let unitAlign := if packed then 1 else t.align
     match f.width with
@@ -177,7 +206,7 @@ meta def numLit (n : Nat) : NumLit := Syntax.mkNumLit (toString n)
 
 /-- How a member is stored, as a `CValue`: the element's, when `element` (an array subscripted). -/
 meta def memberValue [Monad m] [MonadQuotation m] (mem : Member) (element := false) : m Term := do
-  let elem := mkCIdent mem.type
+  let elem ← typeTerm mem.type
   if mem.isBitField then `((scalarValue $(numLit mem.bits) : CValue $elem))
   else if let (some n, false) := (mem.count, element) then
     `((arrayValue (inferInstance : CValue $elem) $(numLit n)))
@@ -185,7 +214,7 @@ meta def memberValue [Monad m] [MonadQuotation m] (mem : Member) (element := fal
 
 /-- A proof that `memberValue mem` reads and writes only its own bits. -/
 meta def memberFramed [Monad m] [MonadQuotation m] (mem : Member) : m Term := do
-  let elem := mkCIdent mem.type
+  let elem ← typeTerm mem.type
   if mem.isBitField then `(bitsValue_framed $(numLit mem.bits) _ _ (by decide) (by decide))
   else if let some n := mem.count then
     `(arrayValue_framed _ (FramedCValue.framed (α := $elem)) $(numLit n) (by decide))
@@ -193,7 +222,7 @@ meta def memberFramed [Monad m] [MonadQuotation m] (mem : Member) : m Term := do
 
 /-- The member's Lean type. -/
 meta def memberType' [Monad m] [MonadQuotation m] (mem : Member) : m Term := do
-  let elem := mkCIdent mem.type
+  let elem ← typeTerm mem.type
   if mem.count.isSome then `(Array $elem) else pure elem
 
 meta def memberBits (m : Member) : Nat := m.bits * m.count.getD 1
@@ -212,7 +241,7 @@ meta def Faith.isNone : Faith → Bool
   | _ => false
 
 meta def hasInstance (cls : Name) (τ : Name) : CommandElabM Bool := liftTermElabM do
-  let t ← elabType (← `($(mkCIdent cls) $(mkCIdent τ)))
+  let t ← elabType (← `($(mkCIdent cls) $(← typeTerm τ)))
   return (← Meta.trySynthInstance t) matches .some _
 
 meta def faithOf (m : Member) : CommandElabM Faith := do
@@ -240,7 +269,7 @@ structure GMember where
 
 meta def mkGMember (name : Ident) (m : Member) : CommandElabM GMember := do
   let faith ← faithOf m
-  let elem := mkCIdent m.type
+  let elem ← typeTerm m.type
   let w := numLit m.bits
   let (stable, zeroCanon) ← match faith with
     | .bits => pure (← `(scalarValue_stable (α := $elem) $w (by decide) (by decide) (by decide)),
@@ -579,7 +608,9 @@ where
 /-- The struct's definitions and proofs. -/
 meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     (typedef : Option (Option Ident) := none) : CommandElabM Unit := do
-  let (layout, members) ← cLayout packed fields
+  let self := (← getCurrNamespace) ++ name.getId
+  let selfNames := name.getId :: (match typedef with | some (some t) => [t.getId] | _ => [])
+  let (layout, members) ← cLayout packed fields self selfNames
   -- C names: the struct's tag, and how C code spells the type.
   let tag := match typedef with
     | some (some t) => t.getId.getString!
@@ -704,7 +735,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
           exact $hpad:ident $j hj hnot)
       let wfSetElem := sub s!"wf_setElem_{g.m.name}"
       let modifyElem := sub s!"modifyElem_{g.m.name}"
-      let elem := mkCIdent g.m.type
+      let elem ← typeTerm g.m.type
       cmds := cmds ++ #[
         ← `(public theorem $wfSetElem ($st : $storage) (h : $wfName $st) ($iI : Nat)
               ($hi : $iI < $(numLit n)) ($v : $elem) : $wfName (($(g.ev)).write $st $eo $v) :=
@@ -746,9 +777,12 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   cmds := cmds.push (← `(@[expose] public def $layoutName : String := $(Syntax.mkStrLit layout.encode)))
   cmds := cmds ++ (← cSide name tag (typedef.isSome) small size backingC storage zero layout members
     packed)
+  -- `T *` for this struct is a `Ptr` to its name.
+  cmds := cmds.push (← `(public instance : Pointee $(quote self) $name := ⟨⟩))
   if let some (some t) := typedef then
     if t.getId != name.getId then
       cmds := cmds.push (← `(public abbrev $t := $name))
+      cmds := cmds.push (← `(public instance : Pointee $(quote ((← getCurrNamespace) ++ t.getId)) $name := ⟨⟩))
   let debug := (← IO.getEnv "CSTYLE_DEBUG").isSome
   for cmd in cmds do
     let before := (← get).messages.toList.length
@@ -776,10 +810,13 @@ where
 inductive Step where
   | field (name : Ident)
   | index (i : Term)
+  /-- `*`: through a pointer; nothing for a reference, which is already the value. -/
+  | deref
 
 meta def parseStep (s : Syntax) : Step :=
   let s := if s.getNumArgs == 1 then s[0] else s
-  if s[0].isToken "." then .field ⟨s[1]⟩ else .index ⟨s[1]⟩
+  if s.isToken "^" || s[0].isToken "^" then .deref
+  else if s[0].isToken "." then .field ⟨s[1]⟩ else .index ⟨s[1]⟩
 
 /-- A path into a struct with C's layout: where it ends, and what is there. -/
 structure Place where
@@ -844,14 +881,58 @@ meta def layoutOf? (e : Expr) : TermElabM (Option (Name × Layout)) := do
   let .const n _ := ty.getAppFn | return none
   return (getLayout? (← getEnv) n).map (n, ·)
 
+/-- The type `e : Ptr n` points to. -/
+meta def pointee? (e : Expr) : TermElabM (Option Expr) := do
+  let ty ← whnfR (← instantiateMVars (← inferType e))
+  unless ty.isAppOfArity ``Ptr 1 do return none
+  let α ← mkFreshTypeMVar
+  let cls := mkApp2 (mkConst ``Pointee) ty.appArg! α
+  let some _ ← synthInstance? cls | throwError "no `Pointee` instance: `{ty}` points to an unknown type"
+  return some (← instantiateMVars α)
+
+/-- The memory a statement in a `heap` function reads through pointers. -/
+meta def memTerm : TermElabM Term := do
+  unless ((← getLCtx).findFromUserName? `__cstyle_mem).isSome do
+    throwError "going through a pointer needs a `heap` function"
+  return mkIdent `__cstyle_mem
+
+/-- The address of a pointer, in bits. -/
+meta def bitAddr (p : Term) : TermElabM Term := `(8 * ($p).addr.toNat)
+
+mutual
+
+/-- The value `p` points to, with the steps applied. A member of a struct is read by itself. -/
+meta partial def readThrough (p : Expr) (α : Expr) (steps : List Step) : TermElabM Expr := do
+  let mem ← memTerm
+  let ps ← exprToSyntax p
+  if let .const n _ := (← whnfR α).getAppFn then
+    if let some layout := getLayout? (← getEnv) n then
+      if let (some place, rest) ← walk (← getEnv) layout steps then
+        let read ← `(($(← place.value)).read ($mem).bytes ($(← bitAddr ps) + $(← place.offsetTerm)))
+        let read ← match ← place.guard? with
+          | some g => `(if $g then $read else default)
+          | none => pure read
+        return ← elabPathRead (← elabTerm read none) rest
+  elabPathRead (← elabTerm (← `((Mem.load $mem $ps : $(← exprToSyntax α)))) none) steps
+
 /-- `base` with the steps applied, as a C rvalue. -/
 meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr := do
   if steps.isEmpty then return base
   let s ← exprToSyntax base
+  match steps with
+  | .deref :: rest =>
+    -- A reference is already the value; a pointer is read from memory.
+    return ← match ← pointee? base with
+      | some α => readThrough base α rest
+      | none => elabPathRead base rest
+  | .index i :: rest =>
+    if let some α ← pointee? base then
+      return ← readThrough (← elabTerm (← `(Ptr.add $s ($i : Int))) none) α rest
+  | _ => pure ()
   if let some (_, layout) ← layoutOf? base then
     -- A direct member reads through its getter, which keeps proof goals readable.
     if let .field f :: rest := steps then
-      if rest.all (fun | .field _ => false | .index _ => true) && rest.isEmpty then
+      if rest.isEmpty then
         return ← elabTerm (← `($s |>.$f:ident)) none
     let (some place, rest) ← walk (← getEnv) layout steps
       | throwError "a struct can only be followed by `.member`"
@@ -859,7 +940,53 @@ meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr
   match steps with
   | .field f :: rest => elabPathRead (← elabTerm (← `($s |>.$f:ident)) none) rest
   | .index i :: rest => elabPathRead (← elabTerm (← `($s[$i]!)) none) rest
+  | .deref :: rest => elabPathRead base rest
   | [] => return base
+
+end
+
+mutual
+
+/-- How a write through the pointer `p` (to an `α`) changes memory: a `Mem → Mem`. -/
+meta partial def writeThrough (p : Expr) (α : Expr) (steps : List Step) (g : Term) :
+    TermElabM Term := do
+  let ps ← exprToSyntax p
+  let αs ← exprToSyntax α
+  if steps.isEmpty then
+    return ← `(fun m => Mem.store m $ps ($g (Mem.load m $ps : $αs)))
+  let .const n _ := (← whnfR α).getAppFn | throwError "`{α}` has no members"
+  let some layout := getLayout? (← getEnv) n | throwError "`{α}` has no C layout"
+  let (some place, rest) ← walk (← getEnv) layout steps
+    | throwError "a struct can only be followed by `.member`"
+  let off ← `($(← bitAddr ps) + $(← place.offsetTerm))
+  let val ← place.value
+  if !rest.isEmpty then
+    -- The member is itself a pointer: read it, and write through it.
+    let mem ← memTerm
+    let inner ← elabTerm (← `((($val).read ($mem).bytes $off))) none
+    let some w ← memoryWrite? inner rest g | throwError "cannot assign through a scalar member"
+    return w
+  let write ← `(fun m => Mem.mk (($val).write m.bytes $off ($g (($val).read m.bytes $off))))
+  match ← place.guard? with
+  | some gd => `(fun m => if $gd then $write m else m)
+  | none => return write
+
+/-- A write along the path, if it goes through a pointer: how it changes memory. -/
+meta partial def memoryWrite? (cur : Expr) (steps : List Step) (g : Term) : TermElabM (Option Term) := do
+  match steps with
+  | [] => return none
+  | .deref :: rest =>
+    match ← pointee? cur with
+    | some α => return some (← writeThrough cur α rest g)
+    | none => memoryWrite? cur rest g
+  | .index i :: rest =>
+    if let some α ← pointee? cur then
+      let q ← elabTerm (← `(Ptr.add $(← exprToSyntax cur) ($i : Int))) none
+      return some (← writeThrough q α rest g)
+    memoryWrite? (← elabPathRead cur [.index i]) rest g
+  | step :: rest => memoryWrite? (← elabPathRead cur [step]) rest g
+
+end
 
 /-- `base` with the part the steps name replaced by `g` of it. -/
 meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : TermElabM Expr := do
@@ -867,6 +994,9 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
   let s ← exprToSyntax base
   if steps.isEmpty then
     return (← elabTermEnsuringType (← `($g $s)) ty).headBeta
+  if let .deref :: rest := steps then
+    if (← pointee? base).isSome then throwError "writing through a pointer needs a `heap` function"
+    return ← elabPathUpdate base rest g
   -- A struct with C's layout: a member through `modify_f`, an element of an array member through
   -- `modifyElem_f`, both of which keep the struct's invariant. An element write is in place; a
   -- path into a nested struct reads it, updates it and writes it back.
@@ -891,6 +1021,7 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
   let part ← match step with
     | .field f => `($s |>.$f:ident)
     | .index i => `($s[$i]!)
+    | .deref => return ← elabPathUpdate base rest g
   let partTy ← inferType (← elabTerm part none)
   let h ← withLocalDeclD `x partTy fun x => do
     mkLambdaFVars #[x] (← elabPathUpdate x rest g)
@@ -898,6 +1029,7 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
   let modified ← match step with
     | .field f => `($s |>.$(modifyName f):ident $h)
     | .index i => `($s |>.modify $i $h)
+    | .deref => pure h
   elabTermEnsuringType modified ty
 
 /-- The variable a path starts from. `p.x.y` is one identifier: if `p` is a local variable, its
@@ -915,6 +1047,18 @@ meta def pathBase (base : Term) (steps : List Step) : TermElabM (Term × List St
   let (base, steps) ← pathBase ⟨stx[1]⟩ (stx[2].getArgs.map parseStep).toList
   let e ← elabPathRead (← elabTerm base none) steps
   ensureHasType expected? e
+
+@[term_elab cHUpdate] meta def elabCHUpdate : TermElab := fun stx expected? => do
+  let (base, steps) ← pathBase ⟨stx[1]⟩ (stx[2].getArgs.map parseStep).toList
+  let g : Term := ⟨stx[4]⟩
+  let root ← elabTerm base none
+  match ← memoryWrite? root steps g with
+  | some change =>
+    let rs ← exprToSyntax root
+    elabTerm (← `((do modify $change; pure $rs : StateM Mem _))) expected?
+  | none =>
+    let stepsStx : Array (TSyntax ``cpathStep) := stx[2].getArgs.map (⟨·⟩)
+    elabTerm (← `((pure (c_update% $base $stepsStx* with $g) : StateM Mem _))) expected?
 
 @[term_elab cUpdate] meta def elabCUpdate : TermElab := fun stx _ => do
   let (base, steps) ← pathBase ⟨stx[1]⟩ (stx[2].getArgs.map parseStep).toList

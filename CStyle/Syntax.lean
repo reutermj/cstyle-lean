@@ -1,7 +1,7 @@
 module
 
 public meta import Lean.Elab.Command
-public import CStyle.Runtime
+public import CStyle.Mem
 
 /-!
 C syntax for Lean.
@@ -55,6 +55,7 @@ syntax:100 (name := eNot) "!" cexpr:100 : cexpr
 syntax:100 (name := eCompl) "~" cexpr:100 : cexpr
 syntax:100 (name := eDeref) "*" cexpr:100 : cexpr
 syntax:100 (name := eAddr) "&" cexpr:100 : cexpr
+syntax:max (name := eSizeof) &"sizeof" "(" ctype ")" : cexpr
 syntax:70 cexpr:70 " * " cexpr:71 : cexpr
 syntax:70 cexpr:70 " / " cexpr:71 : cexpr
 syntax:70 cexpr:70 " % " cexpr:71 : cexpr
@@ -79,7 +80,7 @@ syntax:20 (name := eCond) cexpr:21 " ? " cexpr " : " cexpr:20 : cexpr
 /-! ## Statements -/
 
 syntax cinit := ("{" cexpr,* "}") <|> cexpr
-syntax cdeclarator := ident ("[" (cexpr)? "]")? (" = " cinit)?
+syntax cdeclarator := ("*")? ident ("[" (cexpr)? "]")? (" = " cinit)?
 syntax cvardecl := (&"const")? ctype cdeclarator,+
 
 syntax (name := assign) cexpr " = " cexpr : csimple
@@ -112,10 +113,11 @@ syntax (name := sSwitch) &"switch" "(" cexpr ")" "{" ccase* "}" : cstmt
 /-! ## Declarations -/
 
 syntax cparam := ctype ("*")? (ident ("[" "]")?)?
-syntax cfield := ctype (ident)? ("[" (cexpr)? "]")? (" : " num)? ";"
+syntax cfield := ctype ("*")? (ident)? ("[" (cexpr)? "]")? (" : " num)? ";"
 syntax cenumItem := ident (" = " cexpr)?
 
-syntax (name := dFun) (&"static")? (&"inline")? ctype ident "(" cparam,* ")" cblock : cdecl
+syntax (name := dFun) (&"static")? (&"inline")? (&"heap")? ctype ("*")? ident "(" cparam,* ")" cblock :
+  cdecl
 syntax (name := dStruct) (&"packed" <|> &"lean")? &"struct" ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
@@ -199,9 +201,31 @@ meta def refsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
     | some x => Lean.Elab.Term.elabTerm x expected?
     | none => throwErrorAt stx[1] "argument {k + 1} of `{stx[1]}` is not a pointer"
 
-syntax cpathStep := ("." ident) <|> ("[" term "]")
+/-- `c_hcall% f a b`: a call in a `heap` function, as an action on memory: `malloc` and `free`,
+a `heap` function itself, or any other function's value. -/
+syntax (name := cHCall) "c_hcall%" ident term:max* : term
+
+@[term_elab cHCall] meta def elabCHCall : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let f : Ident := ⟨stx[1]⟩
+  let args : Array Term := stx[2].getArgs.map (⟨·⟩)
+  let call ← if args.isEmpty then pure (f : Term) else `($f $args*)
+  let term ← match f.getId with
+    | `malloc => `(Mem.alloc (CIndex.toNat $(args[0]!)))
+    | `free => `((pure () : StateM Mem Unit))
+    | _ =>
+      let isHeap ← try
+          let n ← Lean.Elab.realizeGlobalConstNoOverloadWithInfo f
+          pure ((← getEnv).contains (n ++ `cHeap))
+        catch _ => pure false
+      if isHeap then pure call else `((pure $call : StateM Mem _))
+  Lean.Elab.Term.elabTerm term expected?
+
+syntax cpathStep := ("." ident) <|> ("[" term "]") <|> "^"
 syntax (name := cPath) "c_path%" term:max cpathStep* : term
 syntax (name := cUpdate) "c_update%" term:max cpathStep* " with " term : term
+/-- `c_hupdate% root steps with g`: like `c_update%` in a `heap` function, where the path may go
+through pointers: an action on memory returning the new root. -/
+syntax (name := cHUpdate) "c_hupdate%" term:max cpathStep* " with " term : term
 
 /-! ## Translation -/
 
@@ -237,6 +261,19 @@ meta def transType (t : TSyntax `ctype) : MacroM Term := do
       return mkCIdentFrom t n
   -- A typedef, struct or enum is a Lean type of that name.
   return ⟨t.raw[if t.raw.isOfKind ``tyName then 0 else 1]⟩
+
+/-- `c_name% T`: the full name of the type `T`, as a `Name`, for `Ptr`. -/
+syntax (name := cName) "c_name%" ident : term
+
+@[term_elab cName] meta def elabCName : Lean.Elab.Term.TermElab := fun stx _ => do
+  let n := stx[1].getId
+  let full ← match n with
+    | .str .anonymous s =>
+      match scalarInfo s with
+      | some (lean, _) => pure lean
+      | none => Lean.Elab.realizeGlobalConstNoOverloadWithInfo stx[1]
+    | _ => Lean.Elab.realizeGlobalConstNoOverloadWithInfo stx[1]
+  return Lean.toExpr full
 
 /-- Whether `t` is `float` or `double`, which have no decidable equality. -/
 meta def isFloatType (t : TSyntax `ctype) : Bool :=
@@ -287,13 +324,18 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     let some first := (casts ++ others)[0]? | Macro.throwUnsupported
     return ← (casts ++ others)[1:].foldlM (fun acc t => `(c_first% $acc $t)) first
   match raw.getKind with
-  | ``eNum | ``eSci | ``eVar => return ⟨raw[0]⟩
+  | ``eVar =>
+    if raw[0].getId == `NULL then `(NULL) else return ⟨raw[0]⟩
+  | ``eNum | ``eSci => return ⟨raw[0]⟩
   | ``eParen => `(($(← transExpr ⟨raw[1]⟩)))
   | ``eCall =>
     let f : Ident := ⟨raw[0]⟩
     let args ← raw[2].getSepArgs.mapM (transExpr ⟨·⟩)
     `(c_call% $f $args*)
-  | ``eDeref => transExpr ⟨raw[1]⟩
+  | ``eDeref =>
+    let (base, steps) ← transPath e
+    `(c_path% ($base) $steps*)
+  | ``eSizeof => `(((sizeOf $(← transType ⟨raw[2]⟩)).toUSize : size_t))
   | ``eAddr => Macro.throwErrorAt e "`&` is supported only on the argument of a call"
   | ``eIndex | ``eMember | ``eArrow =>
     let (base, steps) ← transPath e
@@ -344,10 +386,16 @@ meta partial def transPath (e : TSyntax `cexpr) :
     MacroM (Term × Array (TSyntax ``cpathStep)) := do
   let raw := e.raw
   match raw.getKind with
-  | ``eMember | ``eArrow =>
+  | ``eMember =>
     let (base, steps) ← transPath ⟨raw[0]⟩
     return (base, steps.push (← `(cpathStep| . $(⟨raw[2]⟩):ident)))
-  | ``eParen | ``eDeref => transPath ⟨raw[1]⟩
+  | ``eArrow =>
+    let (base, steps) ← transPath ⟨raw[0]⟩
+    return (base, steps ++ #[← `(cpathStep| ^), ← `(cpathStep| . $(⟨raw[2]⟩):ident)])
+  | ``eDeref =>
+    let (base, steps) ← transPath ⟨raw[1]⟩
+    return (base, steps.push (← `(cpathStep| ^)))
+  | ``eParen => transPath ⟨raw[1]⟩
   | ``eIndex =>
     let (base, steps) ← transPath ⟨raw[0]⟩
     let i ← transExpr ⟨raw[2]⟩
@@ -375,7 +423,7 @@ macro_rules
 
 /-- `v := g v` for the variable at the root of the lvalue `lv`, where `g` rewrites the part of `v`
 that `lv` names (see `c_update%`). -/
-meta def transUpdate (lv : TSyntax `cexpr) (g : Term → MacroM Term) :
+meta def transUpdate (lv : TSyntax `cexpr) (g : Term → MacroM Term) (heap := false) :
     MacroM (TSyntax `doElem) := do
   let (base, steps) ← transPath lv
   unless base.raw.isIdent do Macro.throwErrorAt lv "expression is not assignable"
@@ -390,6 +438,9 @@ meta def transUpdate (lv : TSyntax `cexpr) (g : Term → MacroM Term) :
   if steps.isEmpty then
     return ← `(doElem| $root:ident := $(← g root))
   let old ← `(old)
+  if heap then
+    -- The path may go through pointers, so the update is an action on memory.
+    return ← `(doElem| $root:ident ← c_hupdate% $root $steps* with (fun $(⟨old⟩):ident => $(← g old)))
   `(doElem| $root:ident := c_update% $root $steps* with (fun $(⟨old⟩):ident => $(← g old)))
 
 meta def isPlainVar (lv : TSyntax `cexpr) : Bool :=
@@ -401,12 +452,12 @@ meta def compoundOp (op : String) (a b : Term) : MacroM Term :=
 
 /-- An assignment `lv = g(lv)`. The right-hand side is computed first, so reading the array or
 struct being assigned does not keep a second reference to it while it is updated. -/
-meta def transAssignTerm (lv : TSyntax `cexpr) (rhs : Term) (g : Term → Term → MacroM Term) :
-    MacroM (Array (TSyntax `doElem)) := do
+meta def transAssignTerm (lv : TSyntax `cexpr) (rhs : Term) (g : Term → Term → MacroM Term)
+    (heap := false) : MacroM (Array (TSyntax `doElem)) := do
   if isPlainVar lv then
-    return #[← transUpdate lv (g · rhs)]
+    return #[← transUpdate lv (g · rhs) heap]
   let v ← `(rhs)
-  return #[← `(doElem| let $(⟨v⟩):ident := $rhs), ← transUpdate lv (g · v)]
+  return #[← `(doElem| let $(⟨v⟩):ident := $rhs), ← transUpdate lv (g · v) heap]
 
 /-- What statement translation knows about the function it is in. -/
 structure Ctx where
@@ -414,6 +465,8 @@ structure Ctx where
   refs : Array Ident := #[]
   /-- Array variables and pointer parameters: passing one to a call passes it by reference. -/
   arrays : Array Name := #[]
+  /-- In a `heap` function: statements act on memory. -/
+  heap : Bool := false
 
 meta partial def unparen (e : Syntax) : Syntax := if e.isOfKind ``eParen then unparen e[1] else e
 
@@ -426,16 +479,19 @@ meta def hoistCall? (ctx : Ctx) (e : Syntax) :
   let f : Ident := ⟨e[0]⟩
   let args := e[2].getSepArgs
   let isRef (a : Syntax) := a.isOfKind ``eAddr || (a.isOfKind ``eVar && ctx.arrays.contains a[0].getId)
-  unless args.any isRef do return none
+  -- In a `heap` function every call may act on memory.
+  unless ctx.heap || args.any isRef do return none
   let r ← `(r)
   let vals ← args.mapM fun a => if a.isOfKind ``eAddr then transExpr ⟨a[1]⟩ else transExpr ⟨a⟩
   let call ← if vals.isEmpty then pure (f : Term) else `($f $vals*)
-  let mut items := #[← `(doElem| let $(⟨r⟩):ident := $call)]
+  let bind ← if ctx.heap then `(doElem| let $(⟨r⟩):ident ← c_hcall% $f $vals*)
+    else `(doElem| let $(⟨r⟩):ident := $call)
+  let mut items := #[bind]
   for (a, k) in args.zipIdx do
     let kLit := Syntax.mkNumLit (toString k)
     if a.isOfKind ``eAddr then
       -- A pointer the callee only reads is not written back: `c_ref%` keeps `old`.
-      items := items.push (← transUpdate ⟨a[1]⟩ fun old => `(c_ref% $f $kLit $r $old))
+      items := items.push (← transUpdate ⟨a[1]⟩ (fun old => `(c_ref% $f $kLit $r $old)) ctx.heap)
     else if isRef a then
       let x : Ident := ⟨a[0]⟩
       items := items.push (← `(doElem| $x:ident := c_ref% $f $kLit $r $x))
@@ -450,7 +506,7 @@ meta def transValue (ctx : Ctx) (e : Syntax) : MacroM (Array (TSyntax `doElem) �
 meta def transAssign (ctx : Ctx) (lv rhs : TSyntax `cexpr) (g : Term → Term → MacroM Term) :
     MacroM (Array (TSyntax `doElem)) := do
   let (pre, rhs) ← transValue ctx rhs
-  return pre ++ (← transAssignTerm lv rhs g)
+  return pre ++ (← transAssignTerm lv rhs g ctx.heap)
 
 meta def transSimple (ctx : Ctx) (s : TSyntax `csimple) : MacroM (Array (TSyntax `doElem)) := do
   let raw := s.raw
@@ -459,8 +515,8 @@ meta def transSimple (ctx : Ctx) (s : TSyntax `csimple) : MacroM (Array (TSyntax
   | ``compoundAssign =>
     let op := if raw[1].isAtom then raw[1].getAtomVal else raw[1][0].getAtomVal
     transAssign ctx ⟨raw[0]⟩ ⟨raw[2]⟩ (compoundOp op)
-  | ``postIncr => return #[← transUpdate ⟨raw[0]⟩ fun old => `($old + 1)]
-  | ``preIncr => return #[← transUpdate ⟨raw[1]⟩ fun old => `($old + 1)]
+  | ``postIncr => return #[← transUpdate ⟨raw[0]⟩ (fun old => `($old + 1)) ctx.heap]
+  | ``preIncr => return #[← transUpdate ⟨raw[1]⟩ (fun old => `($old + 1)) ctx.heap]
   | _ => Macro.throwErrorAt s "unsupported C statement"
 
 meta def mkSeq (items : Array (TSyntax `doElem)) : MacroM (TSyntax ``Parser.Term.doSeq) :=
@@ -474,16 +530,25 @@ meta partial def firstAtom? (s : Syntax) : Option String :=
 meta def optional? (opt : Syntax) : Option Syntax :=
   if opt.getNumArgs == 0 then none else some opt[0]
 
+/-- `T *`: a pointer to the type `t` names. -/
+meta def ptrType (t : TSyntax `ctype) : MacroM Term := do
+  let n : Ident := ⟨t.raw[if t.raw.isOfKind ``tyName then 0 else 1]⟩
+  `(Ptr (c_name% $n))
+
 meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doElem)) := do
   let isConst := (optional? d[0]).isSome
   let ty ← transType ⟨d[1]⟩
   let mut out := #[]
   for decl in d[2].getSepArgs do
-    let x : Ident := ⟨decl[0]⟩
+    let x : Ident := ⟨decl[1]⟩
+    let ty ← if (optional? decl[0]).isSome then
+        unless ctx.heap do Macro.throwErrorAt decl "pointer variables need a `heap` function"
+        ptrType ⟨d[1]⟩
+      else pure ty
     -- `[N]` or `[]`: the size is the second of three arguments.
-    let arr := decl[1].getArgs
+    let arr := decl[2].getArgs
     let size ← (if arr.size == 3 then optional? arr[1]! else none).mapM (transExpr ⟨·⟩)
-    let init := (if decl[2].getNumArgs == 2 then some decl[2][1] else none).map (·[0])
+    let init := (if decl[3].getNumArgs == 2 then some decl[3][1] else none).map (·[0])
     let brace := init.filter fun i => i.getNumArgs == 3 && i[0].isToken "{"
     let elems ← brace.mapM fun b => b[1].getSepArgs.mapM (transExpr ⟨·⟩)
     let (declTy, value) ← match arr.isEmpty, init, elems, size with
@@ -520,6 +585,9 @@ meta partial def leavesSwitch (s : Syntax) : Bool :=
   | ``sIf => (optional? s[5]).isSome && leavesSwitch s[4] && leavesSwitch s[5][1]
   | _ => false
 
+/-- The memory a `heap` function's statement reads through pointers. -/
+meta def memIdent : Ident := mkIdent `__cstyle_mem
+
 /-- `(a, (b, (c, ...)))`. -/
 meta def mkPair (ts : Array Term) : MacroM Term := do
   let some last := ts.back? | `(())
@@ -538,17 +606,24 @@ meta def returnWith (ctx : Ctx) (v : Term) : MacroM (TSyntax `doElem) := do
 mutual
 
 meta partial def transStmts (ctx : Ctx) (ss : Array Syntax) : MacroM (Array (TSyntax `doElem)) :=
-  ss.foldlM (fun acc s => return acc ++ (← transStmt ctx ⟨s⟩)) #[]
+  ss.foldlM (init := #[]) fun acc s => do
+    -- In a `heap` function, reads through pointers see memory as it is before each statement.
+    let snapshot ← if ctx.heap then pure #[← `(doElem| let $(memIdent):ident ← get)] else pure #[]
+    return acc ++ snapshot ++ (← transStmt ctx ⟨s⟩)
 
 /-- The statements of a loop or branch body. -/
 meta partial def transBodyItems (ctx : Ctx) (s : Syntax) : MacroM (Array (TSyntax `doElem)) :=
-  if s.isOfKind ``sBlock then transStmts ctx s[0][1].getArgs else transStmt ctx ⟨s⟩
+  if s.isOfKind ``sBlock then transStmts ctx s[0][1].getArgs else transStmts ctx #[s]
 
 meta partial def transBody (ctx : Ctx) (s : Syntax) : MacroM (TSyntax ``Parser.Term.doSeq) := do
   mkSeq (← transBodyItems ctx s)
 
 meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSyntax `doElem)) := do
   let raw := s.raw
+  -- `T *p = ...;` also parses as an assignment to `T * p`, which cannot be assigned to.
+  if raw.isOfKind choiceKind then
+    if let some d := raw.getArgs.find? (·.isOfKind ``sDecl) then
+      return ← transStmt ctx ⟨d⟩
   match raw.getKind with
   | ``sBlock =>
     let items ← transStmts ctx raw[0][1].getArgs
@@ -692,22 +767,23 @@ where
 
 /-- Array variables declared anywhere in `s`. -/
 meta partial def arrayLocals (s : Syntax) : Array Name :=
-  let here := if s.isOfKind ``cdeclarator && s[1].getNumArgs > 0 then #[s[0].getId] else #[]
+  let here := if s.isOfKind ``cdeclarator && s[2].getNumArgs > 0 then #[s[1].getId] else #[]
   s.getArgs.foldl (fun acc a => acc ++ arrayLocals a) here
 
 meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
   let isStatic := (optional? d[0]).isSome
   let isInline := (optional? d[1]).isSome
-  let name : Ident := ⟨d[3]⟩
-  let params := d[5].getSepArgs
-  let body := d[7][1].getArgs
-  let assigned := assignedVars d[7]
+  let isHeap := (optional? d[2]).isSome
+  let name : Ident := ⟨d[5]⟩
+  let params := d[7].getSepArgs
+  let body := d[9][1].getArgs
+  let assigned := assignedVars d[9]
   let mut binders : Array (TSyntax ``Parser.Term.bracketedBinder) := #[]
   let mut rebinds : Array (TSyntax `doElem) := #[]
   let mut refs : Array Ident := #[]
   let mut refTypes : Array Term := #[]
   let mut refIdx : Array Nat := #[]
-  let mut arrays := arrayLocals d[7]
+  let mut arrays := arrayLocals d[9]
   for (p, k) in params.zipIdx do
     let t : TSyntax `ctype := ⟨p[0]⟩
     let isPtr := (optional? p[1]).isSome
@@ -715,54 +791,68 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
     | some _ =>
       let x : Ident := ⟨p[2][0]⟩
       let isArray := p[2][1].getNumArgs > 0
-      let ty ← transType t
+      -- In a `heap` function a pointer parameter is a pointer; elsewhere it is a reference.
+      let realPtr := isPtr && isHeap
+      let ty ← if realPtr then ptrType t else transType t
       let ty ← if isArray then `(Array $ty) else pure ty
       binders := binders.push (← `(Lean.Parser.Term.bracketedBinderF| ($x : $ty)))
-      if isPtr || isArray then arrays := arrays.push x.getId
+      if (isPtr && !realPtr) || isArray then arrays := arrays.push x.getId
       if assigned.contains x.getId then
         rebinds := rebinds.push (← `(doElem| let mut $x:ident := $x))
-        if isPtr || isArray then
+        if (isPtr && !realPtr) || isArray then
           refs := refs.push x
           refTypes := refTypes.push ty
           refIdx := refIdx.push k
     | none =>
       unless scalarName? t == some "void" && params.size == 1 && !isPtr do
         Macro.throwErrorAt p "parameter needs a name"
-  let ctx : Ctx := { refs, arrays }
-  let retTy ← transType ⟨d[2]⟩
+  let ctx : Ctx := { refs, arrays, heap := isHeap }
+  let retTy ← if (optional? d[4]).isSome then
+      unless isHeap do Macro.throwErrorAt d[4] "returning a pointer needs a `heap` function"
+      ptrType ⟨d[3]⟩
+    else transType ⟨d[3]⟩
   let mut items := rebinds ++ (← transStmts ctx body)
   -- A `void` function returning references returns them when control reaches its end.
-  if !refs.isEmpty && scalarName? ⟨d[2]⟩ == some "void" &&
+  if !refs.isEmpty && scalarName? ⟨d[3]⟩ == some "void" &&
       !(body.back?.any (·.isOfKind ``sReturn)) then
     items := items.push (← returnWith ctx (← `(())))
   let retTy ← if refs.isEmpty then pure retTy else `($retTy × $(← mkProd refTypes))
   let seq ← mkSeq items
-  let bodyTerm ← `(Id.run do $seq)
+  -- A `heap` function acts on memory.
+  let (retTy, bodyTerm) ← if isHeap then pure (← `(StateM Mem $retTy), ← `(do $seq))
+    else pure (retTy, ← `(Id.run do $seq))
   let cmd ← match isStatic, isInline with
     | true, true => `(command| @[expose, inline] private def $name $binders* : $retTy := $bodyTerm)
     | true, false => `(command| @[expose] private def $name $binders* : $retTy := $bodyTerm)
     | false, true => `(command| @[expose, inline] public def $name $binders* : $retTy := $bodyTerm)
     | false, false => `(command| @[expose] public def $name $binders* : $retTy := $bodyTerm)
-  if refs.isEmpty then return #[cmd]
+  let mut cmds := #[cmd]
+  if isHeap then
+    let heapName := mkIdentFrom name (name.getId ++ `cHeap)
+    cmds := cmds.push <| ← if isStatic then `(command| private def $heapName : Unit := ())
+      else `(command| public def $heapName : Unit := ())
+  if refs.isEmpty then return cmds
   let refsName := mkIdentFrom name (name.getId ++ `cRefs)
   let refsLit := Syntax.mkStrLit (",".intercalate (refIdx.toList.map toString))
   let refsCmd ← if isStatic then `(command| private def $refsName : String := $refsLit)
     else `(command| @[expose] public def $refsName : String := $refsLit)
-  return #[cmd, refsCmd]
+  return cmds.push refsCmd
 
 /-- A struct field: its type, name, array size and bit width. -/
 structure Field where
   ref : Syntax
   type : TSyntax `ctype
+  /-- `T *x`. -/
+  pointer : Bool := false
   name : Option Ident
   /-- `[N]`, or `[]` (`some none`). -/
   size : Option (Option (TSyntax `cexpr))
   width : Option NumLit
 
 meta def parseField (f : Syntax) : Field :=
-  { ref := f, type := ⟨f[0]⟩, name := (optional? f[1]).map (⟨·⟩),
-    size := (optional? f[2]).map fun _ => (optional? f[2][1]).map (⟨·⟩),
-    width := (optional? f[3]).map fun _ => ⟨f[3][1]⟩ }
+  { ref := f, type := ⟨f[0]⟩, pointer := (optional? f[1]).isSome, name := (optional? f[2]).map (⟨·⟩),
+    size := (optional? f[3]).map fun _ => (optional? f[3][1]).map (⟨·⟩),
+    width := (optional? f[4]).map fun _ => ⟨f[4][1]⟩ }
 
 /-- A `lean struct` is a Lean `structure` rather than C memory: members may be growable arrays
 (`T xs[]`) or other `lean struct`s, reading a member shares it instead of copying it, and an
@@ -778,7 +868,7 @@ meta def transStruct (name : Ident) (fields : Array Field) :
     if let some w := f.width then
       Macro.throwErrorAt w "bit fields need C's layout: declare the struct without `lean`"
     anyFloat := anyFloat || isFloatType f.type
-    let ty ← transType f.type
+    let ty ← if f.pointer then ptrType f.type else transType f.type
     let (ty, dflt) ← match f.size with
       | some (some n) =>
         pure (← `(Array $ty), ← `(Array.replicate (CIndex.toNat $(← transExpr n)) default))
@@ -805,7 +895,8 @@ meta def structRepr (name : Ident) (fields : Array Ident) : MacroM (TSyntax `com
 /-- An `enum` is an `int32_t`, with each enumerator a constant. -/
 meta def transEnum (name : Ident) (items : Array Syntax) :
     MacroM (Array (TSyntax `command)) := do
-  let mut cmds := #[← `(command| public abbrev $name := int32_t)]
+  let mut cmds := #[← `(command| public abbrev $name := int32_t),
+    ← `(command| public instance : Pointee (c_name% $name) $name := ⟨⟩)]
   let mut next ← `(0)
   for item in items do
     let x : Ident := ⟨item[0]⟩
@@ -821,7 +912,8 @@ meta def tagAlias (tag : Syntax) (name : Ident) : MacroM (Array (TSyntax `comman
   match optional? tag with
   | some t =>
     if t.getId == name.getId then return #[]
-    return #[← `(command| public abbrev $(⟨t⟩):ident := $name)]
+    return #[← `(command| public abbrev $(⟨t⟩):ident := $name),
+      ← `(command| public instance : Pointee (c_name% $(⟨t⟩)) $name := ⟨⟩)]
   | none => return #[]
 
 meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := do
@@ -835,7 +927,9 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     transStruct ⟨raw[2]⟩ fields
   | ``dEnum => transEnum ⟨raw[1]⟩ raw[3].getSepArgs
   | ``dTypedef =>
-    return #[← `(command| public abbrev $(⟨raw[2]⟩):ident := $(← transType ⟨raw[1]⟩))]
+    let name : Ident := ⟨raw[2]⟩
+    return #[← `(command| public abbrev $name := $(← transType ⟨raw[1]⟩)),
+      ← `(command| public instance : Pointee (c_name% $name) $name := ⟨⟩)]
   | ``dTypedefEnum =>
     let name : Ident := ⟨raw[6]⟩
     let cmds ← transEnum name raw[4].getSepArgs

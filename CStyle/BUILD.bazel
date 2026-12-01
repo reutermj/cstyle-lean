@@ -47,9 +47,21 @@ lean_module(
     ],
     module = "CStyle.Syntax",
     public_deps = [
-        ":Runtime",
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        ":Mem",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Mem",
+    src = "Mem.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyle.Mem",
+    public_deps = [
+        ":Laws",
+        "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
 )

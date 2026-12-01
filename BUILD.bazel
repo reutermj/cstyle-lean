@@ -23,6 +23,7 @@ lean_module(
         "//CStyle:Struct",
         "//CStyle:Syntax",
         "@rules_lean//lean/stdlib:Init",
+        "//CStyle:Mem",
     ],
     visibility = ["//visibility:public"],
 )

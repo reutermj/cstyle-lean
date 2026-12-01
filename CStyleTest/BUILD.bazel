@@ -37,6 +37,7 @@ build_test(
     name = "basics_test",
     targets = [
         ":Basics",
+        ":Heap",
         ":Pointers",
         ":Typedefs",
     ],
@@ -111,4 +112,26 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Heap",
+    src = "Heap.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Heap",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+cstyle_c_structs(
+    name = "heap_structs",
+    module = ":Heap",
+    module_name = "CStyleTest.Heap",
+    structs = ["Node"],
 )

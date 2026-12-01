@@ -146,16 +146,50 @@ cstyle_c_structs(
 [CStyleTest/layout_ffi.c](CStyleTest/layout_ffi.c) and
 [CStyleTest/LayoutFfi.lean](CStyleTest/LayoutFfi.lean) pass structs both ways.
 
+## Pointers
+
+Pointers come in two kinds.
+
+**References** (any function). A `T *p` or `T a[]` parameter that the function writes through is
+returned with its result, and a call passing `&v`, `&s.points[i]` or an array writes the new value
+back; see the list below.
+
+**Real pointers** (`heap` functions). A function declared `heap` runs on memory, `CStyle.Mem`, a
+byte array, as Lean's `StateM Mem`. Its pointers are typed addresses, `CStyle.Ptr`, and work as in
+C: pointer variables, parameters, return values and struct members (including a struct pointing
+to itself), `->`, `*p`, `p[i]`, `p + i`, `NULL`, `malloc(sizeof(T) * n)` and `free`.
+
+```lean
+typedef struct Node {
+  int32_t value;
+  struct Node *next;
+} Node;
+
+heap Node *push(Node *head, int32_t v) {
+  Node *n = malloc(sizeof(Node));
+  n->value = v;
+  n->next = head;
+  return n;
+}
+```
+
+`CStyle.Mem.run f` runs a `heap` function on empty memory. Values are stored with the same
+`CValue` encodings as struct members, so `Mem.read_write` and `Mem.read_write_disjoint` (what is
+stored is loaded back; stores elsewhere leave it) follow from the storage laws. `free` does not
+reclaim memory, address 0 is never allocated, and reading or writing past the end of memory reads
+zero or does nothing rather than corrupting it.
+
 ## How it differs from C
 
-- **Pointers are references.** A `T *p` or `T a[]` parameter that the function writes through
+- **Pointers outside `heap` functions are references.** A `T *p` or `T a[]` parameter that the function writes through
   (`p->x = …`, `*p = …`, `a[i] = …`) is returned along with the function's result, as
   `(result, (p, …))`, and a call passing `&v`, `&s.points[i]` or an array writes the new value
   back, in place when nothing else holds it. Pointers cannot be stored, returned or compared, there
   is no `NULL` or pointer arithmetic, and a call passing references must be a statement, an
   assignment, an initializer or a `return`. Arrays are passed by reference, as in C; one passed on
   to another call counts as written.
-- **Pure functions.** There is no I/O and no global mutable state.
+- **Pure functions.** There is no I/O and no global mutable state; `heap` functions change only
+  their memory.
 - **No implicit conversions.** Mixing `uint32_t` and `uint64_t` needs a cast.
 - **Defined overflow.** Every integer operation wraps, including signed ones, and division by
   zero gives 0.
