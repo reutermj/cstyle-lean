@@ -86,93 +86,106 @@ variable {σ : Type} [Words σ] [LawfulWords σ]
 /-- Bit `j` of the words. -/
 def bitW (st : σ) (j : Nat) : Bool := (Words.get st (j / 64)).toBitVec.getLsbD (j % 64)
 
+omit [Words σ] [LawfulWords σ] in
+/-- A shift by `n < 64` as `UInt64` shifts by `n`. -/
+theorem shiftAmount (n : Nat) (h : n < 64) : (n.toUInt64.toBitVec % 64).toNat = n := by
+  rw [BitVec.toNat_umod]
+  have : n % 2 ^ 64 = n := Nat.mod_eq_of_lt (Nat.lt_trans h (by decide))
+  simp [this, Nat.mod_eq_of_lt h]
+
 omit [LawfulWords σ] in
 theorem getLsbD_getWordBits (st : σ) (w : Nat) :
     ∀ o i, w ≤ 64 → (getWordBits st o w).toBitVec.getLsbD i = (decide (i < w) && bitW st (o + i)) := by
-  induction w using Nat.strongRecOn with
-  | _ w ih =>
   intro o i hw
-  rw [getWordBits]
-  by_cases h0 : w = 0
-  · subst h0; simp
-  simp only [h0, dite_false]
-  have hm : min (64 - o % 64) w ≤ 64 := by omega
-  have hm0 : 0 < min (64 - o % 64) w := by omega
-  have ihr := ih (w - min (64 - o % 64) w) (by omega) (o + min (64 - o % 64) w)
-    (i - min (64 - o % 64) w) (by omega)
-  generalize hmdef : min (64 - o % 64) w = m at *
-  have hk64 : o % 64 % 64 = o % 64 := Nat.mod_eq_of_lt (by omega)
-  by_cases hm64 : m = 64
-  · -- The whole field is in one word, and nothing is left over.
-    subst hm64
-    have hw64 : w = 64 := by omega
-    have ho : o % 64 = 0 := by omega
-    subst hw64
-    rw [show getWordBits st (o + 64) (64 - 64) = 0 by simp [getWordBits]]
-    simp [ho]
-    unfold bitW
-    by_cases hi : i < 64
-    · have e1 : (o + i) / 64 = o / 64 := by omega
-      have e2 : (o + i) % 64 = i := by omega
-      simp [hi, e1, e2]
-    · simp [hi]
-  have hmlt : m % 64 = m := Nat.mod_eq_of_lt (by omega)
-  simp [UInt64.toBitVec_shiftLeft, UInt64.toBitVec_shiftRight, BitVec.getLsbD_shiftLeft,
-    BitVec.getLsbD_ushiftRight, getLsbD_lowBits_ofNat _ _ (show m ≤ 64 by omega)]
-  rw [hmlt, ihr]
+  have hk : o % 64 < 64 := Nat.mod_lt _ (by decide)
+  simp only [getWordBits, UInt64.toBitVec_and, UInt64.toBitVec_or, BitVec.getLsbD_and,
+    BitVec.getLsbD_or, getLsbD_lowBits_ofNat w _ hw, UInt64.toBitVec_shiftRight,
+    BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight, shiftAmount _ hk]
   unfold bitW
-  by_cases him : i < m
-  · have e1 : (o + i) / 64 = o / 64 := by omega
-    have e2 : (o + i) % 64 = o % 64 + i := by omega
-    have : o % 64 + i < 64 := by omega
-    have : i < w := by omega
-    simp [*]
-  · have e3 : o + m + (i - m) = o + i := by omega
-    rw [e3]
-    by_cases hi64 : i < 64
-    · have : i - m < w - m ↔ i < w := by omega
+  by_cases hiw : i < w
+  · simp only [hiw, decide_true, Bool.and_true, Bool.true_and]
+    by_cases hin : o % 64 + i < 64
+    · have e1 : (o + i) / 64 = o / 64 := by omega
+      have e2 : (o + i) % 64 = o % 64 + i := by omega
+      rw [e1, e2]
+      split
+      · simp
+      · simp only [UInt64.toBitVec_shiftLeft, BitVec.shiftLeft_eq', BitVec.getLsbD_shiftLeft,
+          shiftAmount (64 - o % 64) (by omega)]
+        have : i < 64 - o % 64 := by omega
+        simp [this]
+    · have e1 : (o + i) / 64 = o / 64 + 1 := by omega
+      have e2 : (o + i) % 64 = o % 64 + i - 64 := by omega
+      rw [e1, e2, BitVec.getLsbD_of_ge _ _ (by omega), Bool.false_or,
+        ite_eq_right_iff.mpr (fun h => absurd h (by omega))]
+      simp only [UInt64.toBitVec_shiftLeft, BitVec.shiftLeft_eq', BitVec.getLsbD_shiftLeft,
+        shiftAmount (64 - o % 64) (by omega)]
+      have : ¬ i < 64 - o % 64 := by omega
+      have : i < 64 := by omega
       simp [*]
-    · have : ¬ i < w := by omega
-      simp [*]
+      congr 1; omega
+  · simp [hiw]
+
+omit [Words σ] [LawfulWords σ] in
+theorem ite_of_pos {c : Prop} [Decidable c] {α : Type} (h : c) (a b : α) :
+    (if c then a else b) = a := by simp [h]
+
+omit [Words σ] [LawfulWords σ] in
+theorem ite_of_neg {c : Prop} [Decidable c] {α : Type} (h : ¬ c) (a b : α) :
+    (if c then a else b) = b := by simp [h]
+
+/-- Setting word `a` changes the bits of that word only. -/
+theorem bitW_set (st : σ) (a : Nat) (x : UInt64) (j : Nat) (hj : j < 64 * Words.size σ) :
+    bitW (Words.set st a x) j = if a = j / 64 then x.toBitVec.getLsbD (j % 64) else bitW st j := by
+  unfold bitW
+  rw [LawfulWords.get_set _ _ _ _ (by omega)]
+  split <;> rfl
 
 theorem bitW_setWordBits (st : σ) (w : Nat) :
     ∀ o v j, w ≤ 64 → j < 64 * Words.size σ →
       bitW (setWordBits st o w v) j =
         if o ≤ j ∧ j < o + w then v.toBitVec.getLsbD (j - o) else bitW st j := by
-  induction w using Nat.strongRecOn generalizing st with
-  | _ w ih =>
   intro o v j hw hj
-  rw [setWordBits]
-  by_cases h0 : w = 0
-  · subst h0; simp; intro h1 h2; omega
-  simp only [h0, dite_false]
-  generalize hmdef : min (64 - o % 64) w = m
-  have hm : m ≤ 64 := by omega
-  have hm0 : 0 < m := by omega
-  rw [ih (w - m) (by omega) _ (o + m) _ j (by omega) hj]
-  by_cases hrest : o + m ≤ j ∧ j < o + m + (w - m)
-  · have : o ≤ j ∧ j < o + w := by omega
-    simp only [hrest, this, and_self, ite_true]
-    have hm64 : m < 64 := by omega
-    simp [UInt64.toBitVec_shiftRight, BitVec.getLsbD_ushiftRight]
-    rw [Nat.mod_eq_of_lt hm64]
-    congr 1
-    omega
-  · simp only [hrest, ite_false]
-    unfold bitW
-    rw [LawfulWords.get_set _ _ _ _ (by omega)]
-    by_cases hsame : o / 64 = j / 64
-    · simp only [hsame, ite_true]
-      rw [getLsbD_setBits _ _ _ _ _ (by omega)]
+  have hk : o % 64 < 64 := Nat.mod_lt _ (by decide)
+  simp only [setWordBits]
+  generalize hm : min (64 - o % 64) w = m
+  split
+  · -- The field lies in word `o / 64`.
+    rw [bitW_set _ _ _ _ hj, getLsbD_setBits _ _ _ _ _ (by omega)]
+    by_cases hs : o / 64 = j / 64
+    · simp only [hs, ite_true]
+      have : (o % 64 ≤ j % 64 ∧ j % 64 < o % 64 + m) ↔ (o ≤ j ∧ j < o + w) := by omega
       by_cases hin : o ≤ j ∧ j < o + w
-      · have : o % 64 ≤ j % 64 ∧ j % 64 < o % 64 + m := by omega
-        simp only [hin, this, and_self, ite_true]
-        congr 1
-        omega
-      · have : ¬ (o % 64 ≤ j % 64 ∧ j % 64 < o % 64 + m) := by omega
-        simp only [hin, this, ite_false]
+      · rw [ite_of_pos (this.mpr hin), ite_of_pos hin]; congr 1; omega
+      · rw [ite_of_neg (fun h => hin (this.mp h)), ite_of_neg hin]; simp only [bitW]
     · have : ¬ (o ≤ j ∧ j < o + w) := by omega
-      simp [hsame, this]
+      simp [hs, this]
+  · -- It continues at the start of word `o / 64 + 1`.
+    rename_i hwm
+    have hm' : m = 64 - o % 64 := by omega
+    rw [bitW_set _ _ _ _ hj, getLsbD_setBits _ _ _ _ _ (by omega)]
+    by_cases hs : o / 64 + 1 = j / 64
+    · have hget : Words.get (Words.set st (o / 64) (setBits (Words.get st (o / 64))
+          (o % 64).toUInt64 m.toUInt64 v)) (o / 64 + 1) = Words.get st (o / 64 + 1) := by
+        rw [LawfulWords.get_set _ _ _ _ (by omega), ite_of_neg (by omega)]
+      simp only [hs, ite_true]
+      by_cases hin : o ≤ j ∧ j < o + w
+      · have : 0 ≤ j % 64 ∧ j % 64 < 0 + (w - m) := by omega
+        rw [ite_of_pos this, ite_of_pos hin]
+        simp only [UInt64.toBitVec_shiftRight, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight,
+          shiftAmount m (by omega)]
+        congr 1; omega
+      · have : ¬ (0 ≤ j % 64 ∧ j % 64 < 0 + (w - m)) := by omega
+        rw [ite_of_neg this, ite_of_neg hin, ← hs, hget]; simp only [bitW, hs]
+    · rw [ite_of_neg hs, bitW_set _ _ _ _ hj, getLsbD_setBits _ _ _ _ _ (by omega)]
+      by_cases hs' : o / 64 = j / 64
+      · simp only [hs', ite_true]
+        have : (o % 64 ≤ j % 64 ∧ j % 64 < o % 64 + m) ↔ (o ≤ j ∧ j < o + w) := by omega
+        by_cases hin : o ≤ j ∧ j < o + w
+        · rw [ite_of_pos (this.mpr hin), ite_of_pos hin]; congr 1; omega
+        · rw [ite_of_neg (fun h => hin (this.mp h)), ite_of_neg hin]; simp only [bitW]
+      · have : ¬ (o ≤ j ∧ j < o + w) := by omega
+        simp [hs', this]
 
 /-- Words are storage: what is written is read back, and writes leave other bits alone. -/
 instance : LawfulCStorage σ where

@@ -26,26 +26,26 @@ class Words (σ : Type) where
   get : σ → Nat → UInt64
   set : σ → Nat → UInt64 → σ
 
-/-- The `width`-bit field (at most 64) at bit `offset` of words `st`. -/
-def getWordBits [Words σ] (st : σ) (offset width : Nat) : UInt64 :=
-  if _h : width = 0 then 0 else
-    -- The field's bits in word `offset / 64`: `m` of them, from bit `k`.
-    let k := offset % 64
-    let m := min (64 - k) width
-    let piece := (Words.get st (offset / 64) >>> k.toUInt64) &&& lowBits m.toUInt64
-    piece ||| (getWordBits st (offset + m) (width - m) <<< m.toUInt64)
-termination_by width
-decreasing_by omega
+/-- The `width`-bit field (at most 64) at bit `offset` of words `st`: the rest of word
+`offset / 64` from bit `offset % 64`, and the start of the next word when the field crosses into it.
+Not recursive, so that at a constant offset it folds to shifts of one or two words. -/
+@[inline] def getWordBits [Words σ] (st : σ) (offset width : Nat) : UInt64 :=
+  let i := offset / 64
+  let k := offset % 64
+  let lo := Words.get st i >>> k.toUInt64
+  let hi := if k + width ≤ 64 then 0 else Words.get st (i + 1) <<< (64 - k).toUInt64
+  (lo ||| hi) &&& lowBits width.toUInt64
 
-/-- Words `st` with the `width`-bit field at bit `offset` replaced by the low bits of `v`. -/
-def setWordBits [Words σ] (st : σ) (offset width : Nat) (v : UInt64) : σ :=
-  if _h : width = 0 then st else
-    let k := offset % 64
-    let m := min (64 - k) width
-    let word := setBits (Words.get st (offset / 64)) k.toUInt64 m.toUInt64 v
-    setWordBits (Words.set st (offset / 64) word) (offset + m) (width - m) (v >>> m.toUInt64)
-termination_by width
-decreasing_by omega
+/-- Words `st` with the `width`-bit field (at most 64) at bit `offset` replaced by the low bits of
+`v`: `m` bits in word `offset / 64` and the rest at the start of the next word. -/
+@[inline] def setWordBits [Words σ] (st : σ) (offset width : Nat) (v : UInt64) : σ :=
+  let i := offset / 64
+  let k := offset % 64
+  let m := min (64 - k) width
+  let st := Words.set st i (setBits (Words.get st i) k.toUInt64 m.toUInt64 v)
+  if width ≤ m then st
+  else Words.set st (i + 1) (setBits (Words.get st (i + 1)) (0 : Nat).toUInt64 (width - m).toUInt64
+    (v >>> m.toUInt64))
 
 instance [Words σ] : CStorage σ :=
   { readBits := getWordBits,
