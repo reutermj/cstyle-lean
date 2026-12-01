@@ -20,9 +20,12 @@ published). A ratio is the fork's after the change unless noted.
 | 8 | Build `Float.ofBits` of a literal in place instead of extracting it as a closed term | each use of a float constant loads a global through a once-check | float_poly 18 → 1.0 | d7d92695b5 |
 | 9 | `@[unboxed_array]`: fixed-size arrays of scalars as values of their elements' bytes, written in place (see below) | a C array is a heap array of boxed elements | array_u64 33 → 4.2, array_u32 20 → 8.5, array_double 4.6 → 2.3 | ef56102ac0 |
 | 15 | Return tuples of scalars and unboxed values in `Lean.Compiler.UnboxedTuple2..8`, laid out from their fields' types; extract struct-typed closed terms other than constructors (see below) | a loop carrying an unboxed array or struct exits through a heap tuple, boxing the value | matmul4 35 → 27, sort 5.8 → 3.5, struct_mixed 2.8 → 1.5, struct_arraymember 9.2 → 7.0 (fork before → after) | 25c719d0d2 |
+| 17 | Return only the parts of a result its callers read (`_live` workers), following declarations that return the result as their own | a loop over a 2 KB array returns its finished counter too, a pair over the tuple limit, so the array was boxed | array_u64 4.1 → 3.5, array_u8_grid 5.5 → 3.4 (fork before → after) | f225b3eb24 |
+| 13 | Pass and return structs over 16 bytes by pointer; a caller copies an argument only if it still uses it (see below) | C's ABI copies a large struct into a callee and back out on every call | array_u64 3.5 → 2.6, array_u32 6.3 → 4.5, struct_arraymember 7.9 → 4.4, struct_mixed 1.5 → 0.9 | 17ce949e06 |
+| 18 | Read struct-typed constants in place, as C reads a `static const` table, and extract projections of them | a loop reading a constant table copied it from its global every iteration | matmul4 20 → 9.3 | e81e7540eb |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
-`compiler.flattenResult`. The fork builds stage2 and passes Lean's test suite (except
+`compiler.flattenResult`, `compiler.liveResult`. The fork builds stage2 and passes Lean's test suite (except
 `cacheTransfer`, which needs a newer system curl); `tests/compile/c_like_loops.lean` covers 3–7.
 
 Done in CStyle rather than the compiler, but worth knowing about:
@@ -34,6 +37,12 @@ Done in CStyle rather than the compiler, but worth knowing about:
   it in `simpCtorDiscr` by skipping constructors without fields regresses other code (a
   `match b with | true => true | false => false` no longer compiles to `return b`).
 - Nested structs are copied 64 bits at a time (`copyBits`), not byte by byte.
+- Fixed arrays read and written out of bounds give the default and the array unchanged directly,
+  not through `get`/`set` with a `Nat` index, which built an `Array` in every loop body (6937018,
+  item 16): array_u8_grid 6.7 → 3.5.
+- A C array parameter `T x[]` takes any `CArray` storage, with instances for `Array` and each fixed
+  array, so a caller passes its fixed array as it is and Lean specializes the callee for it
+  (4b82c29): array_param 19.6 → 7.1.
 
 Toolchain findings:
 
@@ -77,15 +86,14 @@ on every write (they cost three copies each at first, 26× slower than an `Array
 - a join point's array parameter that every jump passes the same function parameter is that
   parameter.
 
-A 2 KB `uint64_t` array updated in a loop: 2190 ms as an `Array`, 316 ms unboxed, 75 ms in C. The
-rest is not the loop's exit, which 15 made unboxed without changing the array kernels, but the
-index: see 16.
+A 2 KB `uint64_t` array updated in a loop: 2190 ms as an `Array`, 316 ms unboxed at first, 195 ms
+after 13, 16 and 17, 75 ms in C.
 
 CStyle uses them for local arrays of scalars, declaring a structure per element type and length a
 module uses, and indexes them with `USize` when the C index is `uint8_t` … `uint32_t` or `size_t`
-(802293c, f2d8bdf): array_u64 33 → 4.2, array_u32 20 → 8.5, array_double 4.6 → 2.3. An array passed
-to a function stays an `Array`, which callees take. Arrays as struct members are still bits in
-words.
+(802293c, f2d8bdf): array_u64 33 → 4.2, array_u32 20 → 8.5, array_double 4.6 → 2.3, and with the
+changes after it 2.7, 4.6 and 2.0. Arrays as struct members are still bits in words, and arrays of
+structs are `Array`s of boxed structs (array_structs 41×): element kinds are scalars only.
 
 ### 10. Sum types of scalars stored inline
 
@@ -113,15 +121,20 @@ branches before the conversion; C's is one instruction (float_cast 3.4×).
 **Change.** Convert with the instruction and correct the out-of-range results afterwards
 (`cvttsd2si` returns a known sentinel for them), keeping Lean's semantics.
 
-### 13. Large values by reference
+### 13. Large values by reference (done, 17ce949e06)
 
-**Gap.** Unboxed structs over 16 bytes, and arrays from 9, are passed by value: copied into the
+**Gap.** Unboxed structs over 16 bytes, and arrays from 9, were passed by value: copied into the
 callee and back out. C passes a pointer and updates in place.
 
-**Change.** Pass an unboxed value over a size threshold by pointer: borrowed when the callee only
-reads it, and as a destination when it is returned updated (the callee writes the result where the
-argument was when the caller's copy is dead, which the compiler knows, since values have no
-references to count). This is what makes 9 pay off for large arrays.
+**Change made.** A Lean function takes a struct parameter over 16 bytes as a pointer, whose name
+stands for what it points to (`#define x (*xref)`), so its body is unchanged and may write it in
+place; a result over 16 bytes is written through a `_ret` pointer passed first. A caller passes
+its variable's address, or a copy's when it, or a variable sharing its C variable through an
+in-place write, is used after the call. Extern and exported functions keep their C types, and the
+interpreter calls boxed versions, so neither sees the convention. 16 bytes rather than 64: the
+40-byte state of struct_arraymember went 7.9 → 4.4 with it, struct_mixed 1.5 → 0.9; struct_body
+and struct_nested lose a few percent (1.0 → 1.07), since Clang keeps fewer fields in registers
+behind a pointer.
 
 ### 14. Loops without a call per execution
 
@@ -158,16 +171,39 @@ returns them in one, of any of their types, with no conversion to words. What it
 flattened (3) or stays an object; unboxing it wherever it appears needs the same per-instantiation
 representation for `Prod` itself, which every pattern match and projection on it would follow.
 
-### 16. Index checks without a `Nat` fallback
+### 16. Index checks without a `Nat` fallback (done in CStyle, 6937018)
 
-**Gap.** Reading `a[i]` with a `USize` index compiles to the in-place read when `i < n` and,
+**Gap.** Reading `a[i]` with a `USize` index compiled to the in-place read when `i < n` and,
 otherwise, to `Array`'s out-of-bounds path: the index converted to a `Nat`, the whole array rebuilt
 as an `Array` (`lean_uarr_to_array`), and `lean_array_get` returning the default. The path never
-runs in a correct program, but it sits in every loop body, keeps the array's bytes escaping, and
-stops Clang from keeping elements in registers. The array kernels stay 4–9× C.
+runs in a correct program, but it sat in every loop body.
 
-**Change.** Give `[unboxed_array]` element access its own out-of-bounds path, the element type's
-default read without converting anything, or none when the index is proved in bounds.
+**Change made.** It came from CStyle's `getU`/`setU`, which fell back to `get`/`set` with
+`i.toNat`; they now give what those give out of bounds directly. No compiler change was needed.
+Proved-in-bounds accesses could drop the check altogether.
+
+### 17. Results only as far as they are read (done, f225b3eb24)
+
+**Gap.** A loop returns its whole state, including a counter no caller reads. For a loop over a
+2 KB array the pair was over the tuple limit of 15, so the array came back boxed.
+
+**Change made.** FlattenResult finds which leaves of a result the calls in the same batch read,
+through projections and `cases`, and following a declaration that returns the result as its own
+(such as FlattenParams' inline wrapper). When some are unread, those callers call a `_live` worker
+returning only the rest; one remaining value is returned as itself, with no size limit. The full
+worker stays for callers in other batches or modules.
+
+### 18. Constant tables read in place (done, e81e7540eb)
+
+**Gap.** A struct or array constant was read by copying it out of its global. Specialization copies
+a ground value's computation into each specialization, so matmul4's matrix, computed from literals,
+became a 256-byte constant copied in its innermost loop.
+
+**Change made.** A variable bound to a struct-typed closed term names the global (`#define`),
+after its lazy initialization, as C reads a `static const` table. In-place element writes and
+by-pointer arguments copy it first, so the constant never changes. A projection of a closed struct
+is a closed term of its own. Passing such values to specializations as parameters instead was
+worse (matmul4 20 → 32): the loops it specialized lost their flattened state.
 
 ## Structural limits
 
@@ -179,8 +215,8 @@ semantics that only proofs can remove.
 a structure, tuple, array, `Option` or inductive is a reference-counted heap object, and every
 scalar inside one is boxed (a separate heap object for `UInt64`, `Float`, `USize`). CStyle can
 choose which Lean type a C type becomes, but every choice other than a single scalar allocates.
-Only the compiler can keep a value on the stack (1, 7, 9, 15 for results; still missing: tuples
-anywhere else (15), sum types (10, 11)).
+Only the compiler can keep a value on the stack (1, 7, 9, 15 for results, 13 by pointer; still
+missing: tuples anywhere else (15), sum types (10, 11), arrays of structs).
 
 **Types are lowered by name, not by instantiation.** The compiler gives each type name one
 representation, so `Prod UInt32 UInt32` cannot be a value while `Prod Nat Nat` stays an object, and
@@ -193,7 +229,8 @@ declare new types, which is why unboxed results use the fixed `UnboxedTuple2..8`
 place and passes pointers; Lean returns new values. In-place update then depends on the compiler:
 for heap objects, a dynamic check that the object is unshared; for values, a proof that the old
 value is dead (done for array element writes). A large value passed to a function is copied in and
-out where C passes a pointer (13). Pointer out-parameters become returned tuples (7, 15).
+out where C passes a pointer, unless the compiler passes it by pointer itself (13). Pointer
+out-parameters become returned tuples (7, 15).
 
 **Loops are recursive functions over a state tuple.** `do` notation turns a loop into a function
 taking and returning all its mutable variables as nested tuples, and code after an `if` into a local
