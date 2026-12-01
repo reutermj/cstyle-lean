@@ -134,3 +134,43 @@ static int grid_sum() {
 #guard grid_sum == 16
 
 theorem grid_cells_size (g : Grid) : g.cells.size = 6 := by simp
+
+-- A string literal is a `char` array with a terminating zero.
+static size_t greet_len() {
+  char s[] = "hello";
+  return strlen(s);
+}
+
+static int8_t padded() {
+  char s[8] = "abc";
+  return s[1] + s[7];
+}
+
+static int count(char c, char s[]) {
+  int n = 0;
+  for (size_t i = 0; i < strlen(s); i++) {
+    if (s[i] == c) n += 1;
+  }
+  return n;
+}
+
+static int count_l() {
+  return count('l', "hello world");
+}
+
+struct Person {
+  char name[8];
+  uint8_t age;
+};
+
+static int8_t initial() {
+  struct Person p = { "bob", 7 };
+  return p.name[0];
+}
+
+#guard greet_len == 5
+#guard padded == 98
+#guard count_l == 3
+#guard initial == 98
+#guard c!("hi") == #[104, 105, 0]
+#guard (c!("é") : Array uint8_t) == #[0xc3, 0xa9, 0]

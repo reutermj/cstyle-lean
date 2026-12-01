@@ -179,6 +179,7 @@ cstyle_c_structs(
         "Sample",
         "Batch",
         "Grid",
+        "Person",
     ],
 )
 

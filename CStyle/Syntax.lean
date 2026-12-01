@@ -49,6 +49,8 @@ and `ll` are `int64_t`, `ul` and `ull` are `uint64_t`, `f` is `float`. -/
 syntax:max (name := eSuffixed) (num <|> scientific) noWs ident : cexpr
 /-- A character literal is its code, as in C. -/
 syntax:max (name := eChar) char : cexpr
+/-- A string literal is a `char` array: its UTF-8 bytes and a terminating zero. -/
+syntax:max (name := eStr) str : cexpr
 syntax:max (name := eVar) ident : cexpr
 syntax:max (name := eParen) "(" cexpr ")" : cexpr
 syntax:max (name := eCall) ident "(" cexpr,* ")" : cexpr
@@ -156,6 +158,27 @@ syntax (name := cFirst) "c_first%" term:max term:max : term
   catch _ =>
     saved.restore
     Lean.Elab.Term.elabTermEnsuringType stx[2] expected?
+
+/-- `c_str% "s"`: the array of the UTF-8 bytes of `s` and a zero, of the element type the context
+expects, `char` (`int8_t`) when it expects none. -/
+syntax (name := cStr) "c_str%" str : term
+
+@[term_elab cStr] meta def elabCStr : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let some s := stx[1].isStrLit? | Lean.Elab.throwUnsupportedSyntax
+  Lean.Elab.Term.tryPostponeIfHasMVars? expected? |> discard
+  let elem ← match expected? with
+    | some e =>
+      let e ← Lean.Meta.whnfR (← instantiateMVars e)
+      if e.isAppOfArity ``Array 1 then
+        let t := e.appArg!
+        if t.hasExprMVar then pure (← `(int8_t)) else pure (← Lean.Elab.Term.exprToSyntax t)
+      else if e.isMVar then pure (← `(int8_t))
+      else throwError "a string literal is a `char` array, but `{e}` is expected; in a `heap` \
+        function, copy it into memory from a `char s[] = \"...\";` array"
+    | none => pure (← `(int8_t))
+  let bytes := s.toUTF8.toList.map (·.toNat) ++ [0]
+  let lits : Array Term := bytes.toArray.map fun b => ⟨(Syntax.mkNumLit (toString b)).raw⟩
+  Lean.Elab.Term.elabTerm (← `((#[$lits,*] : Array $elem))) expected?
 
 /-! ## Pointers
 
@@ -387,6 +410,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   | ``eChar =>
     let some c := raw[0].isCharLit? | Macro.throwErrorAt raw[0] "bad character literal"
     return ⟨(Syntax.mkNumLit (toString c.toNat)).raw⟩
+  | ``eStr => `(c_str% $(⟨raw[0]⟩))
   | ``eParen => `(($(← transExpr ⟨raw[1]⟩)))
   | ``eCall =>
     let f : Ident := ⟨raw[0]⟩
@@ -540,8 +564,9 @@ meta def hoistCall? (ctx : Ctx) (e : Syntax) :
   let f : Ident := ⟨e[0]⟩
   let args := e[2].getSepArgs
   let isRef (a : Syntax) := a.isOfKind ``eAddr || (a.isOfKind ``eVar && ctx.arrays.contains a[0].getId)
-  -- In a `heap` function every call may act on memory.
-  unless ctx.heap || args.any isRef do return none
+  -- In a `heap` function every call may act on memory. An array parameter takes a string
+  -- literal by reference too, with nothing to write back.
+  unless ctx.heap || args.any (fun a => isRef a || a.isOfKind ``eStr) do return none
   let r ← `(r)
   let vals ← args.mapM fun a => if a.isOfKind ``eAddr then transExpr ⟨a[1]⟩ else transExpr ⟨a⟩
   let call ← if vals.isEmpty then pure (f : Term) else `($f $vals*)
@@ -622,6 +647,16 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
       | false, _, some es, none => pure (← `(Array $ty), ← `(#[$es,*]))
       | false, none, _, some n =>
         pure (← `(Array $ty), ← `(Array.replicate (CIndex.toNat $n) default))
+      | false, some i, none, size =>
+        -- An array initialized from another, such as a string literal: `char s[8] = "abc";`
+        -- pads it with zeros to the declared size.
+        if designated.isSome then Macro.throwErrorAt decl "an array's initializer lists its elements"
+        let (pre, v) ← transValue ctx i
+        out := out ++ pre
+        let v ← match size with
+          | some n => `(arrayInit (CIndex.toNat $n) ($v : Array $ty))
+          | none => `(($v : Array $ty))
+        pure (← `(Array $ty), v)
       | false, _, _, _ =>
         if designated.isSome then Macro.throwErrorAt decl "an array's initializer lists its elements"
         else Macro.throwErrorAt decl "an array needs a size or a `{...}` initializer"

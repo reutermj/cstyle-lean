@@ -24,6 +24,10 @@ abbrev ssize_t := ISize
 abbrev float := Float32
 abbrev double := Float
 
+/-- `strlen(s)`: the number of elements of `s` before its first zero, or all of them. -/
+def strlen [BEq α] [OfNat α 0] (s : Array α) : size_t :=
+  ((s.findIdx? (· == 0)).getD s.size).toUSize
+
 namespace CStyle
 
 /-- `(β)x`. Integer conversions follow C: widening sign- or zero-extends by the source's
