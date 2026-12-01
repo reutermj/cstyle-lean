@@ -1164,15 +1164,10 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     let get := sub g.m.name
     cmds := cmds.push (← `(@[expose, inline] public def $get (s : $name) : $(g.ty) :=
         ($(g.val)).read s.storage $(g.off)))
-    let v := mkIdent `v
     let wfSet := sub s!"wf_set_{g.m.name}"
-    let set := sub s!"set_{g.m.name}"
     let modify := mkIdentFrom name (name.getId ++ (modifyName g.x).getId)
-    cmds := cmds ++ #[
-      ← `(@[expose, inline] public def $set (s : $name) ($v : $(g.ty)) : $name :=
-            ⟨($(g.val)).write s.storage $(g.off) $v, $wfSet s.storage s.wf $v⟩),
-      ← `(@[expose, inline] public def $modify (s : $name) (f : $(g.ty) → $(g.ty)) : $name :=
-            $set s (f ($get s)))]
+    cmds := cmds.push (← `(@[expose, inline] public def $modify (s : $name) (f : $(g.ty) → $(g.ty)) :
+        $name := ⟨($(g.val)).write s.storage $(g.off) (f ($get s)), $wfSet s.storage s.wf (f ($get s))⟩))
     -- Writing one element of an array member.
     if let some n := g.m.count then
       let iI := mkIdent `i
