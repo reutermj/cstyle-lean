@@ -4,6 +4,7 @@ public meta import Lean.Elab.Command
 public meta import Lean.Meta.Tactic.Simp.Attr
 public import CStyle.Syntax
 public import CStyle.Laws
+public import CStyle.MemLaws
 
 /-!
 Structs with C's memory layout, and member access into them.

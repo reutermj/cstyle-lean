@@ -1,6 +1,6 @@
 module
 
-public import CStyle.Laws
+public import CStyle.Runtime
 
 /-!
 Memory for `heap` functions: real pointers, `malloc` and pointer arithmetic.
@@ -8,7 +8,7 @@ Memory for `heap` functions: real pointers, `malloc` and pointer arithmetic.
 Memory is one `ByteArray`. A pointer `Ptr n` is a byte address into it, where `n` names the type
 pointed to; naming rather than giving the type lets a struct point to itself. `Pointee n α` says
 which type the name `n` is, and each struct, typedef and scalar type declares one. Values are read
-and written with their `CValue`, so the storage laws of CStyle.Laws apply to memory too.
+and written with their `CValue`, so the storage laws of CStyle.Laws apply to memory too (CStyle.MemLaws).
 
 Address 0 is `NULL`; the first 8 bytes are never allocated. `free` does not reclaim memory.
 -/
@@ -29,16 +29,6 @@ def NULL : Ptr n := ⟨0⟩
 class Pointee (n : Lean.Name) (α : outParam Type) where
 
 instance : CValue (Ptr n) := bitsValue 64 (·.addr) (⟨·⟩)
-
-instance : FaithfulCValue (Ptr n) where
-  framed := bitsValue_framed 64 _ _ (by decide) (by decide)
-  roundTrip := roundTrip_of _ 64 _ _ rfl (by decide) (by decide) fun v => by
-    cases v
-    simp only [Ptr.mk.injEq]
-    exact (by
-      apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
-      simp; omega)
-  zeroCanon := bitsValue_zeroCanon 64 _ _ (by decide) (by decide) (by simp)
 
 /-- `sizeof(T)`. -/
 abbrev sizeOf (α : Type) [CValue α] : Nat := CValue.bits α / 8
@@ -98,18 +88,6 @@ instance : Pointee ``size_t USize := ⟨⟩
 instance : Pointee ``ssize_t ISize := ⟨⟩
 instance : Pointee ``float Float32 := ⟨⟩
 instance : Pointee ``double Float := ⟨⟩
-
-/-! Reasoning about memory: what was stored is loaded back, and stores elsewhere leave it. -/
-
-theorem Mem.read_write [CValue α] [LawfulCValue α] (m : Mem) (b : Nat) (v : α)
-    (h : b + CValue.bits α ≤ 8 * m.bytes.size) : (m.write b v).read b = v :=
-  LawfulCValue.roundTrip m.bytes b v h
-
-theorem Mem.read_write_disjoint [CValue α] [FramedCValue α] [CValue β] [FramedCValue β] (m : Mem)
-    (b b' : Nat) (v : α) (hd : b + CValue.bits α ≤ b' ∨ b' + CValue.bits β ≤ b)
-    (h : b + CValue.bits α ≤ 8 * m.bytes.size) (h' : b' + CValue.bits β ≤ 8 * m.bytes.size) :
-    ((m.write b v).read b' : β) = m.read b' :=
-  CStyle.read_write_disjoint FramedCValue.framed FramedCValue.framed m.bytes b b' v hd h h'
 
 end CStyle
 

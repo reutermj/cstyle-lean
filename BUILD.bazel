@@ -24,6 +24,7 @@ lean_module(
         "//CStyle:Syntax",
         "@rules_lean//lean/stdlib:Init",
         "//CStyle:Mem",
+        "//CStyle:MemLaws",
     ],
     visibility = ["//visibility:public"],
 )

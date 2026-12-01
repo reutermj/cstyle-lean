@@ -36,6 +36,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Attr",
+        ":MemLaws",
     ],
     visibility = ["//:__subpackages__"],
 )
@@ -62,7 +63,20 @@ lean_module(
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyle.Mem",
     public_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        ":Runtime",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "MemLaws",
+    src = "MemLaws.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyle.MemLaws",
+    public_deps = [
         ":Laws",
+        ":Mem",
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
