@@ -38,6 +38,7 @@ build_test(
     targets = [
         ":Basics",
         ":Heap",
+        ":Loops",
         ":Pointers",
         ":Typedefs",
     ],
@@ -134,4 +135,17 @@ cstyle_c_structs(
     module = ":Heap",
     module_name = "CStyleTest.Heap",
     structs = ["Node"],
+)
+
+lean_module(
+    name = "Loops",
+    src = "Loops.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Loops",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = ["@rules_lean//lean/stdlib:Std.Tactic.Do"],
 )

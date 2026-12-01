@@ -211,6 +211,32 @@ theorem add_comm' (a b : uint32_t) : c!(add(a, b)) = c!(add(b, a)) := by
 Functions without loops unfold with `simp`. Small finite claims, such as one about every
 `uint8_t`, check with `decide`.
 
+Loops are proved with Lean's `mvcgen`: give a measure that decreases on each iteration and an
+invariant over the loop's variables (in declaration order), and `grind` usually discharges the
+rest, `uint32_t` arithmetic included:
+
+```lean
+uint32_t steps_to_zero(uint32_t n) {
+  uint32_t steps = 0;
+  while (n != 0) { n -= 1; steps += 1; }
+  return steps;
+}
+
+theorem steps_to_zero_eq (n : uint32_t) : steps_to_zero n = n := by
+  generalize h : steps_to_zero n = r
+  apply Id.of_wp_run_eq h
+  mvcgen
+  invariants
+  | inv1 => fun s => ULift.up s.1.toNat          -- n decreases
+  | inv2 => ⇓ r => match r with
+    | .inl s => ⌜s.1 + s.2 = n⌝                  -- while looping
+    | .inr s => ⌜s.1 = 0 ∧ s.1 + s.2 = n⌝        -- after the loop
+  all_goals (try simp only [WhileVariant.eval] at *) <;> grind
+```
+
+See [CStyleTest/Loops.lean](CStyleTest/Loops.lean). `heap` functions are `StateM Mem` programs, which
+`mvcgen` handles the same way; their measures take the loop's variables and then the memory.
+
 Each `struct` comes with `@[simp]` lemmas, generated and proved when it is declared, that make
 its members behave like fields of a Lean structure:
 

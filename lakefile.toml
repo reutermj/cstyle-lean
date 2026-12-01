@@ -8,4 +8,5 @@ name = "CStyle"
 # toolchain and run under Bazel.
 [[lean_lib]]
 name = "CStyleTest"
-roots = ["CStyleTest.Basics", "CStyleTest.Heap", "CStyleTest.Pointers", "CStyleTest.Typedefs"]
+roots = ["CStyleTest.Basics", "CStyleTest.Heap", "CStyleTest.Loops", "CStyleTest.Pointers",
+  "CStyleTest.Typedefs"]
