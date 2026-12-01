@@ -73,3 +73,18 @@ i32 typed(u32 y) { return (i32) - (i32)y * 2; }
 theorem shift_b (s : Segment) : (shift s).b = s.b := by simp [shift]
 
 theorem shape_eq_iff (a b : Shape) : a = b ↔ a.c = b.c ∧ a.points = b.points := Shape.ext_iff
+
+-- `typedef lean struct`: a Lean structure, named by the typedef and by `struct Tag`.
+typedef lean struct Pt {
+  int32_t x;
+  int32_t xs[];
+} LPoint;
+
+static int32_t lean_point() {
+  LPoint p = {3};
+  struct Pt q = p;
+  q.x += 1;
+  return q.x;
+}
+
+#guard lean_point == 4
