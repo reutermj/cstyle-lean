@@ -1941,8 +1941,10 @@ array. A structure is declared per element type and length a module uses. -/
 meta def fixedArrayName? (elem : Expr) (n : Nat) : MetaM (Option Name) := do
   unless isAttribute (← getEnv) `unboxed_array do return none
   let .const c [] ← whnfR elem | return none
+  -- Scalars, and structs passed by value (typed structs on a compiler with `unboxed_struct`).
   unless [``UInt8, ``UInt16, ``UInt32, ``UInt64, ``Int8, ``Int16, ``Int32, ``Int64, ``Float,
-      ``Float32, ``Bool].contains c do return none
+      ``Float32, ``Bool].contains c ||
+      (getLayout? (← getEnv) c).any (·.repr == "sstruct") do return none
   if n == 0 then return none
   return some ((← getMainModule) ++ Name.mkSimple s!"_cstyle_{c.toString.replace "." "_"}_{n}")
 
