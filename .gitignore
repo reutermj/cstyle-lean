@@ -6,3 +6,6 @@ user.bazelrc
 
 # Lake build output
 .lake/
+
+# Benchmark binaries (bench/run.py)
+bench/.out/

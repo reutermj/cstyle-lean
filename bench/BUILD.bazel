@@ -1,0 +1,34 @@
+load("@rules_lean//lean:defs.bzl", "lean_module")
+load(":defs.bzl", "cstyle_bench")
+
+# One benchmark per file in kernels/; `bench/run.py` builds and times them.
+[
+    cstyle_bench(
+        name = f[len("kernels/"):-len(".c")],
+        cref = f[:-len(".c")] + ".cref" if f[:-len(".c")] + ".cref" in glob(["kernels/*.cref"]) else None,
+        kernel = f,
+    )
+    for f in glob(["kernels/*.c"])
+]
+
+lean_module(
+    name = "header",
+    src = "header.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "bench.header",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "main",
+    src = "main.lean",
+    is_module = False,
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "bench.main",
+    public_deps = ["@rules_lean//lean/stdlib:Init"],
+    visibility = ["//:__subpackages__"],
+)

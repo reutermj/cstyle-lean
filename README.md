@@ -415,4 +415,10 @@ one.
 lake build           # the library and the compile-time tests
 ./bazel test //...   # also the C layout and FFI tests; ./bazel is a pinned bazelisk
 ./bazel run //:gazelle  # after adding or changing imports
+bench/run.py         # time C-style Lean against the same kernels compiled as C
 ```
+
+`bench/kernels/` holds small programs that are both C-style Lean and C (or give their C in a
+`.cref` file). `bench/run.py` builds them with Bazel in `-c opt`, as Lean and with the same Clang
+as C, and prints each one's time relative to C. `--lean fork=/path/to/lean4` also builds them
+with a Lean compiler from a local checkout.
