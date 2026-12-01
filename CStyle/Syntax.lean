@@ -770,9 +770,6 @@ structure Ctx where
   arrays : Array Name := #[]
   /-- In a `heap` function: statements act on memory. -/
   heap : Bool := false
-  /-- Local arrays passed to calls, which take `Array`s: they stay `Array`s rather than fixed
-  arrays, which each call would convert to and from one. -/
-  passedArrays : Array Name := #[]
 
 meta partial def unparen (e : Syntax) : Syntax := if e.isOfKind ``eParen then unparen e[1] else e
 
@@ -861,15 +858,11 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
       else brace.mapM fun b => b[1].getSepArgs.mapM (transExpr ⟨·⟩)
     let (declTy, value) ← match arr.isEmpty, init, elems, size with
       | false, _, some es, some n =>
-        if ctx.passedArrays.contains x.getId then
-          pure (← `(Array $ty), ← `(arrayInit (CIndex.toNat $n) #[$es,*]))
-        else pure (← `(c_arrty% ($ty) (CIndex.toNat $n)),
+        pure (← `(c_arrty% ($ty) (CIndex.toNat $n)),
           ← `(c_arrmk% ($ty) (CIndex.toNat $n) (arrayInit (CIndex.toNat $n) #[$es,*])))
       | false, _, some es, none => pure (← `(Array $ty), ← `(#[$es,*]))
       | false, none, _, some n =>
-        if ctx.passedArrays.contains x.getId then
-          pure (← `(Array $ty), ← `(Array.replicate (CIndex.toNat $n) default))
-        else pure (← `(c_arrty% ($ty) (CIndex.toNat $n)),
+        pure (← `(c_arrty% ($ty) (CIndex.toNat $n)),
           ← `(c_arrmk% ($ty) (CIndex.toNat $n) (Array.replicate (CIndex.toNat $n) default)))
       | false, some i, none, size =>
         -- An array initialized from another, such as a string literal: `char s[8] = "abc";`
@@ -1094,7 +1087,7 @@ where
 
 /-- The element types and lengths of the local arrays in `s` that `transDeclarators` makes fixed:
 those with a length and no initializer or a list of elements. -/
-meta partial def fixedArrayDecls (passed : Array Name) (s : Syntax) : MacroM (Array (Term × Term)) := do
+meta partial def fixedArrayDecls (s : Syntax) : MacroM (Array (Term × Term)) := do
   let mut here := #[]
   if s.isOfKind ``cvardecl then
     for decl in s[2].getSepArgs do
@@ -1102,20 +1095,10 @@ meta partial def fixedArrayDecls (passed : Array Name) (s : Syntax) : MacroM (Ar
       let init := (if decl[3].getNumArgs == 2 then some decl[3][1] else none).map (·[0])
       let listOrNone := init.all fun i => i.getNumArgs == 3 && i[0].isToken "{" &&
         !i[1].getSepArgs.any (·.isOfKind ``cfieldInit)
-      if arr.size == 3 && listOrNone && (optional? decl[0]).isNone &&
-          !passed.contains decl[1].getId then
+      if arr.size == 3 && listOrNone && (optional? decl[0]).isNone then
         if let some n := optional? arr[1]! then
           here := here.push (← transType ⟨s[1]⟩, ← `(CIndex.toNat $(← transExpr ⟨n⟩)))
-  return (← s.getArgs.mapM (fixedArrayDecls passed)).foldl (· ++ ·) here
-
-/-- The variables passed by name as an argument of a call in `s`. -/
-meta partial def callArgVars (s : Syntax) : Array Name :=
-  let here := if s.isOfKind ``eCall then
-      s[2].getSepArgs.filterMap fun a =>
-        let a := unparen a
-        if a.isOfKind ``eVar then some a[0].getId else none
-    else #[]
-  s.getArgs.foldl (fun acc a => acc ++ callArgVars a) here
+  return (← s.getArgs.mapM fixedArrayDecls).foldl (· ++ ·) here
 
 /-- Array variables declared anywhere in `s`. -/
 meta partial def arrayLocals (s : Syntax) : Array Name :=
@@ -1161,8 +1144,13 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
       let isArray := p[2][1].getNumArgs > 0
       -- In a `heap` function a pointer parameter is a pointer; elsewhere it is a reference.
       let realPtr := isPtr && isHeap
-      let ty ← if realPtr then ptrType t else transType t
-      let ty ← if isArray then `(Array $ty) else pure ty
+      let mut ty ← if realPtr then ptrType t else transType t
+      -- An array is whatever storage the caller has (`CArray`), so a fixed array is passed as it is.
+      if isArray then
+        let σ := mkIdentFrom x (.mkSimple s!"__{x.getId.toString}_storage")
+        binders := binders.push (← `(Lean.Parser.Term.bracketedBinderF| {$σ : Type}))
+        binders := binders.push (← `(Lean.Parser.Term.bracketedBinderF| [CArray $σ $ty]))
+        ty := σ
       binders := binders.push (← `(Lean.Parser.Term.bracketedBinderF| ($x : $ty)))
       if (isPtr && !realPtr) || isArray then arrays := arrays.push x.getId
       if assigned.contains x.getId then
@@ -1174,8 +1162,7 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
     | none =>
       unless scalarName? t == some "void" && params.size == 1 && !isPtr do
         Macro.throwErrorAt p "parameter needs a name"
-  let passedArrays := callArgVars d[9]
-  let ctx : Ctx := { refs, arrays, heap := isHeap, passedArrays }
+  let ctx : Ctx := { refs, arrays, heap := isHeap }
   let retTy ← if (optional? d[4]).isSome then
       unless isHeap do Macro.throwErrorAt d[4] "returning a pointer needs a `heap` function"
       ptrType ⟨d[3]⟩
@@ -1196,7 +1183,7 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
     | false, true => `(command| @[expose, inline] public def $name $binders* : $retTy := $bodyTerm)
     | false, false => `(command| @[expose] public def $name $binders* : $retTy := $bodyTerm)
   -- The fixed arrays the body's local arrays are, declared first.
-  let fixed ← (← fixedArrayDecls passedArrays d[9]).mapM fun (t, n) =>
+  let fixed ← (← fixedArrayDecls d[9]).mapM fun (t, n) =>
     `(command| cstyle_fixed_array% ($t) ($n))
   let mut cmds := fixed.push cmd
   if isHeap then

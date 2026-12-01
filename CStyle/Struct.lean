@@ -1981,6 +1981,10 @@ meta def fixedArrayOf? (e : Expr) : MetaM (Option Name) := do
       (← getEnv).contains (c ++ `get) then return some c
   return none
 
+/-- Whether `e` is a C array parameter, of a type the function takes as a `CArray`. -/
+meta def isCArrayParam (e : Expr) : MetaM Bool := do
+  return (← whnfR (← instantiateMVars (← inferType e))).isFVar
+
 @[command_elab cFixedArrayCmd] meta def elabFixedArrayCmd : CommandElab := fun stx => do
   let some (name, n) ← liftTermElabM do
       let some n ← evalLength? ⟨stx[2]⟩ | return none
@@ -2040,7 +2044,9 @@ meta def fixedArrayOf? (e : Expr) : MetaM (Option Name) := do
             simp [$(sub `modifyU):ident, $(sub `modify):ident]),
       ← `(public instance : Inhabited $id := ⟨$(sub `ofArray) #[]⟩),
       ← `(public instance : Coe $id (Array $ty) := ⟨(·.data)⟩),
-      ← `(public instance : Coe (Array $ty) $id := ⟨$(sub `ofArray)⟩)] do
+      ← `(public instance : Coe (Array $ty) $id := ⟨$(sub `ofArray)⟩),
+      ← `(public instance : CArray $id $ty :=
+            ⟨$(sub `get), $(sub `modify), $(sub `getU), $(sub `modifyU), (·.data)⟩)] do
     elabCommand cmd
 
 @[term_elab cArrTy] meta def elabCArrTy : TermElab := fun stx _ => do
@@ -2099,6 +2105,10 @@ meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr
       if let some u ← usizeIndex? i then
         return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `getU)) $s $u)) none) rest
       return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `get)) $s $i)) none) rest
+    if ← isCArrayParam base then
+      if let some u ← usizeIndex? i then
+        return ← elabPathRead (← elabTerm (← `(CArray.getU $s $u)) none) rest
+      return ← elabPathRead (← elabTerm (← `(CArray.get $s $i)) none) rest
     elabPathRead (← elabTerm (← `($s[$i]!)) none) rest
   | .deref :: rest => elabPathRead base rest
   | [] => return base
@@ -2182,6 +2192,7 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
     | .field f => `($s |>.$f:ident)
     | .index i =>
       if let some arr ← fixedArrayOf? base then `($(mkIdent (arr ++ `get)) $s $i)
+      else if ← isCArrayParam base then `(CArray.get $s $i)
       else `($s[$i]!)
     | .deref => return ← elabPathUpdate base rest g
   let partTy ← inferType (← elabTerm part none)
@@ -2193,7 +2204,12 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
     | .index i =>
       match ← fixedArrayOf? base, ← usizeIndex? i with
       | some arr, some u => `($(mkIdent (arr ++ `modifyU)) $s $u $h)
-      | _, _ => `($s |>.modify $i $h)
+      | _, u? =>
+        if ← isCArrayParam base then
+          match u? with
+          | some u => `(CArray.modifyU $s $u $h)
+          | none => `(CArray.modify $s $i $h)
+        else `($s |>.modify $i $h)
     | .deref => pure h
   elabTermEnsuringType modified ty
 

@@ -24,8 +24,36 @@ abbrev ssize_t := ISize
 abbrev float := Float32
 abbrev double := Float
 
-/-- `strlen(s)`: the number of elements of `s` before its first zero, or all of them. -/
-def strlen [BEq α] [OfNat α 0] (s : Array α) : size_t :=
+/--
+What a C array parameter `T x[]` is: an `Array`, or a fixed array a caller declared (see
+`cstyle_fixed_array%`), which a call then passes as it is. Lean specializes the function for each
+instance its callers use, so a fixed array's elements are read and written in place.
+-/
+class CArray (σ : Type) (α : outParam Type) where
+  get : σ → Nat → α
+  modify : σ → Nat → (α → α) → σ
+  getU : σ → USize → α
+  modifyU : σ → USize → (α → α) → σ
+  toArray : σ → Array α
+
+instance [Inhabited α] : CArray (Array α) α where
+  get a i := a[i]!
+  modify a i f := a.modify i f
+  getU a i := a[i.toNat]!
+  modifyU a i f := a.modify i.toNat f
+  toArray a := a
+
+@[simp] theorem CArray.get_array [Inhabited α] (a : Array α) (i : Nat) : CArray.get a i = a[i]! := rfl
+@[simp] theorem CArray.modify_array [Inhabited α] (a : Array α) (i : Nat) (f : α → α) :
+    CArray.modify a i f = a.modify i f := rfl
+@[simp] theorem CArray.getU_array [Inhabited α] (a : Array α) (i : USize) :
+    CArray.getU a i = a[i.toNat]! := rfl
+@[simp] theorem CArray.modifyU_array [Inhabited α] (a : Array α) (i : USize) (f : α → α) :
+    CArray.modifyU a i f = a.modify i.toNat f := rfl
+@[simp] theorem CArray.toArray_array [Inhabited α] (a : Array α) : CArray.toArray a = a := rfl
+
+/-- `strlen` of an `Array`. -/
+def strlenArray [BEq α] [OfNat α 0] (s : Array α) : size_t :=
   go 0
 where
   -- A loop over the elements, which compiles to one; `findIdx?` would allocate its `Option`.
@@ -34,6 +62,10 @@ where
       if s[i] == 0 then i.toUSize else go (i + 1)
     else s.size.toUSize
   termination_by s.size - i
+
+/-- `strlen(s)`: the number of elements of `s` before its first zero, or all of them. -/
+@[inline] def strlen [CArray σ α] [BEq α] [OfNat α 0] (s : σ) : size_t :=
+  strlenArray (CArray.toArray s)
 
 namespace CStyle
 
