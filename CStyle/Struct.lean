@@ -2066,7 +2066,11 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
 
 /-- The variable a path starts from. `p.x.y` is one identifier: if `p` is a local variable, its
 members follow; otherwise the name is resolved as usual. -/
-meta def pathBase (base : Term) (steps : List Step) : TermElabM (Term × List Step) := do
+meta partial def pathBase (base : Term) (steps : List Step) : TermElabM (Term × List Step) := do
+  -- `c_path% (s.h) [j]` arrives parenthesized; without looking inside, `s.h[j]` would read all of
+  -- `s.h` and index the copy.
+  if base.raw.isOfKind ``Lean.Parser.Term.paren then
+    return ← pathBase ⟨base.raw[1]⟩ steps
   if base.raw.isIdent then
     let n := base.raw.getId
     if !n.hasMacroScopes then

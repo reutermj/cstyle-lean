@@ -551,7 +551,10 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     return ← (casts ++ others)[1:].foldlM (fun acc t => `(c_first% $acc $t)) first
   match raw.getKind with
   | ``eVar =>
-    if raw[0].getId == `NULL then `(NULL) else return ⟨raw[0]⟩
+    if raw[0].getId == `NULL then `(NULL)
+    -- `s.a.b` is one identifier; as a path it reads `b` where it is, not through a copy of `a`.
+    else if raw[0].getId.components.length > 1 then `(c_path% $(⟨raw[0]⟩))
+    else return ⟨raw[0]⟩
   | ``eNum => return ⟨raw[0]⟩
   | ``eSci => `(c_flit% $(⟨raw[0]⟩))
   | ``eSuffixed =>
@@ -647,6 +650,8 @@ meta partial def transPath (e : TSyntax `cexpr) :
     let (base, steps) ← transPath ⟨raw[0]⟩
     let i ← transExpr ⟨raw[2]⟩
     return (base, steps.push (← `(cpathStep| [CIndex.toNat $i])))
+  -- A variable, possibly `s.a.b`, which `c_path%` and assignment split into its members.
+  | ``eVar => if raw[0].getId == `NULL then return (← `(NULL), #[]) else return (⟨raw[0]⟩, #[])
   | _ => return (← transExpr e, #[])
 
 /-- `e` as a `Bool`: comparisons and logical operators already are; anything else is true when
