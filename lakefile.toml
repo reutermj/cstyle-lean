@@ -9,4 +9,4 @@ name = "CStyle"
 [[lean_lib]]
 name = "CStyleTest"
 roots = ["CStyleTest.Basics", "CStyleTest.Everyday", "CStyleTest.Heap", "CStyleTest.Large", "CStyleTest.Loops", "CStyleTest.Pointers",
-  "CStyleTest.Typedefs"]
+  "CStyleTest.Typedefs", "CStyleTest.Unions"]

@@ -43,6 +43,7 @@ build_test(
         ":Loops",
         ":Pointers",
         ":Typedefs",
+        ":Unions",
     ],
 )
 
@@ -201,4 +202,33 @@ cstyle_c_structs(
     module = ":Large",
     module_name = "CStyleTest.Large",
     structs = ["Large"],
+)
+
+lean_module(
+    name = "Unions",
+    src = "Unions.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Unions",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+cstyle_c_structs(
+    name = "union_structs",
+    module = ":Unions",
+    module_name = "CStyleTest.Unions",
+    structs = [
+        "Value",
+        "Word",
+        "Tagged",
+        "Big",
+        "Loose",
+        "Holder",
+    ],
 )

@@ -1714,6 +1714,52 @@ theorem word_zeroCanon {S τ : Type} [CBitField τ] (b : Nat) (h0 : Nat.ble 1 b 
   exact writeBits_of_allZero st o b 0 (Nat.le_of_ble_eq_true h0) (Nat.le_of_ble_eq_true h64) hb
     (by simp) hz
 
+/-! ## Unions
+
+A union's members all start at bit 0, so they overlap and need not all be canonical at once. Its
+invariant is only its capacity and that the bits past its largest member are zero, and converting
+raw storage copies the bytes up to there. -/
+
+/-- Copying the first `n` bytes of storage onto storage that is zero outside the bits `P` covers
+keeps it so, when those bytes lie within `P`. -/
+theorem bytes_copy_wf {σ : Type} [CStorage σ] [LawfulCStorage σ] (n : Nat) (hn : Nat.ble 1 n = true)
+    {P : Nat → Prop} {cap : Nat} (z x : σ) (hz : capacity z = cap)
+    (hb : Nat.ble (0 + n * 8) cap = true) (hP : ∀ j, 0 ≤ j → j < 0 + n * 8 → P j)
+    (hzpad : ∀ j, j < cap → ¬ P j → CStorage.readBits z j 1 = 0) :
+    capacity ((arrayValue (inferInstance : CValue UInt8) n).write z 0
+        ((arrayValue (inferInstance : CValue UInt8) n).read x 0)) = cap ∧
+      ∀ j, j < cap → ¬ P j → CStorage.readBits ((arrayValue (inferInstance : CValue UInt8) n).write
+        z 0 ((arrayValue (inferInstance : CValue UInt8) n).read x 0)) j 1 = 0 :=
+  have hc := arrayValue_framed (inferInstance : CValue UInt8) FramedCValue.framed n
+    (Nat.le_of_ble_eq_true hn)
+  ⟨by rw [hc.capacity_write, hz], pad_write hc hz rfl hb hP hzpad _⟩
+
+/-- Copying the first `n` bytes of storage onto zero storage gives it back, when both are zero
+outside the bits `P` covers and `P` lies within those bytes. -/
+theorem bytes_copy_self {σ : Type} [CStorage σ] [LawfulCStorage σ] (n : Nat) (hn : Nat.ble 1 n = true)
+    {P : Nat → Prop} {cap : Nat} (z x : σ) (hz : capacity z = cap) (hx : capacity x = cap)
+    (hb : Nat.ble (n * 8) cap = true) (hP : ∀ j, P j → j < n * 8)
+    (hzpad : ∀ j, j < cap → ¬ P j → CStorage.readBits z j 1 = 0)
+    (hxpad : ∀ j, j < cap → ¬ P j → CStorage.readBits x j 1 = 0) :
+    (arrayValue (inferInstance : CValue UInt8) n).write z 0
+      ((arrayValue (inferInstance : CValue UInt8) n).read x 0) = x := by
+  have hb := Nat.le_of_ble_eq_true hb
+  have hc := arrayValue_framed (inferInstance : CValue UInt8) FramedCValue.framed n
+    (Nat.le_of_ble_eq_true hn)
+  have hbits : (arrayValue (inferInstance : CValue UInt8) n).bits = n * 8 := rfl
+  have hcanon : (arrayValue (inferInstance : CValue UInt8) n).write x 0
+      ((arrayValue (inferInstance : CValue UInt8) n).read x 0) = x :=
+    array_canon FramedCValue.framed n x 0 (by show 0 + n * 8 ≤ _; omega) fun e he =>
+      AlwaysCanonCValue.always x _ (by have := elem_le n 8 e he; show 0 + e * 8 + 8 ≤ _; omega)
+  apply LawfulCStorage.ext _ _ (by rw [hc.capacity_write, hz, hx])
+  intro j hj
+  rw [hc.capacity_write, hz] at hj
+  by_cases hin : j < n * 8
+  · rw [hc.write_overwrite z x 0 _ j (Nat.zero_le _) (by omega) (by omega) (by omega), hcanon]
+  · have hnP : ¬ P j := fun h => hin (hP j h)
+    rw [hc.write_frame z 0 _ j 1 (by omega) (by omega) (by decide) (by decide) (by omega),
+      hzpad j hj hnP, hxpad j hj hnP]
+
 end CStyle
 
 end

@@ -437,15 +437,15 @@ compares the bytes with Lean's `fillOnes` on zero storage. `members` are each me
 statements that set its bits, and its bit offset and width. One generic function keeps the code
 generated per struct small. `nospecialize`: specializing it for each struct's storage cost more
 than the rest of the definition. -/
-@[nospecialize] def cCheckStruct [CStorage σ] (cName : String) (zero : σ) (bytesOf : σ → List UInt8)
+@[nospecialize] def cCheckStruct [CStorage σ] (cType : String) (zero : σ) (bytesOf : σ → List UInt8)
     (members : List (String × String × Nat × Nat)) : String :=
   let block (what assign : String) (st : σ) : String :=
     s!"  \{
-    struct {cName} s;
+    {cType} s;
     memset(&s, 0, sizeof s);
 {assign}    static const unsigned char expected[] = \{" ++ cByteList (bytesOf st) ++ s!"};
     if (memcmp(&s, expected, sizeof s) != 0) \{
-      fprintf(stderr, \"struct {cName}: {what} differs from Lean's layout\\n\");
+      fprintf(stderr, \"{cType}: {what} differs from Lean's layout\\n\");
       failures++;
     }
   }

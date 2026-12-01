@@ -72,6 +72,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `if`/`else`, `while`, `do … while`, `for`, `break`, `continue`, `return` | Lean's `do` notation |
 | `switch` with `case`/`default` | An `if` chain. Each case must end in `break`, `return` or `continue`. Several labels may share a body. |
 | `struct`, `packed struct` | C's memory layout, so C code can share it; see [Structs](#structs). |
+| `union` | Every member at the first byte, so writing one reinterprets the others; see [Unions](#union-overlapping-members). |
 | `lean struct` | A Lean `structure`; see [Structs](#structs). |
 | `enum` | An `int32_t` type plus one constant per enumerator |
 | `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `packed`, `lean`, `enum`) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
@@ -109,6 +110,31 @@ Casts convert to and from the raw integer or bytes, e.g. `(uint32_t)h` or
 `(struct Frame)bytes`, and clear padding bits.
 
 Not supported yet: zero-width bit fields.
+
+### `union`: overlapping members
+
+```c
+union Value {
+  uint32_t u;
+  float f;
+  uint8_t bytes[4];
+};
+
+static uint32_t bits_of(float x) {
+  union Value v = {};
+  v.f = x;
+  return v.u;
+}
+```
+
+A union is stored like a struct, and its members all start at the first byte; its size is its
+largest member's, rounded up to its alignment. A union can be `typedef`'d, `packed`, a member of a
+struct and shared with C. `{x}` initializes its first member, `{.f = x}` another. Members cannot
+be bit fields.
+
+Reading a member reinterprets the bytes, as C does: `bits_of(1.0f)` is `0x3f800000`. Each member
+reads back what was written to it (`(v.modify_f g).f = g v.f`), but writing one member changes the
+others, so a union has no lemmas about other members and no `ext`.
 
 ### `lean struct`: a Lean structure
 
@@ -201,7 +227,7 @@ zero or does nothing rather than corrupting it.
 - **`(x) - y`** is a subtraction when `x` is a variable and a cast of `-y` when `x` names a type,
   as in C; elaboration decides, since the parser cannot.
 - **No preprocessor.** Use `const` for constants.
-- **Unsupported:** string literals, unions.
+- **Unsupported:** string literals.
 
 ## Proofs
 

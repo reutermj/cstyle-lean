@@ -37,7 +37,7 @@ syntax (name := tyName) ident : ctype
 /-- `unsigned int`, `long long`, `signed char`, ...: C's integer types by size. -/
 syntax (name := tyWords) (&"unsigned" <|> &"signed" <|> &"long" <|> &"short")
   (&"char" <|> &"short" <|> &"int" <|> &"long")+ : ctype
-syntax (name := tyStruct) &"struct" ident : ctype
+syntax (name := tyStruct) (&"struct" <|> &"union") ident : ctype
 syntax (name := tyEnum) &"enum" ident : ctype
 
 /-! ## Expressions, with C's precedence -/
@@ -126,11 +126,11 @@ syntax cenumItem := ident (" = " cexpr)?
 
 syntax (name := dFun) (&"static")? (&"inline")? (&"heap")? ctype ("*")? ident "(" cparam,* ")" cblock :
   cdecl
-syntax (name := dStruct) (&"packed" <|> &"lean")? &"struct" ident "{" cfield* "}" ";" : cdecl
+syntax (name := dStruct) (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
 syntax (name := dTypedef) &"typedef" ctype ident ";" : cdecl
-syntax (name := dTypedefStruct) &"typedef" (&"packed" <|> &"lean")? &"struct" (ident)? "{" cfield* "}"
+syntax (name := dTypedefStruct) &"typedef" (&"packed" <|> &"lean")? (&"struct" <|> &"union") (ident)? "{" cfield* "}"
   ident ";" : cdecl
 syntax (name := dTypedefEnum) &"typedef" &"enum" (ident)? "{" cenumItem,* "}" ident ";" : cdecl
 
@@ -989,6 +989,7 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     -- Structs with C's layout need the layouts of their members, so CStyle.Struct elaborates them.
     unless firstAtom? raw[0] == some "lean" do
       Macro.throwUnsupported
+    if firstAtom? raw[1] == some "union" then Macro.throwErrorAt raw[1] "a `lean union` is not supported; use `union`"
     transStruct ⟨raw[2]⟩ fields
   | ``dEnum => transEnum ⟨raw[1]⟩ raw[3].getSepArgs
   | ``dTypedef =>
@@ -1002,6 +1003,7 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
   | ``dTypedefStruct =>
     unless firstAtom? raw[1] == some "lean" do
       Macro.throwUnsupported
+    if firstAtom? raw[2] == some "union" then Macro.throwErrorAt raw[2] "a `lean union` is not supported; use `union`"
     let name : Ident := ⟨raw[7]⟩
     return (← transStruct name (raw[5].getArgs.map parseField)) ++ (← tagAlias raw[3] name)
   | ``dConst =>

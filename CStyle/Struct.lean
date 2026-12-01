@@ -46,24 +46,27 @@ structure Layout where
   /-- `_Alignof`, in bytes. -/
   align : Nat
   members : Array Member
-  /-- How C spells the type: `struct Tag`, or the typedef's name. -/
+  /-- How C spells the type: `struct Tag`, `union Tag`, or the typedef's name. -/
   cType : String := ""
+  /-- A union: every member starts at bit 0. -/
+  isUnion : Bool := false
   deriving Inhabited
 
 meta def Layout.encode (l : Layout) : String :=
-  "\n".intercalate <| s!"{l.size} {l.align}" :: l.cType :: l.members.toList.map fun m =>
+  "\n".intercalate <| s!"{l.size} {l.align} {l.isUnion}" :: l.cType :: l.members.toList.map fun m =>
     s!"{m.name} {m.offset} {m.bits} {m.count.getD 0} {m.count.isSome} {m.isBitField} {m.type}"
 
 meta def Layout.decode (s : String) : Option Layout := do
   let lines := s.splitOn "\n"
-  let [size, align] := (lines.head?.getD "").splitOn " " | none
+  let [size, align, isUnion] := (lines.head?.getD "").splitOn " " | none
   let cType := lines.tail.head?.getD ""
   let members ← lines.tail.tail.mapM fun line => do
     let [name, offset, bits, count, isArray, isBitField, type] := line.splitOn " " | none
     return { name, offset := ← offset.toNat?, bits := ← bits.toNat?,
              count := if isArray == "true" then count.toNat? else none,
              type := type.toName, isBitField := isBitField == "true" }
-  return { size := ← size.toNat?, align := ← align.toNat?, members := members.toArray, cType }
+  return { size := ← size.toNat?, align := ← align.toNat?, members := members.toArray, cType,
+           isUnion := isUnion == "true" }
 
 /-- The layout of the struct `n`, if it has C's layout. -/
 meta def getLayout? (env : Environment) (n : Name) : Option Layout := do
@@ -139,7 +142,7 @@ meta def pointerType (t : TSyntax `ctype) (self : Name) (selfNames : List Name) 
   let cTarget := match scalarName? t with
     | some c => c
     | none =>
-      if t.raw.isOfKind ``tyStruct then s!"struct {ref.getId}"
+      if t.raw.isOfKind ``tyStruct then s!"{(firstAtom? t.raw[0]).getD "struct"} {ref.getId}"
       else ref.getId.toString
   return { name := ptrToPrefix ++ target, bits := 64, align := if packed then 1 else 8,
            cType := s!"{cTarget} *", isInteger := false }
@@ -165,13 +168,15 @@ meta def arrayLength (n : TSyntax `cexpr) : CommandElabM Nat := do
 /-- Places members as Clang and GCC do on System V targets: members are aligned to their type's
 alignment, a bit field moves to the next unit of its declared type rather than cross it, a named
 bit field aligns the struct like its type does, and the size is rounded up to the alignment. In a
-`packed` struct everything is byte aligned and bit fields pack back to back. -/
+`packed` struct everything is byte aligned and bit fields pack back to back. In a `union` every
+member starts at 0 and the size is the largest member's, rounded up to the alignment. -/
 meta def cLayout (packed : Bool) (fields : Array Field) (self : Name := .anonymous)
-    (selfNames : List Name := []) :
+    (selfNames : List Name := []) (union := false) :
     CommandElabM (Layout × Array (Member × String)) := do
   let mut offset := 0
   let mut align := 1
   let mut members := #[]
+  let mut unionBits := 0
   for f in fields do
     if f.name.any (·.getId == `storage) then
       throwErrorAt f.ref "`storage` is reserved for the struct's bytes"
@@ -180,8 +185,9 @@ meta def cLayout (packed : Bool) (fields : Array Field) (self : Name := .anonymo
     let unitAlign := if packed then 1 else t.align
     match f.width with
     | some w =>
+      if union then throwErrorAt w "a union member cannot be a bit field"
       let width := w.getNat
-      unless t.isInteger && t.cType != "size_t" && t.cType != "ssize_t" && !t.cType.startsWith "struct" do
+      unless t.isInteger && t.cType != "size_t" && t.cType != "ssize_t" && !t.cType.startsWith "struct" && !t.cType.startsWith "union" do
         throwErrorAt f.type "a bit field must have an integer or `bool` type"
       if f.size.isSome then throwErrorAt w "a bit field cannot be an array"
       let limit := if t.cType == "bool" then 1 else t.bits
@@ -202,7 +208,7 @@ meta def cLayout (packed : Bool) (fields : Array Field) (self : Name := .anonymo
         | some n => arrayLength n
         | none => throwErrorAt f.ref
             "a struct with C's layout has a fixed size; use a `lean struct` for a growable array"
-      offset := alignUp offset (8 * unitAlign)
+      offset := if union then 0 else alignUp offset (8 * unitAlign)
       let decl := match count with
         | some n => s!"  {t.cType} {x.getId}[{n}];"
         | none => s!"  {t.cType} {x.getId};"
@@ -210,9 +216,13 @@ meta def cLayout (packed : Bool) (fields : Array Field) (self : Name := .anonymo
         ({ name, offset, bits := t.bits, count, type := t.name, isBitField := false }, decl)
       offset := offset + t.bits * count.getD 1
       align := max align unitAlign
+      if union then
+        unionBits := max unionBits offset
+        offset := 0
+  if union then offset := unionBits
   if offset == 0 then throwError "a struct needs at least one member"
   let size := alignUp ((offset + 7) / 8) align
-  return ({ size, align, members := members.map (·.1) }, members)
+  return ({ size, align, members := members.map (·.1), isUnion := union }, members)
 
 /-- The C value that sets every bit of a bit field. -/
 meta def cAllOnes (m : Member) (cType : String) : String :=
@@ -267,18 +277,20 @@ structure GMember where
   storage is canonical. -/
   always : Bool
   canonId : Ident
+  /-- The member of a union: members overlap, so the invariant cannot say each is canonical. -/
+  inUnion : Bool := false
 
 /-- Whether the struct's invariant says the member is canonical. -/
-meta def GMember.hasConj (g : GMember) : Bool := !g.always
+meta def GMember.hasConj (g : GMember) : Bool := !g.always && !g.inUnion
 
-meta def mkGMember (name : Ident) (m : Member) : CommandElabM GMember := do
+meta def mkGMember (name : Ident) (inUnion : Bool) (m : Member) : CommandElabM GMember := do
   let elem ← typeTerm m.type
   let w := numLit m.bits
   let zeroCanon ← if m.isBitField then `(scalarValue_zeroCanon' (α := $elem) $w rfl rfl rfl)
     else `(FaithfulCValue.zeroCanon (α := $elem))
   let sub (s : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple s!"{s}_{m.name}")
   let always ← if m.isBitField then pure true else hasInstance ``AlwaysCanonCValue m.type
-  return { always, canonId := sub "canon", m, x := mkIdentFrom name (.mkSimple m.name),
+  return { always, inUnion, canonId := sub "canon", m, x := mkIdentFrom name (.mkSimple m.name),
            val := ← memberValue m, framed := sub "framed", ev := ← `((inferInstance : CValue $elem)),
            ef := ← `(FramedCValue.framed (α := $elem)), ty := ← memberType' m,
            off := numLit m.offset, width := numLit (memberBits m), eb := numLit m.bits,
@@ -425,6 +437,8 @@ meta def addCastSelf (self : Name) (gs : Array GMember) : TermElabM Unit := do
 /-- The bits of a struct that hold member values: C's conversion clears the rest, including the
 padding of nested structs. -/
 meta partial def valueMask (env : Environment) (l : Layout) : Nat :=
+  -- A union keeps every byte up to its largest member, as its conversion copies them.
+  if l.isUnion then (1 <<< (l.members.foldl (fun b m => max b (memberBits m)) 0)) - 1 else
   l.members.foldl (init := 0) fun acc m =>
     let one := match getLayout? env m.type with
       | some inner => valueMask env inner
@@ -433,7 +447,7 @@ meta partial def valueMask (env : Environment) (l : Layout) : Nat :=
     acc ||| (elems <<< m.offset)
 
 /-- The C side: the declaration, conversions, and a check of each member's position. -/
-meta def cSide (name : Ident) (cName : String) (isTypedef : Bool) (small : Bool) (size : Nat)
+meta def cSide (name : Ident) (kw cName : String) (isTypedef : Bool) (small : Bool) (size : Nat)
     (backingC : String)
     (storage zero : Term) (layout : Layout) (members : Array (Member × String)) (packed : Bool) :
     CommandElabM (Array (TSyntax `command)) := do
@@ -450,26 +464,26 @@ meta def cSide (name : Ident) (cName : String) (isTypedef : Bool) (small : Bool)
   let maskBytes := (List.range size).map fun i => (maskBits >>> (8 * i)) % 256
   let maskC := ", ".intercalate (maskBytes.map hexByte)
   let convert := if small then
-      s!"static inline struct {cName} {fn}_from_lean({backingC} raw) \{
-  struct {cName} s;
+      s!"static inline {kw} {cName} {fn}_from_lean({backingC} raw) \{
+  {kw} {cName} s;
   memcpy(&s, &raw, sizeof s);
   return s;
 }
 
-static inline {backingC} {fn}_to_lean(struct {cName} s) \{
+static inline {backingC} {fn}_to_lean({kw} {cName} s) \{
   {backingC} raw = 0;
   memcpy(&raw, &s, sizeof s);
   return raw & ({backingC})UINT64_C({maskBits});
 }
 "
     else
-      s!"static inline struct {cName} {fn}_from_lean(b_lean_obj_arg bytes) \{
-  struct {cName} s;
+      s!"static inline {kw} {cName} {fn}_from_lean(b_lean_obj_arg bytes) \{
+  {kw} {cName} s;
   memcpy(&s, lean_sarray_cptr(bytes), sizeof s);
   return s;
 }
 
-static inline lean_obj_res {fn}_to_lean(struct {cName} s) \{
+static inline lean_obj_res {fn}_to_lean({kw} {cName} s) \{
   static const uint8_t mask[] = \{{maskC}};
   lean_object *bytes = lean_alloc_sarray(1, sizeof s, sizeof s);
   uint8_t *data = lean_sarray_cptr(bytes);
@@ -480,13 +494,13 @@ static inline lean_obj_res {fn}_to_lean(struct {cName} s) \{
 "
   let attr := if packed then " __attribute__((packed))" else ""
   let body := "\n".intercalate (members.map (·.2)).toList
-  let opening := if isTypedef then s!"typedef struct {cName}" else s!"struct {cName}"
+  let opening := if isTypedef then s!"typedef {kw} {cName}" else s!"{kw} {cName}"
   let closing := if isTypedef then s!"{attr} {name.getId.getString!};" else s!"{attr};"
   let cDecl := s!"{opening} \{
 {body}
 }{closing}
 
-_Static_assert(sizeof(struct {cName}) == {size}, \"struct {cName}: size differs from Lean's layout\");
+_Static_assert(sizeof({kw} {cName}) == {size}, \"{kw} {cName}: size differs from Lean's layout\");
 
 {convert}"
   let declName := mkIdentFrom name (name.getId ++ `cDecl)
@@ -500,7 +514,7 @@ _Static_assert(sizeof(struct {cName}) == {size}, \"struct {cName}: size differs 
     `(($(Syntax.mkStrLit m.name), $(Syntax.mkStrLit c), $(numLit m.offset), $(numLit (memberBits m))))
   let checkName := mkIdentFrom name (name.getId ++ `cCheck)
   cmds := cmds.push (← `(public def $checkName : String :=
-      cCheckStruct $(Syntax.mkStrLit cName) $zero $bytesOf [$checks,*]))
+      cCheckStruct $(Syntax.mkStrLit s!"{kw} {cName}") $zero $bytesOf [$checks,*]))
   return cmds
 
 /-- The `@[simp]` lemmas `S.y_modify_x : (s.modify_x f).y = s.y` for different members `x` and `y`
@@ -1066,14 +1080,15 @@ meta def addAboveLemma (self : Name) (gs : Array GMember) (b : Nat) : TermElabM 
 
 /-- The struct's definitions and proofs. -/
 meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
-    (typedef : Option (Option Ident) := none) : CommandElabM Unit := do
+    (typedef : Option (Option Ident) := none) (union := false) : CommandElabM Unit := do
   let self := (← getCurrNamespace) ++ name.getId
   let selfNames := name.getId :: (match typedef with | some (some t) => [t.getId] | _ => [])
-  let (layout, members) ← cLayout packed fields self selfNames
+  let (layout, members) ← cLayout packed fields self selfNames union
+  let kw := if union then "union" else "struct"
   -- A member's getter `S.x` would collide with these declarations of the struct's own.
   let reserved := ["storage", "wf", "mk", "WF", "InMember", "ext", "ext_iff", "cast_self",
     "storage_ext", "storage_size", "cap_zero", "wf_zero", "cLayout", "cDecl", "cCheck", "cBytes",
-    "ofRaw", "above_not_inMember"]
+    "ofRaw", "ofRaw_wf", "above_not_inMember"]
   for m in layout.members do
     if reserved.contains m.name then
       throwErrorAt name "member `{m.name}` of `{name.getId}` has a name CStyle uses for the struct's own declarations; rename the member"
@@ -1082,7 +1097,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     | some (some t) => t.getId.getString!
     | _ => name.getId.getString!
   let layout := { layout with
-    cType := if typedef.isSome then name.getId.getString! else s!"struct {tag}" }
+    cType := if typedef.isSome then name.getId.getString! else s!"{kw} {tag}" }
   let size := layout.size
   let small := size ≤ 8
   let sizeLit := numLit size
@@ -1099,7 +1114,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   let allZero (o n : Term) : CommandElabM Term :=
     if small then `($(mkCIdent (.str `CStyle s!"allZero_{backingC.dropEnd 2}")) $o $n)
     else `(allZero_bytes $sizeLit $o $n)
-  let gs ← layout.members.mapM (mkGMember name)
+  let gs ← layout.members.mapM (mkGMember name union)
   let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
   let wfName := sub "WF"
   let capZero := sub "cap_zero"
@@ -1176,13 +1191,27 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     gs.foldlM (init := init) fun acc g =>
       `($acc |>.$(modifyName g.x):ident (fun _ => ($(g.val)).read $raw $(g.off)))
   let rawI := mkIdent `raw
+  -- A union's members overlap: copying them one by one would make the last one canonical and
+  -- change the others' bits, so it copies the bytes up to its largest member instead.
+  let unionBytes := numLit ((layout.members.foldl (fun b m => max b (memberBits m)) 0) / 8)
+  let unionCopy ← `(arrayValue (inferInstance : CValue UInt8) $unionBytes)
+  let ofRawWf := sub "ofRaw_wf"
+  if union then
+    cmds := cmds.push (← `(
+      public theorem $ofRawWf ($rawI : $storage) : $wfName (($unionCopy).write $zero 0 (($unionCopy).read $rawI 0)) :=
+        bytes_copy_wf $unionBytes rfl $zero $rawI $capZero rfl
+          (fun _ _ _ => by unfold $inMemberName:ident; omega)
+          $(← `(fun $j:ident hj _ => $(← allZero (← `(0)) capLit) $j (Nat.zero_le _) (by omega)))))
+  let ofRawBody ← if union then
+      `(⟨($unionCopy).write $zero 0 (($unionCopy).read $rawI 0), $ofRawWf $rawI⟩)
+    else fromRaw rawI
   cmds := cmds ++ #[
     ← `(public instance : CCast $name $storage := ⟨fun s => s.storage⟩),
     -- `noinline`, so the conversion is compiled here once rather than again in every function
     -- that inlines the instance, such as the `CValue` decoder.
     ← `(/-- Raw storage as a `$name`: each member copied, which clears padding and makes members
         canonical. -/
-        @[expose, noinline] public def $(sub "ofRaw") ($rawI : $storage) : $name := $(← fromRaw rawI)),
+        @[expose, noinline] public def $(sub "ofRaw") ($rawI : $storage) : $name := $ofRawBody),
     ← `(public instance : CCast $storage $name := ⟨$(sub "ofRaw")⟩)]
   if small then
     cmds := cmds ++ #[
@@ -1200,19 +1229,34 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   elabAll cmds
   liftTermElabM do
     addSelfLemmas self gs cap
-    addDisjointLemmas self gs cap
+    -- A union's members overlap, so writing one changes the others.
+    unless union do addDisjointLemmas self gs cap
   let (beforeCast, afterCast) ← extDecls name gs wfZero small sizeLit bitsLit backingLean
-  liftTermElabM <| addStorageExt self gs cap
-  elabAll beforeCast
-  liftTermElabM do
-    addCastSelf self gs
-    if small then addAboveLemma self gs (8 * size)
+  if union then
+    -- Members that overlap do not determine a union, so there is no extensionality; converting
+    -- well-formed storage copies it unchanged.
+    let x := mkIdent `x
+    let h := mkIdent `h
+    elabAll #[← `(public theorem $(sub "cast_self") ($x : $storage) ($h : $wfName $x) :
+        (CCast.cast $x : $name) = ⟨$x, $h⟩ := by
+      show $(sub "ofRaw") $x = _
+      unfold $(sub "ofRaw"):ident
+      congr 1
+      exact bytes_copy_self $unionBytes rfl $zero $x $capZero ($h).1 rfl
+        (fun _ hm => by unfold $inMemberName:ident at hm; omega)
+        $(← `(fun $j:ident hj _ => $(← allZero (← `(0)) capLit) $j (Nat.zero_le _) (by omega)))
+        ($h).2)]
+  else
+    liftTermElabM <| addStorageExt self gs cap
+    elabAll beforeCast
+    liftTermElabM <| addCastSelf self gs
+  if small then liftTermElabM <| addAboveLemma self gs (8 * size)
   cmds := afterCast
   let named := layout.members.map fun m => mkIdentFrom name (.mkSimple m.name)
   cmds := cmds.push (← liftMacroM <| structRepr name named)
   let layoutName := sub "cLayout"
   cmds := cmds.push (← `(@[expose] public def $layoutName : String := $(Syntax.mkStrLit layout.encode)))
-  cmds := cmds ++ (← cSide name tag (typedef.isSome) small size backingC storage zero layout members
+  cmds := cmds ++ (← cSide name kw tag (typedef.isSome) small size backingC storage zero layout members
     packed)
   -- `T *` for this struct is a `Ptr` to its name.
   cmds := cmds.push (← `(public instance : Pointee $(quote self) $name := ⟨⟩))
@@ -1239,9 +1283,11 @@ where
   let d := stx[0]
   if d.isOfKind ``dStruct then
     elabCStruct ⟨d[2]⟩ (firstAtom? d[0] == some "packed") (d[4].getArgs.map parseField)
+      (union := firstAtom? d[1] == some "union")
   else if d.isOfKind ``dTypedefStruct then
     let tag := (optional? d[3]).map (⟨·⟩)
     elabCStruct ⟨d[7]⟩ (firstAtom? d[1] == some "packed") (d[5].getArgs.map parseField) (some tag)
+      (union := firstAtom? d[2] == some "union")
   else throwUnsupportedSyntax
 
 /-! ## Member access -/
@@ -1493,6 +1539,8 @@ meta def pathBase (base : Term) (steps : List Step) : TermElabM (Term × List St
       if isStructure env n then pure <| (getStructureFields env n).map (·.toString)
       else throwErrorAt stx[2] "`{stx[2]}` is not a struct"
   let vals := stx[5].getSepArgs
+  if (getLayout? env n).any (·.isUnion) && vals.size > 1 then
+    throwErrorAt stx "a union is initialized with one value, for its first member"
   if vals.size > names.size then
     throwErrorAt stx s!"too many initializers: `{n}` has {names.size} members"
   let mut acc ← `((default : $(⟨stx[2]⟩)))
