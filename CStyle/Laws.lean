@@ -818,39 +818,6 @@ theorem mapValue_framed (c : CValue β) (hc : c.Framed) (to : α → β) (of : �
   capacity_write st o v := hc.capacity_write st o (to v)
   write_overwrite st st' o v j := hc.write_overwrite st st' o (to v) j
 
-/-- A struct's storage: `cap` bits, and every bit outside the members' ranges `members` (bit
-offset, width) zero. Padding stays zero so that structs with equal members are equal. -/
-structure WellFormed {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (cap : Nat)
-    (members : List (Nat × Nat)) : Prop where
-  capacity_eq : capacity st = cap
-  padding : ∀ j, j < cap → (∀ r ∈ members, ¬ (r.1 ≤ j ∧ j < r.1 + r.2)) →
-    CStorage.readBits st j 1 = 0
-
-/-- Writing within one member keeps a struct well formed. -/
-theorem WellFormed.write {σ : Type} [CStorage σ] [LawfulCStorage σ] {st : σ} {cap : Nat}
-    {members : List (Nat × Nat)} (hwf : WellFormed st cap members) {c : CValue α}
-    (hc : c.Framed) {mo mb : Nat} (hm : (mo, mb) ∈ members) (hmb : mo + mb ≤ cap) (o : Nat)
-    (v : α) (h : mo ≤ o ∧ o + c.bits ≤ mo + mb) : WellFormed (c.write st o v) cap members where
-  capacity_eq := by rw [hc.capacity_write, hwf.capacity_eq]
-  padding j hj hpad := by
-    have hout := hpad (mo, mb) hm
-    rw [hc.write_frame st o v j 1 (by rw [hwf.capacity_eq]; omega) (by rw [hwf.capacity_eq]; omega)
-      (by omega) (by omega) (by simp only at hout; omega)]
-    exact hwf.padding j hj hpad
-
-theorem WellFormed.zero_uint8 (members : List (Nat × Nat)) : WellFormed (0 : UInt8) 8 members :=
-  ⟨rfl, fun j _ _ => readBits_zero_uint j 1⟩
-theorem WellFormed.zero_uint16 (members : List (Nat × Nat)) : WellFormed (0 : UInt16) 16 members :=
-  ⟨rfl, fun j _ _ => readBits_zero_uint j 1⟩
-theorem WellFormed.zero_uint32 (members : List (Nat × Nat)) : WellFormed (0 : UInt32) 32 members :=
-  ⟨rfl, fun j _ _ => readBits_zero_uint j 1⟩
-theorem WellFormed.zero_uint64 (members : List (Nat × Nat)) : WellFormed (0 : UInt64) 64 members :=
-  ⟨rfl, fun j _ _ => readBits_zero_uint j 1⟩
-theorem WellFormed.zero_bytes (n : Nat) (members : List (Nat × Nat)) :
-    WellFormed (zeroBytes n) (8 * n) members :=
-  ⟨by show 8 * (zeroBytes n).size = 8 * n; simp [zeroBytes, ByteArray.size],
-   fun j _ _ => readBits_zeroBytes n j 1 (by omega)⟩
-
 /-! ## Canonical members
 
 A member is canonical when writing back what it reads changes nothing: a `bool` byte is 0 or 1,
@@ -1181,6 +1148,7 @@ theorem array_canon [Inhabited α] (_hc : c.Framed) (n : Nat) (st : σ) (o : Nat
 
 end Canon2
 
+
 /-! ## Faithful members -/
 
 /-- `FaithfulCValue α`: a `α` member reads back what was written and is canonical when its bits are
@@ -1209,6 +1177,62 @@ theorem readBits_masked {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) 
   rw [LawfulCStorage.readBits_bit st o w i hw hb]
   by_cases h : i < w <;> simp [h]
 
+/-- Writing back the bits just read changes nothing. -/
+theorem writeBits_readBits {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o w : Nat)
+    (hw0 : 0 < w) (hw : w ≤ 64) (hb : o + w ≤ capacity st) :
+    CStorage.writeBits st o w (CStorage.readBits st o w) = st := by
+  apply LawfulCStorage.ext _ _ (LawfulCStorage.capacity_writeBits ..)
+  intro j hj
+  rw [LawfulCStorage.capacity_writeBits] at hj
+  by_cases hin : o ≤ j ∧ j < o + w
+  · rw [LawfulCStorage.readBits_writeBits_inner st o w _ j 1 (by decide) hw hin.1 (by omega) hb]
+    apply UInt64.toBitVec_inj.mp
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    rw [LawfulCStorage.readBits_bit st j 1 i (by decide) (by omega)]
+    simp only [UInt64.toBitVec_and, BitVec.getLsbD_and, getLsbD_lowBits_ofNat 1 _ (by decide),
+      UInt64.toBitVec_shiftRight, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight]
+    have hs : (UInt64.toBitVec (j - o).toUInt64 % 64).toNat = j - o := by
+      have : j - o < 64 := by omega
+      simp [Nat.mod_eq_of_lt this, Nat.mod_eq_of_lt (Nat.lt_trans this (by decide : 64 < 2 ^ 64))]
+    rw [hs, LawfulCStorage.readBits_bit st o w _ hw hb]
+    by_cases h0 : i = 0
+    · subst h0; simp [show j - o < w by omega, show o + (j - o) = j by omega]
+    · simp [show ¬ i < 1 by omega]
+  · exact LawfulCStorage.readBits_writeBits_disjoint st o w _ j 1 hw0 (by decide) hw (by decide) hb
+      (by omega) (by omega)
+
+/-- `c` is canonical whatever its bits: every bit pattern is a value that writes back as itself.
+True of integers and bit fields; not of a `bool` byte, which reads 2 as `true` and writes 1. -/
+def CValue.AlwaysCanon (c : CValue α) : Prop :=
+  ∀ {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o : Nat),
+    o + c.bits ≤ capacity st → c.Canon st o
+
+theorem scalarValue_alwaysCanon [CBitField α] [LawfulCBitField α] (w : Nat) (hw0 : 0 < w)
+    (hw : w ≤ LawfulCBitField.width α) (hw64 : w ≤ 64) : (scalarValue w : CValue α).AlwaysCanon := by
+  intro σ _ _ st o hb
+  show CStorage.writeBits st o w (CBitField.toBits (CBitField.ofBits w.toUInt64
+    (CStorage.readBits st o w) : α)) = st
+  have hm := readBits_masked st o w hw64 hb
+  have hd := LawfulCBitField.dual (α := α) w (CStorage.readBits st o w) hw0 hw
+  rw [hm] at hd
+  rw [writeBits_low st o w _ (CStorage.readBits st o w) hw0 hw64 hb (by rw [hd, hm])]
+  exact writeBits_readBits st o w hw0 hw64 hb
+
+/-- `AlwaysCanonCValue α`: every bit pattern of a `α` member is canonical, so a struct's invariant
+need not mention it. -/
+class AlwaysCanonCValue (α : Type) [c : CValue α] : Prop where
+  always : c.AlwaysCanon
+
+instance : AlwaysCanonCValue UInt8 := ⟨scalarValue_alwaysCanon 8 (by decide) (by decide) (by decide)⟩
+instance : AlwaysCanonCValue UInt16 := ⟨scalarValue_alwaysCanon 16 (by decide) (by decide) (by decide)⟩
+instance : AlwaysCanonCValue UInt32 := ⟨scalarValue_alwaysCanon 32 (by decide) (by decide) (by decide)⟩
+instance : AlwaysCanonCValue UInt64 := ⟨scalarValue_alwaysCanon 64 (by decide) (by decide) (by decide)⟩
+instance : AlwaysCanonCValue Int8 := ⟨scalarValue_alwaysCanon 8 (by decide) (by decide) (by decide)⟩
+instance : AlwaysCanonCValue Int16 := ⟨scalarValue_alwaysCanon 16 (by decide) (by decide) (by decide)⟩
+instance : AlwaysCanonCValue Int32 := ⟨scalarValue_alwaysCanon 32 (by decide) (by decide) (by decide)⟩
+instance : AlwaysCanonCValue Int64 := ⟨scalarValue_alwaysCanon 64 (by decide) (by decide) (by decide)⟩
+
 /-- A bit field written with what another one read reads that back. -/
 theorem scalarValue_reread [CBitField α] [LawfulCBitField α] (w : Nat) (hw0 : 0 < w)
     (hw : w ≤ LawfulCBitField.width α) (hw64 : w ≤ 64) {σ : Type} [CStorage σ] [LawfulCStorage σ]
@@ -1234,6 +1258,10 @@ theorem allZero_uint8 (o n : Nat) : AllZero (0 : UInt8) o n := fun j _ _ => read
 theorem allZero_uint16 (o n : Nat) : AllZero (0 : UInt16) o n := fun j _ _ => readBits_zero_uint j 1
 theorem allZero_uint32 (o n : Nat) : AllZero (0 : UInt32) o n := fun j _ _ => readBits_zero_uint j 1
 theorem allZero_uint64 (o n : Nat) : AllZero (0 : UInt64) o n := fun j _ _ => readBits_zero_uint j 1
+/-- Stated once so struct proofs need not evaluate `zeroBytes n`, which recurses `n` deep. -/
+theorem capacity_zeroBytes (n : Nat) : capacity (zeroBytes n) = 8 * n := by
+  show 8 * (zeroBytes n).size = 8 * n; simp [zeroBytes, ByteArray.size]
+
 theorem allZero_bytes (k o n : Nat) : AllZero (zeroBytes k) o n :=
   fun j _ _ => readBits_zeroBytes k j 1 (by omega)
 
@@ -1311,6 +1339,136 @@ theorem bytes_read_zero {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) 
     rw [readBits_eq_zero st (o + i * 8) 8 (by decide) (by omega)
       (fun j h1 h2 => hz j (by omega) (by omega))]
     simp [zeroBytes, CBitField.ofBits]
+
+/-! ## Members at known offsets
+
+A struct's members have literal offsets and widths, so the side conditions of the lemmas above are
+closed facts about numbers. These forms take them as `Nat.ble a b = true`, which the kernel checks
+by evaluation when the generated proofs pass `rfl`. That is far cheaper than running `omega` for
+every pair of members. -/
+
+section Known
+
+variable {σ : Type} [CStorage σ] [LawfulCStorage σ]
+
+theorem bnd {c : CValue α} {st : σ} {cap w : Nat} (hcap : capacity st = cap) (hw : c.bits = w)
+    {o : Nat} (h : Nat.ble (o + w) cap = true) : o + c.bits ≤ capacity st := by
+  have := Nat.le_of_ble_eq_true h; omega
+
+theorem arr_bnd {c : CValue α} {st : σ} {cap w : Nat} (hcap : capacity st = cap) (hw : c.bits = w)
+    {o n : Nat} (h : Nat.ble (o + n * w) cap = true) : o + n * c.bits ≤ capacity st := by
+  have := Nat.le_of_ble_eq_true h; subst hw; omega
+
+theorem elem_bnd {c : CValue α} {st : σ} {cap w : Nat} (hcap : capacity st = cap)
+    (hw : c.bits = w) {o n e : Nat} (he : e < n) (h : Nat.ble (o + n * w) cap = true) :
+    o + e * w + c.bits ≤ capacity st := by
+  have := Nat.le_of_ble_eq_true h; have := elem_le n w e he; omega
+
+theorem disj_lt {c : CValue α} {d : CValue β} {wc wd : Nat} (hwc : c.bits = wc) (_ : d.bits = wd)
+    {o o' : Nat} (h : Nat.ble (o + wc) o' = true) : o + c.bits ≤ o' ∨ o' + d.bits ≤ o :=
+  Or.inl (hwc ▸ Nat.le_of_ble_eq_true h)
+
+theorem disj_gt {c : CValue α} {d : CValue β} {wc wd : Nat} (_ : c.bits = wc) (hwd : d.bits = wd)
+    {o o' : Nat} (h : Nat.ble (o' + wd) o = true) : o + c.bits ≤ o' ∨ o' + d.bits ≤ o :=
+  Or.inr (hwd ▸ Nat.le_of_ble_eq_true h)
+
+/-- Element `e` of an array at `o` and a value at `o'`. -/
+theorem elem_disj {c : CValue α} {d : CValue β} {wc wd : Nat} (hwc : c.bits = wc)
+    (hwd : d.bits = wd) {o o' n e : Nat} (he : e < n)
+    (h : Nat.ble (o + n * wc) o' = true ∨ Nat.ble (o' + wd) o = true) :
+    o + e * wc + c.bits ≤ o' ∨ o' + d.bits ≤ o + e * wc := by
+  have := elem_le n wc e he
+  rcases h with h | h <;> have := Nat.le_of_ble_eq_true h <;> omega
+
+/-- A value at `o` and element `i` of an array at `o'`. -/
+theorem disj_elem {c : CValue α} {d : CValue β} {wc wd : Nat} (hwc : c.bits = wc)
+    (hwd : d.bits = wd) {o o' m i : Nat} (hi : i < m)
+    (h : Nat.ble (o + wc) o' = true ∨ Nat.ble (o' + m * wd) o = true) :
+    o + c.bits ≤ o' + i * wd ∨ o' + i * wd + d.bits ≤ o := by
+  have := elem_le m wd i hi
+  rcases h with h | h <;> have := Nat.le_of_ble_eq_true h <;> omega
+
+/-- Element `e` of an array at `o` and element `i` of another at `o'`. -/
+theorem elem_disj_elem {c : CValue α} {d : CValue β} {wc wd : Nat} (hwc : c.bits = wc)
+    (hwd : d.bits = wd) {o o' n m e i : Nat} (he : e < n) (hi : i < m)
+    (h : Nat.ble (o + n * wc) o' = true ∨ Nat.ble (o' + m * wd) o = true) :
+    o + e * wc + c.bits ≤ o' + i * wd ∨ o' + i * wd + d.bits ≤ o + e * wc := by
+  have := elem_le n wc e he
+  have := elem_le m wd i hi
+  rcases h with h | h <;> have := Nat.le_of_ble_eq_true h <;> omega
+
+/-- Two different elements of one array. -/
+theorem elem_disj_ne {c : CValue α} {w : Nat} (hw : c.bits = w) {o e i : Nat} (hne : e ≠ i) :
+    o + e * w + c.bits ≤ o + i * w ∨ o + i * w + c.bits ≤ o + e * w := by
+  subst hw
+  rcases Nat.lt_or_gt_of_ne hne with h | h
+  · have : (e + 1) * c.bits ≤ i * c.bits := Nat.mul_le_mul_right _ h
+    rw [Nat.add_mul, Nat.one_mul] at this; omega
+  · have : (i + 1) * c.bits ≤ e * c.bits := Nat.mul_le_mul_right _ h
+    rw [Nat.add_mul, Nat.one_mul] at this; omega
+
+/-- Writing a value at `o` keeps the bits outside every member zero. -/
+theorem pad_write {c : CValue α} (hc : c.Framed) {st : σ} {cap o w : Nat} {P : Nat → Prop}
+    (hcap : capacity st = cap) (hw : c.bits = w) (hb : Nat.ble (o + w) cap = true)
+    (hP : ∀ j, o ≤ j → j < o + w → P j)
+    (hpad : ∀ j, j < cap → ¬ P j → CStorage.readBits st j 1 = 0) (v : α) :
+    ∀ j, j < cap → ¬ P j → CStorage.readBits (c.write st o v) j 1 = 0 := by
+  intro j hj hn
+  have hb := Nat.le_of_ble_eq_true hb
+  have hout : ¬ (o ≤ j ∧ j < o + w) := fun h => hn (hP j h.1 h.2)
+  rw [hc.write_frame st o v j 1 (by omega) (by omega) (by omega) (by omega) (by omega)]
+  exact hpad j hj hn
+
+/-- Writing element `i` of an array at `o` keeps the bits outside every member zero. -/
+theorem pad_write_elem {c : CValue α} (hc : c.Framed) {st : σ} {cap o w n i : Nat}
+    {P : Nat → Prop} (hcap : capacity st = cap) (hw : c.bits = w) (hi : i < n)
+    (hb : Nat.ble (o + n * w) cap = true) (hP : ∀ j, o ≤ j → j < o + n * w → P j)
+    (hpad : ∀ j, j < cap → ¬ P j → CStorage.readBits st j 1 = 0) (v : α) :
+    ∀ j, j < cap → ¬ P j → CStorage.readBits (c.write st (o + i * w) v) j 1 = 0 := by
+  intro j hj hn
+  have hb := Nat.le_of_ble_eq_true hb
+  have := elem_le n w i hi
+  have hout : ¬ (o ≤ j ∧ j < o + n * w) := fun h => hn (hP j h.1 h.2)
+  rw [hc.write_frame st _ v j 1 (by omega) (by omega) (by omega) (by omega) (by omega)]
+  exact hpad j hj hn
+
+/-- Writing element `i` keeps every element of the array canonical. -/
+theorem canon_write_elem {c : CValue α} (hc : c.Framed) (hs : c.Stable) {st : σ} {cap w : Nat}
+    (hcap : capacity st = cap) (hw : c.bits = w) {o n : Nat} (hb : Nat.ble (o + n * w) cap = true)
+    (h : ∀ e, e < n → c.Canon st (o + e * w)) (i : Nat) (hi : i < n) (v : α) :
+    ∀ e, e < n → c.Canon (c.write st (o + i * w) v) (o + e * w) := by
+  intro e he
+  by_cases heq : e = i
+  · subst heq; exact canon_write hc hs st _ v (elem_bnd hcap hw he hb)
+  · exact canon_write_disjoint hc hc (h e he) _ v (elem_disj_ne hw heq) (elem_bnd hcap hw he hb)
+      (elem_bnd hcap hw hi hb)
+
+/-- Bit `j` of two well-formed storages agrees when it lies in a member with equal values. -/
+theorem bits_eq_known {c : CValue α} (hc : c.Framed) {st st' : σ} {cap w o : Nat}
+    (hcap : capacity st = cap) (hcap' : capacity st' = cap) (hw : c.bits = w)
+    (hb : Nat.ble (o + w) cap = true) (h : c.Canon st o) (h' : c.Canon st' o)
+    (hv : c.read st o = c.read st' o) (j : Nat) (hj : o ≤ j ∧ j < o + w) :
+    CStorage.readBits st j 1 = CStorage.readBits st' j 1 :=
+  bits_eq_of_canon hc h h' hv (bnd hcap hw hb) (bnd hcap' hw hb) j hj.1 (hw ▸ hj.2)
+
+/-- The same, for a bit in an array member. -/
+theorem bits_eq_known_elem [Inhabited α] {c : CValue α} (hc : c.Framed) {st st' : σ}
+    {cap w o n : Nat} (hcap : capacity st = cap) (hcap' : capacity st' = cap) (hw : c.bits = w)
+    (hb : Nat.ble (o + n * w) cap = true) (h : ∀ e, e < n → c.Canon st (o + e * w))
+    (h' : ∀ e, e < n → c.Canon st' (o + e * w))
+    (hv : (arrayValue c n).read st o = (arrayValue c n).read st' o) (j : Nat)
+    (hj : o ≤ j ∧ j < o + n * w) : CStorage.readBits st j 1 = CStorage.readBits st' j 1 := by
+  subst hw
+  have hpos := hc.bits_pos
+  have hq : (j - o) / c.bits < n := by
+    apply Nat.div_lt_of_lt_mul; rw [Nat.mul_comm]; omega
+  have hlo : (j - o) / c.bits * c.bits ≤ j - o := Nat.div_mul_le_self _ _
+  have hhi : j - o < (j - o) / c.bits * c.bits + c.bits := by
+    have := Nat.lt_div_mul_add (a := j - o) hpos; omega
+  exact bits_eq_of_canon hc (h _ hq) (h' _ hq) (array_elem_eq c n hv _ hq)
+    (elem_bnd hcap rfl hq hb) (elem_bnd hcap' rfl hq hb) j (by omega) (by omega)
+
+end Known
 
 end CStyle
 

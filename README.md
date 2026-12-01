@@ -269,7 +269,12 @@ the ones the proofs are about.
 
 Every struct carries a proof, with no run-time cost, that its storage has the right size, that
 padding bits are zero, and that members are stored canonically (a `bool` is 0 or 1, a nested
-struct's padding is zero). Each member write comes with the proof that it keeps this.
+struct's padding is zero). Each member write comes with the proof that it keeps this. Integers and
+bit fields are canonical whatever their bits, so the invariant leaves them out.
+
+Proving all this when a struct is declared costs about 0.5 s for 8 members, 0.8 s for 16 and 2 s
+for 32 (with Lean's optimized build, on several cores). The `(s.modify_x f).y = s.y` lemmas, one
+per pair of members, are built as proof terms and checked by Lean's kernel without elaboration.
 
 `float`, `double`, `size_t` and `ssize_t` members get the lemmas about other members, but not
 read-back or extensionality: Lean cannot prove anything about floats' bit conversions, and the

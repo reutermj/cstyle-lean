@@ -27,6 +27,7 @@ lean_module(
     meta_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Attr",
     ],
     module = "CStyle.Struct",
     public_deps = [
@@ -34,6 +35,7 @@ lean_module(
         ":Syntax",
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Attr",
     ],
     visibility = ["//:__subpackages__"],
 )

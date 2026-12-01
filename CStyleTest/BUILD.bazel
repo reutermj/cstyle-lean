@@ -39,6 +39,7 @@ build_test(
         ":Basics",
         ":Everyday",
         ":Heap",
+        ":Large",
         ":Loops",
         ":Pointers",
         ":Typedefs",
@@ -174,4 +175,26 @@ cstyle_c_structs(
         "Pixel",
         "Pt",
     ],
+)
+
+lean_module(
+    name = "Large",
+    src = "Large.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Large",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+cstyle_c_structs(
+    name = "large_structs",
+    module = ":Large",
+    module_name = "CStyleTest.Large",
+    structs = ["Large"],
 )
