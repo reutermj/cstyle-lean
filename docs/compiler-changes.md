@@ -18,7 +18,7 @@ published). A ratio is the fork's after the change unless noted.
 | 6 | Hoist loop-invariant calls: a call at the top of each iteration whose arguments never change runs once | `i < strlen(s)` recomputed per iteration (C hoists it) | strings 362 → 12.9 | 91d0aaa3e1 |
 | 7 | Return tuples of scalars unboxed (`Lean.Compiler.UnboxedWords2..8`) | a loop's exit state, or a function's out-parameters, returned as a heap tuple of boxed scalars | out_params 38 → 1.2 | 91d0aaa3e1 |
 | 8 | Build `Float.ofBits` of a literal in place instead of extracting it as a closed term | each use of a float constant loads a global through a once-check | float_poly 18 → 1.0 | d7d92695b5 |
-| 9 | `@[unboxed_array]`: fixed-size arrays of scalars as values of their elements' bytes, written in place (see below) | a C array is a heap array of boxed elements | a 2 KB `uint64_t` array loop: 29 → 4.2 (hand-written Lean; CStyle does not use it yet) | ef56102ac0 |
+| 9 | `@[unboxed_array]`: fixed-size arrays of scalars as values of their elements' bytes, written in place (see below) | a C array is a heap array of boxed elements | array_u64 33 → 4.2, array_u32 20 → 8.5, array_double 4.6 → 2.3 | ef56102ac0 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
 `compiler.flattenResult`. The fork builds stage2 and passes Lean's test suite (except
@@ -79,8 +79,11 @@ on every write (they cost three copies each at first, 26× slower than an `Array
 A 2 KB `uint64_t` array updated in a loop: 2190 ms as an `Array`, 316 ms unboxed, 75 ms in C. The
 rest is mostly the loop's exit (see 15) and `Nat` index conversions.
 
-**Still to do.** CStyle declaring such a structure per array type it uses (`uint32_t a[256]`) and
-indexing it with `uint32_t`/`size_t` directly; arrays as struct members.
+CStyle uses them for local arrays of scalars, declaring a structure per element type and length a
+module uses, and indexes them with `USize` when the C index is `uint8_t` … `uint32_t` or `size_t`
+(802293c, f2d8bdf): array_u64 33 → 4.2, array_u32 20 → 8.5, array_double 4.6 → 2.3. An array passed
+to a function stays an `Array`, which callees take. Arrays as struct members are still bits in
+words.
 
 ### 10. Sum types of scalars stored inline
 
