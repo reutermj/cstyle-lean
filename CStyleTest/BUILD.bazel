@@ -42,6 +42,7 @@ build_test(
         ":Large",
         ":Loops",
         ":Pointers",
+        ":Tagged",
         ":Typedefs",
         ":Unions",
     ],
@@ -231,5 +232,30 @@ cstyle_c_structs(
         "Big",
         "Loose",
         "Holder",
+    ],
+)
+
+lean_module(
+    name = "Tagged",
+    src = "Tagged.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Tagged",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+cstyle_c_structs(
+    name = "tagged_structs",
+    module = ":Tagged",
+    module_name = "CStyleTest.Tagged",
+    structs = [
+        "Inner",
+        "Outer",
     ],
 )

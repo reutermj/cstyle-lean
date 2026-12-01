@@ -58,6 +58,9 @@ syntax:max (name := eIndex) cexpr:max "[" cexpr "]" : cexpr
 syntax:max (name := eMember) cexpr:max "." ident : cexpr
 syntax:max (name := eArrow) cexpr:max "->" ident : cexpr
 syntax cfieldInit := "." ident " = " cexpr
+/-- `{ .x = 1, .y = 2 }` as a value, of the type its context expects: a member's, in a nested
+designated initializer. -/
+syntax:max (name := eBraceInit) "{" cfieldInit,+ "}" : cexpr
 syntax:max (name := eCompound) "(" ctype ")" "{" cfieldInit,* "}" : cexpr
 syntax:100 (name := eCast) "(" ctype ")" cexpr:100 : cexpr
 syntax:100 (name := eNeg) "-" cexpr:100 : cexpr
@@ -89,7 +92,7 @@ syntax:20 (name := eCond) cexpr:21 " ? " cexpr " : " cexpr:20 : cexpr
 
 /-! ## Statements -/
 
-syntax cinit := ("{" (cfieldInit,+ <|> cexpr,*) "}") <|> cexpr
+syntax cinit := atomic("{" cexpr,* "}") <|> cexpr
 syntax cdeclarator := ("*")? ident ("[" (cexpr)? "]")? (" = " cinit)?
 syntax cvardecl := (&"const")? ctype cdeclarator,+
 
@@ -130,6 +133,9 @@ syntax (name := dFun) (&"static")? (&"inline")? (&"heap")? ctype ("*")? ident "(
   cdecl
 syntax (name := dStruct) (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
+/-- A variant of a tagged union, with its members. -/
+syntax cvariant := ident ("{" cfield* "}")? ";"
+syntax (name := dTagged) (&"lean")? &"tagged" &"union" ident "{" cvariant* "}" ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
 syntax (name := dTypedef) &"typedef" ctype ident ";" : cdecl
 syntax (name := dTypedefStruct) &"typedef" (&"packed" <|> &"lean")? (&"struct" <|> &"union") (ident)? "{" cfield* "}"
@@ -158,6 +164,36 @@ syntax (name := cFirst) "c_first%" term:max term:max : term
   catch _ =>
     saved.restore
     Lean.Elab.Term.elabTermEnsuringType stx[2] expected?
+
+/-- `c_dinit% [x := v, ...]`: the value of the type the context expects, zero but for the members
+given, as in a nested designated initializer. -/
+syntax (name := cDInit) "c_dinit%" "[" (ident " := " term),* "]" : term
+
+@[term_elab cDInit] meta def elabCDInit : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let ty ← Lean.Elab.Term.tryPostponeIfHasMVars expected? "a nested initializer needs its member's type"
+  let mut acc ← `((default : $(← Lean.Elab.Term.exprToSyntax ty)))
+  for item in stx[2].getSepArgs do
+    let x : Ident := ⟨item[0]⟩
+    acc ← `($acc |>.$(mkIdentFrom x (.mkSimple s!"modify_{x.getId}")):ident (fun _ => $(⟨item[2]⟩)))
+  Lean.Elab.Term.elabTerm acc expected?
+
+/-- `c_case% s label`: whether `switch (s)` takes `case label`. For a tagged union the label is a
+variant's name and the test is on the tag; otherwise it is `s == label`. -/
+syntax (name := cCase) "c_case%" term:max term:max : term
+
+@[term_elab cCase] meta def elabCCase : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let s : Term := ⟨stx[1]⟩
+  let label := stx[2]
+  let ty ← Lean.Meta.whnfR (← instantiateMVars (← Lean.Meta.inferType (← Lean.Elab.Term.elabTerm s none)))
+  if let some n := ty.getAppFn.constName? then
+    if let some (.defnInfo d) := (← getEnv).find? (n ++ `cVariants) then
+      if let .lit (.strVal vs) := d.value.consumeMData then
+        unless label.isIdent do throwErrorAt label "a case of a tagged union names a variant"
+        let some k := (vs.splitOn ",").idxOf? label.getId.eraseMacroScopes.toString
+          | throwErrorAt label "`{n}` has no variant `{label.getId}`"
+        return ← Lean.Elab.Term.elabTerm
+          (← `(($s).tag == $(Syntax.mkNumLit (toString k)))) expected?
+  Lean.Elab.Term.elabTerm (← `($s == $(⟨label⟩))) expected?
 
 /-- `c_str% "s"`: the array of the UTF-8 bytes of `s` and a zero, of the element type the context
 expects, `char` (`int8_t`) when it expects none. -/
@@ -397,9 +433,17 @@ mutual
 meta partial def designatedInit (ty : Term) (inits : Array Syntax) : MacroM Term := do
   let mut acc ← `((default : $ty))
   for init in inits do
-    let v ← transExpr ⟨init[3]⟩
-    acc ← `($acc |>.$(modifyName ⟨init[1]⟩):ident (fun _ => $v))
+    acc ← `($acc |>.$(modifyName ⟨init[1]⟩):ident (fun _ => $(← fieldInitValue init[3])))
   return acc
+
+/-- The value of `.x = v` in a designated initializer; `v` may itself be `{ .y = w, ... }`, whose
+type the member's gives. -/
+meta partial def fieldInitValue (v : Syntax) : MacroM Term := do
+  if v.isOfKind ``eBraceInit then
+    let names : Array Ident := v[1].getSepArgs.map (⟨·[1]⟩)
+    let vals ← v[1].getSepArgs.mapM fun i => fieldInitValue i[3]
+    `(c_dinit% [$[$names := $vals],*])
+  else transExpr ⟨v⟩
 
 meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   let raw := e.raw
@@ -440,10 +484,14 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   | ``eIndex | ``eMember | ``eArrow =>
     let (base, steps) ← transPath e
     `(c_path% ($base) $steps*)
+  | ``eBraceInit => fieldInitValue raw
   | ``eCompound => designatedInit (← transType ⟨raw[1]⟩) raw[4].getSepArgs
   | ``eCast =>
-    -- A literal has no type of its own until it is used, so casting it just gives it the type.
     let operand := raw[3]
+    -- `(T){ .x = 1 }` also parses as a cast of `{ .x = 1 }`: a compound literal either way.
+    if operand.isOfKind ``eBraceInit then
+      return ← designatedInit (← transType ⟨raw[1]⟩) operand[1].getSepArgs
+    -- A literal has no type of its own until it is used, so casting it just gives it the type.
     let literal := operand.isOfKind ``eNum || operand.isOfKind ``eSci || operand.isOfKind ``eChar ||
       (operand.isOfKind ``eNeg && (operand[1].isOfKind ``eNum || operand[1].isOfKind ``eSci))
     if literal && (raw[1].isOfKind ``tyWords || (scalarName? ⟨raw[1]⟩).isSome) then
@@ -846,7 +894,7 @@ meta partial def transSwitch (ctx : Ctx) (e : TSyntax `cexpr) (cases : Array Syn
     if isDefault then
       defaultArm := some seq
     else
-      let tests ← labels.mapM fun l => `($scrutinee == $l)
+      let tests ← labels.mapM fun l => `(c_case% $scrutinee $l)
       let cond ← tests[1:].foldlM (fun acc t => `($acc || $t)) tests[0]!
       arms := arms.push (cond, seq)
     labels := #[]
@@ -1019,6 +1067,91 @@ meta def transStruct (name : Ident) (fields : Array Field) :
       `(command| public structure $name where $[$binders]* deriving Inhabited, Repr, DecidableEq)
   return #[decl] ++ modifies
 
+/-- `lean tagged union T { A { ... }; B; };`: an inductive type with one constructor per variant,
+`T.ofA`, whose members are the `lean struct` `T.A.Payload`. `s.A` is the payload when `s` is an
+`A` and zero otherwise, `s.modify_A f` is an `A` with payload `f s.A` (so writing `s.A.x` makes
+`s` an `A`, as writing a C union's member makes it the active one), and `s.tag` is the variant's
+index. -/
+meta def transTagged (name : Ident) (variants : Array Syntax) : MacroM (Array (TSyntax `command)) := do
+  if variants.isEmpty then Macro.throwErrorAt name "a tagged union needs a variant"
+  let sub (s : String) : Ident := mkIdentFrom name (name.getId ++ s.toName)
+  let qual (c : Ident) : Ident := mkIdentFrom c (name.getId ++ c.getId)
+  let mut cmds := #[]
+  let mut ctors := #[]
+  let mut anyFloat := false
+  -- Each variant: its name, constructor, and payload type if it has members.
+  let mut vs : Array (Ident × Ident × Option Ident) := #[]
+  for v in variants do
+    let x : Ident := ⟨v[0]⟩
+    let ctor := mkIdentFrom x (.mkSimple s!"of{x.getId}")
+    match optional? v[1] with
+    | some _ =>
+      let fields := v[1][1].getArgs.map parseField
+      anyFloat := anyFloat || fields.any (isFloatType ·.type)
+      let payload := sub s!"{x.getId}.Payload"
+      cmds := cmds ++ (← transStruct payload fields)
+      ctors := ctors.push (← `(Lean.Parser.Command.ctor| | $ctor:ident (payload : $payload)))
+      vs := vs.push (x, ctor, some payload)
+    | none =>
+      ctors := ctors.push (← `(Lean.Parser.Command.ctor| | $ctor:ident))
+      vs := vs.push (x, ctor, none)
+  cmds := cmds.push <| ← if anyFloat then
+      `(command| public inductive $name where $ctors:ctor* deriving Repr, BEq)
+    else `(command| public inductive $name where $ctors:ctor* deriving Repr, DecidableEq)
+  let (_, c0, p0) := vs[0]!
+  let first ← match p0 with
+    | some _ => `($(qual c0):ident default)
+    | none => `($(qual c0):ident)
+  cmds := cmds.push (← `(command| public instance : Inhabited $name := ⟨$first⟩))
+  let pat (ctor : Ident) (p : Option Ident) : MacroM Term := match p with
+    | some _ => `(.$ctor:ident _)
+    | none => `(.$ctor:ident)
+  -- The tag, and the variants' names for `switch`.
+  let tagAlts ← vs.mapIdxM fun k (_, c, p) => do
+    `(Lean.Parser.Term.matchAltExpr| | $(← pat c p) => $(Syntax.mkNumLit (toString k)))
+  cmds := cmds ++ #[
+    ← `(command| @[expose] public def $(sub "tag") (s : $name) : uint8_t := match s with $tagAlts:matchAlt*),
+    ← `(command| @[expose] public def $(sub "cVariants") : String :=
+        $(Syntax.mkStrLit (",".intercalate (vs.map (·.1.getId.toString)).toList)))]
+  -- `∀ payload, P payload` for a variant with members, `P` alone for one without.
+  let forVariant (c : Ident) (p : Option Ident) (prop : Term → MacroM Term) : MacroM (Term × Term) := do
+    match p with
+    | some pt => return (← `(∀ payload : $pt, $(← prop (← `($(qual c):ident payload)))), ← `(fun _ => rfl))
+    | none => return (← prop (← `($(qual c):ident)), ← `(rfl))
+  for ((_, c, p), k) in vs.zipIdx do
+    let (ty, pf) ← forVariant c p fun v => `(($v).tag = $(Syntax.mkNumLit (toString k)))
+    cmds := cmds.push (← `(command| @[simp] public theorem $(sub s!"tag_{c.getId}") : $ty := $pf))
+  -- Each payload: reading, writing, and what reading gives for each variant. The lemmas mention
+  -- every getter, so they follow all of them.
+  let mut lemmas := #[]
+  for (x, c, p) in vs do
+    let some pt := p | continue
+    let get := sub x.getId.toString
+    let alts ← if vs.size == 1 then
+        pure #[← `(Lean.Parser.Term.matchAltExpr| | .$c:ident payload => payload)]
+      else pure #[← `(Lean.Parser.Term.matchAltExpr| | .$c:ident payload => payload),
+        ← `(Lean.Parser.Term.matchAltExpr| | _ => default)]
+    cmds := cmds ++ #[
+      ← `(command| @[expose] public def $get (s : $name) : $pt := match s with $alts:matchAlt*),
+      ← `(command| @[expose, inline] public def $(sub s!"modify_{x.getId}") (s : $name) (f : $pt → $pt) :
+          $name := .$c:ident (f ($get s)))]
+    for (_, c', p') in vs do
+      let rhs ← if c'.getId == c.getId then `(payload) else `((default : $pt))
+      let (ty, pf) ← forVariant c' p' fun v => `($get $v = $rhs)
+      lemmas := lemmas.push (← `(command| @[simp] public theorem $(sub s!"{x.getId}_{c'.getId}") : $ty := $pf))
+    -- Writing a payload: the variant it makes `s`, and what each payload then reads.
+    let modify := sub s!"modify_{x.getId}"
+    let k := Syntax.mkNumLit (toString ((vs.findIdx? (·.2.1.getId == c.getId)).getD 0))
+    lemmas := lemmas.push (← `(command| @[simp] public theorem $(sub s!"tag_modify_{x.getId}") (s : $name)
+        (f : $pt → $pt) : ($modify s f).tag = $k := rfl))
+    for (y, c', p') in vs do
+      let some pt' := p' | continue
+      let rhs ← if c'.getId == c.getId then `(f ($get s)) else `((default : $pt'))
+      lemmas := lemmas.push (← `(command| @[simp] public theorem $(sub s!"{y.getId}_modify_{x.getId}") (s : $name)
+          (f : $pt → $pt) : $(sub y.getId.toString) ($modify s f) = $rhs := rfl))
+  cmds := cmds ++ lemmas
+  return cmds
+
 /-- `{ .a = 1, .b = 2 }`, listing a struct's named members. -/
 meta def structRepr (name : Ident) (fields : Array Ident) : MacroM (TSyntax `command) := do
   let parts ← fields.mapM fun x =>
@@ -1062,6 +1195,10 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     if firstAtom? raw[1] == some "union" then Macro.throwErrorAt raw[1] "a `lean union` is not supported; use `union`"
     transStruct ⟨raw[2]⟩ fields
   | ``dEnum => transEnum ⟨raw[1]⟩ raw[3].getSepArgs
+  | ``dTagged =>
+    unless firstAtom? raw[0] == some "lean" do
+      Macro.throwErrorAt raw[1] "a `tagged union` with C's layout is not supported yet; use `lean tagged union`"
+    transTagged ⟨raw[3]⟩ raw[5].getArgs
   | ``dTypedef =>
     let name : Ident := ⟨raw[2]⟩
     return #[← `(command| public abbrev $name := $(← transType ⟨raw[1]⟩)),

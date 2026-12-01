@@ -74,10 +74,12 @@ and depend on `@cstyle_lean//:CStyle`.
 | `struct`, `packed struct` | C's memory layout, so C code can share it; see [Structs](#structs). |
 | `union` | Every member at the first byte, so writing one reinterprets the others; see [Unions](#union-overlapping-members). |
 | `lean struct` | A Lean `structure`; see [Structs](#structs). |
+| `lean tagged union` | A Lean inductive type, one constructor per variant; see [Tagged unions](#tagged-unions). |
 | `enum` | An `int32_t` type plus one constant per enumerator |
 | `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `packed`, `lean`, `enum`) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
 | `const T NAME = …;` at the top level | A `def` |
 | `Point p = {1, 2};`, `Point p = { .y = 5 };`, `(Point){ .x = 1 }` | The struct with the members given, in order or by name, and the rest zero. |
+| Nested initializers: `{ .inner = { .b = 7 }, .n = 3 }` | A member's initializer may itself list members. |
 | Arrays: `T a[N];`, `T a[N] = {…};`, parameters `T a[]` | `Array T`. Reading out of bounds logs a panic and yields `0`; writing out of bounds does nothing. |
 | String literals: `"hello"`, `char s[] = "hi";`, `char name[8] = "bob";`, `strlen(s)` | A `char` array of the UTF-8 bytes and a terminating zero, of the element type the context expects (`uint8_t` too). A declared size pads with zeros. A `T a[]` parameter takes a literal. `strlen` counts the elements before the first zero. In a `heap` function a literal used as a `char *` is a pointer into memory: like C's, it has static storage, so it is copied there once, the same literal gives the same pointer, and `free` leaves it alone. |
 | `(T)x` casts | Truncation and extension follow C's rules for integers. Converting a float to an integer saturates. |
@@ -110,8 +112,6 @@ as in `struct Point p = poly.points[i];`, copies it, as C does.
 Casts convert to and from the raw integer or bytes, e.g. `(uint32_t)h` or
 `(struct Frame)bytes`, and clear padding bits.
 
-Not supported yet: zero-width bit fields.
-
 ### `union`: overlapping members
 
 ```c
@@ -136,6 +136,38 @@ be bit fields.
 Reading a member reinterprets the bytes, as C does: `bits_of(1.0f)` is `0x3f800000`. Each member
 reads back what was written to it (`(v.modify_f g).f = g v.f`), but writing one member changes the
 others, so a union has no lemmas about other members and no `ext`.
+
+### Tagged unions
+
+```c
+lean tagged union Shape {
+  Circle { double r; };
+  Rect { double w; double h; };
+  Empty;
+};
+
+static double area(Shape s) {
+  switch (s) {
+    case Circle: return 3.0 * s.Circle.r * s.Circle.r;
+    case Rect: return s.Rect.w * s.Rect.h;
+    case Empty: return 0.0;
+  }
+  return 0.0;
+}
+
+Shape s = { .Circle = { .r = 2.0 } };
+```
+
+A `lean tagged union` is a Lean inductive type with a constructor per variant, `Shape.ofCircle`,
+whose members form the `lean struct` `Shape.Circle.Payload`. `switch (s)` takes variants as case
+labels. `s.Circle.r` reads a member of the `Circle` variant; when `s` is another variant it reads
+zero. Writing `s.Circle.r = 1.0` makes `s` a `Circle`, keeping its `Circle` members if it was one,
+as writing a C union's member makes it the active one. `s.tag` is the variant's index.
+
+Proofs see the inductive type: `cases s` gives a goal per variant, and generated `@[simp]` lemmas
+say what each member and the tag read for each variant and after each write.
+
+A `tagged union` with C's layout, for sharing with C, is not supported yet.
 
 ### `lean struct`: a Lean structure
 
