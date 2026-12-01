@@ -175,6 +175,8 @@ cstyle_c_structs(
         "Pixel",
         "Pt",
         "Buffer",
+        "Sample",
+        "Batch",
     ],
 )
 

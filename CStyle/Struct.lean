@@ -221,32 +221,14 @@ meta def memberType' [Monad m] [MonadQuotation m] (mem : Member) : m Term := do
 
 meta def memberBits (m : Member) : Nat := m.bits * m.count.getD 1
 
-/-- How a member takes part in a struct's invariant and extensionality. -/
-inductive Faith where
-  /-- A whole value that reads back exactly (`FaithfulCValue`); for an array, its elements. -/
-  | full
-  /-- A bit field (`LawfulCBitField`). -/
-  | bits
-  /-- Neither, e.g. `float`: not covered by extensionality. -/
-  | none
-
-meta def Faith.isNone : Faith → Bool
-  | .none => true
-  | _ => false
-
 meta def hasInstance (cls : Name) (τ : Name) : CommandElabM Bool := liftTermElabM do
   let t ← elabType (← `($(mkCIdent cls) $(← typeTerm τ)))
   return (← Meta.trySynthInstance t) matches .some _
 
-meta def faithOf (m : Member) : CommandElabM Faith := do
-  if m.isBitField then
-    return if ← hasInstance ``LawfulCBitField m.type then .bits else .none
-  return if ← hasInstance ``FaithfulCValue m.type then .full else .none
-
-/-- A member, with the terms the generated definitions and proofs need. -/
+/-- A member, with the terms the generated definitions and proofs need. Every member type reads
+back what was written: a bit field's type is a `LawfulCBitField`, any other a `FaithfulCValue`. -/
 structure GMember where
   m : Member
-  faith : Faith
   x : Ident
   /-- Its `CValue`, the lemma that it is `Framed`, and the same for one element of an array. -/
   val : Term
@@ -271,21 +253,16 @@ structure GMember where
   canonId : Ident
 
 /-- Whether the struct's invariant says the member is canonical. -/
-meta def GMember.hasConj (g : GMember) : Bool := !g.faith.isNone && !g.always
+meta def GMember.hasConj (g : GMember) : Bool := !g.always
 
 meta def mkGMember (name : Ident) (m : Member) : CommandElabM GMember := do
-  let faith ← faithOf m
   let elem ← typeTerm m.type
   let w := numLit m.bits
-  let zeroCanon ← match faith with
-    | .bits => `(scalarValue_zeroCanon' (α := $elem) $w rfl rfl rfl)
-    | _ => `(FaithfulCValue.zeroCanon (α := $elem))
+  let zeroCanon ← if m.isBitField then `(scalarValue_zeroCanon' (α := $elem) $w rfl rfl rfl)
+    else `(FaithfulCValue.zeroCanon (α := $elem))
   let sub (s : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple s!"{s}_{m.name}")
-  let always ← match faith with
-    | .bits => pure true
-    | .full => hasInstance ``AlwaysCanonCValue m.type
-    | .none => pure false
-  return { always, canonId := sub "canon", m, faith, x := mkIdentFrom name (.mkSimple m.name),
+  let always ← if m.isBitField then pure true else hasInstance ``AlwaysCanonCValue m.type
+  return { always, canonId := sub "canon", m, x := mkIdentFrom name (.mkSimple m.name),
            val := ← memberValue m, framed := sub "framed", ev := ← `((inferInstance : CValue $elem)),
            ef := ← `(FramedCValue.framed (α := $elem)), ty := ← memberType' m,
            off := numLit m.offset, width := numLit (memberBits m), eb := numLit m.bits,
@@ -293,7 +270,6 @@ meta def mkGMember (name : Ident) (m : Member) : CommandElabM GMember := do
 
 /-- The conjunct of `S.WF` for member `g` of storage `st`. -/
 meta def canonConj (g : GMember) (st : Term) : CommandElabM Term := do
-  if g.faith.isNone then return ← `(True)
   match g.m.count with
   | some n => `(∀ e, e < $(numLit n) → ($(g.ev)).Canon $st ($(g.off) + e * $(g.eb)))
   | none => `(($(g.val)).Canon $st $(g.off))
@@ -660,7 +636,6 @@ meta def addSelfLemmas (self : Name) (gs : Array GMember) (cap : Nat) : TermElab
     let σ ← inferType st
     let hcap ← mkAppM ``And.left #[mkApp (Lean.mkConst (n "wf")) s]
     for g in gs do
-      if g.faith.isNone && !g.m.isBitField then continue
       let x := g.m.name
       let get := Lean.mkConst (n x)
       let ft ← inferType (Lean.mkConst (n s!"framed_{x}"))
@@ -751,7 +726,6 @@ meta def addMemberFacts (self : Name) (gs : Array GMember) (storage : Term) (cap
     thm s!"framed_{x}" (← mkAppOptM ``CValue.Framed #[α, c]) framed
     if g.m.count.isSome then
       thm s!"ebits_{x}" (← bitsOf elemTy cElem g.m.bits) (← mkEqRefl (lit g.m.bits))
-    if g.faith.isNone then continue
     -- Stability and canonicity are about one element of an array.
     let (sα, sc) := if g.m.count.isSome then (elemTy, cElem) else (α, c)
     let stable ← if g.m.isBitField then
@@ -1110,7 +1084,6 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     if small then `($(mkCIdent (.str `CStyle s!"allZero_{backingC.dropEnd 2}")) $o $n)
     else `(allZero_bytes $sizeLit $o $n)
   let gs ← layout.members.mapM (mkGMember name)
-  let allFaithful := gs.all (!·.faith.isNone)
   let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
   let wfName := sub "WF"
   let capZero := sub "cap_zero"
@@ -1212,16 +1185,13 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   liftTermElabM do
     addSelfLemmas self gs cap
     addDisjointLemmas self gs cap
-  cmds := #[]
-  if allFaithful then
-    let (beforeCast, afterCast) ← extDecls name gs wfZero small sizeLit
-      bitsLit backingLean
-    liftTermElabM <| addStorageExt self gs cap
-    elabAll beforeCast
-    liftTermElabM do
-      addCastSelf self gs
-      if small then addAboveLemma self gs (8 * size)
-    cmds := cmds ++ afterCast
+  let (beforeCast, afterCast) ← extDecls name gs wfZero small sizeLit bitsLit backingLean
+  liftTermElabM <| addStorageExt self gs cap
+  elabAll beforeCast
+  liftTermElabM do
+    addCastSelf self gs
+    if small then addAboveLemma self gs (8 * size)
+  cmds := afterCast
   let named := layout.members.map fun m => mkIdentFrom name (.mkSimple m.name)
   cmds := cmds.push (← liftMacroM <| structRepr name named)
   let layoutName := sub "cLayout"

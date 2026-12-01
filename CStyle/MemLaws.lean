@@ -23,6 +23,9 @@ instance : FaithfulCValue (Ptr n) where
       simp; omega)
   zeroCanon := bitsValue_zeroCanon 64 _ _ (by decide) (by decide) (by simp)
 
+instance : AlwaysCanonCValue (Ptr n) :=
+  ⟨bitsValue_alwaysCanon 64 _ _ (by decide) (by decide) fun _ => by simp [UInt64.and_assoc]⟩
+
 /-! Reasoning about memory: what was stored is loaded back, and stores elsewhere leave it. -/
 
 theorem Mem.read_write [CValue α] [LawfulCValue α] (m : Mem) (b : Nat) (v : α)

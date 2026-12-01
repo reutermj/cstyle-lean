@@ -639,12 +639,125 @@ lawful_signed Int16 16 48
 lawful_signed Int32 32 32
 lawful_signed Int64 64 0
 
-/- Values whose round trip Lean cannot state or prove (the platform-sized integers, floats) still
-read and write only their own bits. -/
-instance : FramedCValue USize := ⟨bitsValue_framed 64 _ _ (by decide) (by decide)⟩
-instance : FramedCValue ISize := ⟨bitsValue_framed 64 _ _ (by decide) (by decide)⟩
-instance : FramedCValue Float := ⟨bitsValue_framed 64 _ _ (by decide) (by decide)⟩
-instance : FramedCValue Float32 := ⟨bitsValue_framed 32 _ _ (by decide) (by decide)⟩
+lawful_scalar USize 64
+  simp [CBitField.toBits, CBitField.ofBits, lowBits]
+lawful_scalar ISize 64
+  simp [CBitField.toBits, CBitField.ofBits, lowBits]
+
+/-! ### Floats
+
+Lean models a `Float` as its IEEE 754 bits, with every `NaN` the one canonical `NaN`
+(`Float.Model`). Decoding the bits of a modeled float gives it back, so floats read back what was
+written. A `NaN` with another payload decodes to the canonical one, so a float member is canonical
+only by the struct's invariant, like a `bool`. Compiled code keeps `NaN` payloads; proofs see the
+model. -/
+
+section Floats
+
+open Float.Model UnpackedFloat
+
+theorem sign_ofBitVec_toBitVec (v : BitVec 1) : (Sign.ofBitVec v).toBitVec = v := by
+  revert v; decide
+
+theorem packComponents_unpack (spec : Format) (b : BitVec spec.numBits) :
+    packComponents spec (Sign.ofBitVec (unpackSign b)) (unpackExponent b) (unpackMantissa b) = b := by
+  rw [packComponents, sign_ofBitVec_toBitVec]
+  ext i hi
+  simp [unpackSign, unpackExponent, unpackMantissa, BitVec.getElem_append]
+  rw [← BitVec.getLsbD_eq_getElem]
+  split
+  · rfl
+  · split <;> congr 1 <;> omega
+
+/-- Packing the unpacked bits of a float gives them back, unless they are a non-canonical `NaN`. -/
+theorem pack_unpack (spec : Format) (b : BitVec spec.numBits) (hv : spec.Valid b) :
+    UnpackedFloat.pack spec (UnpackedFloat.unpack spec b) = b := by
+  have he := spec.he
+  have hm := spec.hm
+  have h4 : 4 ≤ 2 ^ spec.exponentBits :=
+    Nat.le_trans (by decide : 4 ≤ 2 ^ 2) (Nat.pow_le_pow_right (by decide) he)
+  have hE := (unpackExponent b).isLt
+  have hM := (unpackMantissa b).isLt
+  unfold UnpackedFloat.unpack
+  simp only
+  by_cases hn : unpackExponent b = -1#_
+  · rw [ite_eq_left_iff.mpr (fun h => absurd hn h)]
+    split
+    · conv => rhs; rw [← packComponents_unpack spec b]
+      simp [UnpackedFloat.pack, packedInfinity, *]
+    · rw [UnpackedFloat.pack, hv.eq_packedNaN hn ‹_›]
+  rw [ite_eq_right_iff.mpr (fun h => absurd h hn)]
+  by_cases h0 : unpackExponent b = 0#_
+  · rw [ite_eq_left_iff.mpr (fun h => absurd h0 h)]
+    have hz : (unpackExponent b).toNat = 0 := by simp [h0]
+    split
+    · conv => rhs; rw [← packComponents_unpack spec b]
+      simp [UnpackedFloat.pack, packedZero, *]
+    · -- Subnormal: the exponent field stays zero and the mantissa is stored as is.
+      rename_i hm0
+      conv => rhs; rw [← packComponents_unpack spec b]
+      have hpos : (unpackMantissa b).toNat ≠ 0 := by
+        intro h; apply hm0; exact BitVec.eq_of_toNat_eq (by simpa using h)
+      have hlog : (unpackMantissa b).toNat.log2 < spec.mantissaBitsWithoutImplicit :=
+        (Nat.log2_lt hpos).mpr hM
+      simp only [UnpackedFloat.pack, Format.mantissaBits,
+        show ¬ (unpackMantissa b).toNat.log2 + 1 = 1 + spec.mantissaBitsWithoutImplicit by omega,
+        ite_false, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+      rw [ite_eq_right_iff.mpr (fun h => absurd h (by simp [h0]; omega)), h0]
+  rw [ite_eq_right_iff.mpr (fun h => absurd h h0)]
+  -- Normal: the mantissa has its implicit leading bit, which packing drops again.
+  conv => rhs; rw [← packComponents_unpack spec b]
+  have hne : (unpackExponent b).toNat + 1 < 2 ^ spec.exponentBits := by
+    have : (unpackExponent b).toNat ≠ 2 ^ spec.exponentBits - 1 := by
+      intro h; apply hn; apply BitVec.eq_of_toNat_eq
+      simp [h, BitVec.neg_one_eq_allOnes, BitVec.toNat_allOnes]
+    omega
+  have hval : (1#1 ++ unpackMantissa b).toNat =
+      2 ^ spec.mantissaBitsWithoutImplicit + (unpackMantissa b).toNat := by
+    rw [BitVec.toNat_append, ← Nat.shiftLeft_add_eq_or_of_lt hM, Nat.shiftLeft_eq]
+    simp
+  have hlog : (1#1 ++ unpackMantissa b).toNat.log2 = spec.mantissaBitsWithoutImplicit := by
+    rw [hval]
+    have hp : 0 < 2 ^ spec.mantissaBitsWithoutImplicit := Nat.two_pow_pos _
+    apply Nat.le_antisymm
+    · exact Nat.lt_succ_iff.mp ((Nat.log2_lt (by omega)).mpr (by rw [Nat.pow_succ]; omega))
+    · exact (Nat.le_log2 (by omega)).mpr (by omega)
+  have hex : ((↑(unpackExponent b).toNat - (↑spec.exponentBias + ↑spec.mantissaBitsWithoutImplicit) : Int) +
+      ↑spec.exponentBias + ↑spec.mantissaBitsWithoutImplicit).toNat = (unpackExponent b).toNat := by
+    omega
+  have hmod : BitVec.ofNat spec.mantissaBitsWithoutImplicit (1#1 ++ unpackMantissa b).toNat =
+      unpackMantissa b := by
+    apply BitVec.eq_of_toNat_eq; simp [hval]
+  simp only [UnpackedFloat.pack, Format.mantissaBits, hex, hlog, hmod,
+    show ¬ 2 ^ spec.exponentBits ≤ (unpackExponent b).toNat + 1 by omega,
+    Nat.add_comm spec.mantissaBitsWithoutImplicit 1, ite_true, ite_false, BitVec.ofNat_toNat,
+    BitVec.setWidth_eq]
+
+theorem Float.ofBits_toBits (f : Float) : Float.ofBits f.toBits = f := by
+  rcases f with ⟨⟨bits, valid⟩⟩
+  simp only [_root_.Float.ofBits, _root_.Float.toBits, Float.Model.ofBits, Float.Model.pack,
+    _root_.Float.ofModel.injEq, Float.Model.mk.injEq]
+  apply UInt64.toBitVec_inj.mp
+  simpa using pack_unpack _ _ valid
+
+theorem Float32.ofBits_toBits (f : Float32) : Float32.ofBits f.toBits = f := by
+  rcases f with ⟨⟨bits, valid⟩⟩
+  simp only [_root_.Float32.ofBits, _root_.Float32.toBits, Float32.Model.ofBits, Float32.Model.pack,
+    _root_.Float32.ofModel.injEq, Float32.Model.mk.injEq]
+  apply UInt32.toBitVec_inj.mp
+  simpa using pack_unpack _ _ valid
+
+end Floats
+
+lawful_scalar Float 64
+  simp [CBitField.toBits, CBitField.ofBits, lowBits, Float.ofBits_toBits]
+lawful_scalar Float32 32
+  have : ∀ x : UInt32, x &&& (lowBits 32).toUInt32 = x := by
+    intro x
+    rw [show (lowBits 32).toUInt32 = 4294967295 by decide]
+    apply UInt32.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [show (4294967295 : UInt32) = -1 by decide, hi]
+  simp [CBitField.toBits, CBitField.ofBits, this, Float32.ofBits_toBits]
 
 /-! ## Arrays -/
 
@@ -1165,6 +1278,12 @@ instance : FaithfulCValue Int8 := { zeroCanon := scalarValue_zeroCanon 8 (by dec
 instance : FaithfulCValue Int16 := { zeroCanon := scalarValue_zeroCanon 16 (by decide) (by decide) (by decide) }
 instance : FaithfulCValue Int32 := { zeroCanon := scalarValue_zeroCanon 32 (by decide) (by decide) (by decide) }
 instance : FaithfulCValue Int64 := { zeroCanon := scalarValue_zeroCanon 64 (by decide) (by decide) (by decide) }
+instance : FaithfulCValue USize :=
+  { zeroCanon := bitsValue_zeroCanon 64 _ _ (by decide) (by decide) (by simp [CBitField.toBits, CBitField.ofBits]) }
+instance : FaithfulCValue ISize :=
+  { zeroCanon := bitsValue_zeroCanon 64 _ _ (by decide) (by decide) (by simp [CBitField.toBits, CBitField.ofBits]; rfl) }
+instance : FaithfulCValue Float := { zeroCanon := bitsValue_zeroCanon 64 _ _ (by decide) (by decide) (by decide) }
+instance : FaithfulCValue Float32 := { zeroCanon := bitsValue_zeroCanon 32 _ _ (by decide) (by decide) (by decide) }
 
 /-- Bits read back are already masked to their width. -/
 theorem readBits_masked {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o w : Nat) (hw : w ≤ 64)
@@ -1215,6 +1334,18 @@ theorem scalarValue_alwaysCanon [CBitField α] [LawfulCBitField α] (w : Nat) (h
     (CStorage.readBits st o w) : α)) = st
   have hm := readBits_masked st o w hw64 hb
   have hd := LawfulCBitField.dual (α := α) w (CStorage.readBits st o w) hw0 hw
+  rw [hm] at hd
+  rw [writeBits_low st o w _ (CStorage.readBits st o w) hw0 hw64 hb (by rw [hd, hm])]
+  exact writeBits_readBits st o w hw0 hw64 hb
+
+/-- A member stored as bits it decodes and encodes back unchanged is canonical whatever its bits. -/
+theorem bitsValue_alwaysCanon (w : Nat) (enc : α → UInt64) (dec : UInt64 → α) (hw0 : 0 < w)
+    (hw64 : w ≤ 64) (h : ∀ x, enc (dec (x &&& lowBits w.toUInt64)) &&& lowBits w.toUInt64 =
+      x &&& lowBits w.toUInt64) : (bitsValue w enc dec).AlwaysCanon := by
+  intro σ _ _ st o hb
+  show CStorage.writeBits st o w (enc (dec (CStorage.readBits st o w))) = st
+  have hm := readBits_masked st o w hw64 hb
+  have hd := h (CStorage.readBits st o w)
   rw [hm] at hd
   rw [writeBits_low st o w _ (CStorage.readBits st o w) hw0 hw64 hb (by rw [hd, hm])]
   exact writeBits_readBits st o w hw0 hw64 hb

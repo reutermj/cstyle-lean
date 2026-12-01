@@ -83,3 +83,34 @@ static struct Buffer put(struct Buffer b, uint8_t v) {
 #guard (put default 7).data == #[7, 0, 0, 0]
 #guard (put default 7).used == 1
 #guard c!((uint8_t)-1) == 255
+
+-- Every member type reads back what was written, so every struct gets extensionality and nests.
+struct Sample {
+  double value;
+  float weight;
+  size_t count;
+  ssize_t delta;
+  struct Sample *next;
+};
+
+struct Batch {
+  struct Sample first;
+  uint8_t n;
+};
+
+open CStyle
+
+theorem set_value (s : Sample) : (s.modify_value fun _ => 1.5).value = 1.5 := by simp
+theorem set_weight (s : Sample) (w : float) : (s.modify_weight fun _ => w).weight = w := by simp
+theorem set_count (s : Sample) : (s.modify_count (· + 1)).count = s.count + 1 := by simp
+theorem set_delta (s : Sample) : (s.modify_delta fun _ => -1).delta = -1 := by simp
+theorem set_first (b : Batch) (s : Sample) : (b.modify_first fun _ => s).first = s := by simp
+
+theorem sample_eq_iff (a b : Sample) :
+    a = b ↔ a.value = b.value ∧ a.weight = b.weight ∧ a.count = b.count ∧ a.delta = b.delta ∧
+      a.next = b.next :=
+  Sample.ext_iff
+
+theorem load_store_double (m : Mem) (p : Ptr `double) (v : double)
+    (h : 8 * p.addr.toNat + 64 ≤ 8 * m.bytes.size) : (m.store p v).load p = v :=
+  Mem.read_write m _ v h

@@ -251,9 +251,8 @@ theorem translate_x (p : Point) (dx dy : int32_t) : (translate p dx dy).x = p.x 
 For members `x` and `y` of a struct `s`:
 
 - `(s.modify_x f).y = s.y`: setting `x` leaves every other member unchanged.
-- `(s.modify_x f).x = f s.x`, for members that read back exactly what was written: `bool`,
-  integers, enums, nested structs, and arrays of these (given the new array has the declared
-  length). A bit field reads back `f s.x` truncated to its width, as in C.
+- `(s.modify_x f).x = f s.x`: every member type reads back what was written (an array given the
+  declared length). A bit field reads back `f s.x` truncated to its width, as in C.
 - `s.xs.size = N` for an array member `xs[N]`.
 - `S.ext` and `S.ext_iff`: structs with equal members are equal.
 
@@ -269,17 +268,18 @@ the ones the proofs are about.
 
 Every struct carries a proof, with no run-time cost, that its storage has the right size, that
 padding bits are zero, and that members are stored canonically (a `bool` is 0 or 1, a nested
-struct's padding is zero). Each member write comes with the proof that it keeps this. Integers and
-bit fields are canonical whatever their bits, so the invariant leaves them out.
+struct's padding is zero, a float `NaN` is the canonical one). Each member write comes with the
+proof that it keeps this. Integers, pointers and bit fields are canonical whatever their bits, so
+the invariant leaves them out.
 
 Proving all this when a struct is declared costs about 0.1 s for 8 members, 0.2 s for 16 and 0.6 s
 for 32 (with Lean's optimized build, on several cores). The proofs are built as terms and checked
 by Lean's kernel, without elaboration or tactics; the `(s.modify_x f).y = s.y` lemmas, one per
 pair of members, are most of what remains for large structs.
 
-`float`, `double`, `size_t` and `ssize_t` members get the lemmas about other members, but not
-read-back or extensionality: Lean cannot prove anything about floats' bit conversions, and the
-size types depend on the platform.
+Floats are proved about through Lean's model of them, which is their IEEE 754 bits with every
+`NaN` the canonical one. Compiled code keeps a `NaN`'s payload, so a proof about the bits of a
+`NaN` is about the model, not the machine. Nothing else differs.
 
 ## Memory
 
