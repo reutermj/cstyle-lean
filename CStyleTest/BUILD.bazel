@@ -37,6 +37,7 @@ build_test(
     name = "basics_test",
     targets = [
         ":Basics",
+        ":Everyday",
         ":Heap",
         ":Loops",
         ":Pointers",
@@ -148,4 +149,29 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
     deps = ["@rules_lean//lean/stdlib:Std.Tactic.Do"],
+)
+
+lean_module(
+    name = "Everyday",
+    src = "Everyday.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Everyday",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+cstyle_c_structs(
+    name = "everyday_structs",
+    module = ":Everyday",
+    module_name = "CStyleTest.Everyday",
+    structs = [
+        "Pixel",
+        "Pt",
+    ],
 )

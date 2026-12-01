@@ -34,6 +34,9 @@ declare_syntax_cat cdecl (behavior := both)
 
 /-- A type name: `uint32_t`, `bool`, a typedef, a struct declared with `typedef`. -/
 syntax (name := tyName) ident : ctype
+/-- `unsigned int`, `long long`, `signed char`, ...: C's integer types by size. -/
+syntax (name := tyWords) (&"unsigned" <|> &"signed" <|> &"long" <|> &"short")
+  (&"char" <|> &"short" <|> &"int" <|> &"long")+ : ctype
 syntax (name := tyStruct) &"struct" ident : ctype
 syntax (name := tyEnum) &"enum" ident : ctype
 
@@ -41,6 +44,11 @@ syntax (name := tyEnum) &"enum" ident : ctype
 
 syntax:max (name := eNum) num : cexpr
 syntax:max (name := eSci) scientific : cexpr
+/-- A literal with a suffix, `1u`, `10UL`, `1.5f`, has the suffix's type: `u` is `uint32_t`, `l`
+and `ll` are `int64_t`, `ul` and `ull` are `uint64_t`, `f` is `float`. -/
+syntax:max (name := eSuffixed) (num <|> scientific) noWs ident : cexpr
+/-- A character literal is its code, as in C. -/
+syntax:max (name := eChar) char : cexpr
 syntax:max (name := eVar) ident : cexpr
 syntax:max (name := eParen) "(" cexpr ")" : cexpr
 syntax:max (name := eCall) ident "(" cexpr,* ")" : cexpr
@@ -79,7 +87,7 @@ syntax:20 (name := eCond) cexpr:21 " ? " cexpr " : " cexpr:20 : cexpr
 
 /-! ## Statements -/
 
-syntax cinit := ("{" cexpr,* "}") <|> cexpr
+syntax cinit := ("{" (cfieldInit,+ <|> cexpr,*) "}") <|> cexpr
 syntax cdeclarator := ("*")? ident ("[" (cexpr)? "]")? (" = " cinit)?
 syntax cvardecl := (&"const")? ctype cdeclarator,+
 
@@ -121,6 +129,10 @@ syntax (name := dFun) (&"static")? (&"inline")? (&"heap")? ctype ("*")? ident "(
 syntax (name := dStruct) (&"packed" <|> &"lean")? &"struct" ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
+/-- `#define NAME value`: a constant. -/
+-- `#define` as one token would not reach modules importing this one: tokens new in a module stay
+-- private to it.
+syntax (name := dDefine) "#" noWs &"define" ident cexpr : cdecl
 syntax (name := dTypedef) &"typedef" ctype ident ";" : cdecl
 syntax (name := dTypedefStruct) &"typedef" (&"packed" <|> &"lean")? &"struct" (ident)? "{" cfield* "}"
   ident ";" : cdecl
@@ -245,11 +257,37 @@ meta def scalarInfo : String → Option (Name × Option Nat)
   | "ssize_t" => some (``ssize_t, some 64)
   | "float" => some (``float, some 32)
   | "double" => some (``double, some 64)
+  -- C's integer types, by their size on the supported targets. `char` is signed, as on x86-64 and
+  -- macOS (it is unsigned on Linux for ARM64).
+  | "char" => some (``int8_t, some 8)
+  | "short" => some (``int16_t, some 16)
+  | "int" => some (``int32_t, some 32)
+  | "long" => some (``int64_t, some 64)
+  | "unsigned" => some (``uint32_t, some 32)
+  | "signed" => some (``int32_t, some 32)
   | _ => none
+
+/-- The fixed-width type of a C integer type spelled in words, e.g. `unsigned long` is
+`uint64_t`. -/
+meta def wordsType (words : List String) : Option String :=
+  let unsigned := words.contains "unsigned"
+  let base := words.filter fun w => w != "unsigned" && w != "signed"
+  let bits := match base with
+    | ["char"] => some 8
+    | ["short"] | ["short", "int"] => some 16
+    | [] | ["int"] => some 32
+    | ["long"] | ["long", "int"] | ["long", "long"] | ["long", "long", "int"] => some 64
+    | _ => none
+  bits.map fun b => s!"{if unsigned then "u" else ""}int{b}_t"
 
 /-- The C scalar type `t` names directly, e.g. `"uint32_t"`. -/
 meta def scalarName? (t : TSyntax `ctype) : Option String :=
-  if t.raw.isOfKind ``tyName then
+  if t.raw.isOfKind ``tyWords then
+    let atoms := t.raw.getArgs.toList.flatMap fun a =>
+      if a.isAtom then [a.getAtomVal] else a.getArgs.toList.flatMap fun b =>
+        if b.isAtom then [b.getAtomVal] else b.getArgs.toList.map (·.getAtomVal)
+    wordsType (atoms.filter (· != ""))
+  else if t.raw.isOfKind ``tyName then
     match t.raw[0].getId with
     | .str .anonymous s => if (scalarInfo s).isSome then some s else none
     | _ => none
@@ -264,6 +302,9 @@ meta def transType (t : TSyntax `ctype) : MacroM Term := do
 
 /-- `c_name% T`: the full name of the type `T`, as a `Name`, for `Ptr`. -/
 syntax (name := cName) "c_name%" ident : term
+
+/-- `c_init% (T) [a, b]`: the struct `T` with its members, in order, set to `a`, `b`. -/
+syntax (name := cInit) "c_init%" "(" term ")" "[" term,* "]" : term
 
 @[term_elab cName] meta def elabCName : Lean.Elab.Term.TermElab := fun stx _ => do
   let n := stx[1].getId
@@ -314,6 +355,14 @@ meta def modifyName (field : Ident) : Ident :=
 
 mutual
 
+/-- `{ .x = 1, .y = 2 }` of type `ty`: the default value, with the members given. -/
+meta partial def designatedInit (ty : Term) (inits : Array Syntax) : MacroM Term := do
+  let mut acc ← `((default : $ty))
+  for init in inits do
+    let v ← transExpr ⟨init[3]⟩
+    acc ← `($acc |>.$(modifyName ⟨init[1]⟩):ident (fun _ => $v))
+  return acc
+
 meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   let raw := e.raw
   if raw.isOfKind choiceKind then
@@ -327,6 +376,18 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   | ``eVar =>
     if raw[0].getId == `NULL then `(NULL) else return ⟨raw[0]⟩
   | ``eNum | ``eSci => return ⟨raw[0]⟩
+  | ``eSuffixed =>
+    let ty := match raw[1].getId.toString.toLower with
+      | "u" => some ``uint32_t
+      | "l" | "ll" => some ``int64_t
+      | "ul" | "lu" | "ull" | "llu" => some ``uint64_t
+      | "f" => some ``float
+      | _ => none
+    let some ty := ty | Macro.throwErrorAt raw[1] s!"unknown literal suffix `{raw[1].getId}`"
+    `(($(⟨raw[0]⟩) : $(mkCIdentFrom raw[1] ty)))
+  | ``eChar =>
+    let some c := raw[0].isCharLit? | Macro.throwErrorAt raw[0] "bad character literal"
+    return ⟨(Syntax.mkNumLit (toString c.toNat)).raw⟩
   | ``eParen => `(($(← transExpr ⟨raw[1]⟩)))
   | ``eCall =>
     let f : Ident := ⟨raw[0]⟩
@@ -340,12 +401,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   | ``eIndex | ``eMember | ``eArrow =>
     let (base, steps) ← transPath e
     `(c_path% ($base) $steps*)
-  | ``eCompound =>
-    let mut acc ← `((default : $(← transType ⟨raw[1]⟩)))
-    for init in raw[4].getSepArgs do
-      let v ← transExpr ⟨init[3]⟩
-      acc ← `($acc |>.$(modifyName ⟨init[1]⟩):ident (fun _ => $v))
-    return acc
+  | ``eCompound => designatedInit (← transType ⟨raw[1]⟩) raw[4].getSepArgs
   | ``eCast =>
     let cast ← `((CCast.cast $(← transExpr ⟨raw[3]⟩) : $(← transType ⟨raw[1]⟩)))
     -- `(x) - y` parses as a cast of `-y` to `x`, which is right only if `x` names a type.
@@ -532,7 +588,9 @@ meta def optional? (opt : Syntax) : Option Syntax :=
 
 /-- `T *`: a pointer to the type `t` names. -/
 meta def ptrType (t : TSyntax `ctype) : MacroM Term := do
-  let n : Ident := ⟨t.raw[if t.raw.isOfKind ``tyName then 0 else 1]⟩
+  let n : Ident := match scalarName? t with
+    | some s => mkIdentFrom t (.mkSimple s)
+    | none => ⟨t.raw[if t.raw.isOfKind ``tyName then 0 else 1]⟩
   `(Ptr (c_name% $n))
 
 meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doElem)) := do
@@ -550,20 +608,25 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
     let size ← (if arr.size == 3 then optional? arr[1]! else none).mapM (transExpr ⟨·⟩)
     let init := (if decl[3].getNumArgs == 2 then some decl[3][1] else none).map (·[0])
     let brace := init.filter fun i => i.getNumArgs == 3 && i[0].isToken "{"
-    let elems ← brace.mapM fun b => b[1].getSepArgs.mapM (transExpr ⟨·⟩)
+    let designated := brace.filter fun b => b[1].getSepArgs.any (·.isOfKind ``cfieldInit)
+    let elems ← if designated.isSome then pure none
+      else brace.mapM fun b => b[1].getSepArgs.mapM (transExpr ⟨·⟩)
     let (declTy, value) ← match arr.isEmpty, init, elems, size with
       | false, _, some es, some n =>
         pure (← `(Array $ty), ← `(arrayInit (CIndex.toNat $n) #[$es,*]))
       | false, _, some es, none => pure (← `(Array $ty), ← `(#[$es,*]))
       | false, none, _, some n =>
         pure (← `(Array $ty), ← `(Array.replicate (CIndex.toNat $n) default))
-      | false, _, _, _ => Macro.throwErrorAt decl "an array needs a size or a `{...}` initializer"
-      | true, some _, some _, _ =>
-        Macro.throwErrorAt decl "brace initializers are supported only for arrays"
+      | false, _, _, _ =>
+        if designated.isSome then Macro.throwErrorAt decl "an array's initializer lists its elements"
+        else Macro.throwErrorAt decl "an array needs a size or a `{...}` initializer"
+      | true, _, some es, _ => pure (ty, ← `(c_init% ($ty) [$es,*]))
       | true, some i, none, _ =>
-        let (pre, v) ← transValue ctx i
-        out := out ++ pre
-        pure (ty, v)
+        if let some b := designated then pure (ty, ← designatedInit ty b[1].getSepArgs)
+        else
+          let (pre, v) ← transValue ctx i
+          out := out ++ pre
+          pure (ty, v)
       | true, none, _, _ => pure (ty, ← `(default))
     out := out.push <| ← if isConst then `(doElem| let $x:ident : $declTy := $value)
       else `(doElem| let mut $x:ident : $declTy := $value)
@@ -939,6 +1002,21 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
       Macro.throwUnsupported
     let name : Ident := ⟨raw[7]⟩
     return (← transStruct name (raw[5].getArgs.map parseField)) ++ (← tagAlias raw[3] name)
+  | ``dDefine =>
+    let name : Ident := ⟨raw[2]⟩
+    -- An unsuffixed literal takes its type from where it is used, so the constant is a numeral of
+    -- any type.
+    let lit := raw[3]
+    let negated := lit.isOfKind ``eNeg && lit[1].isOfKind ``eNum
+    if lit.isOfKind ``eNum || lit.isOfKind ``eChar || negated then
+      let n : NumLit := ⟨(← transExpr ⟨if negated then lit[1] else lit⟩).raw⟩
+      if negated then
+        return #[← `(command| @[expose] public abbrev $name {α : Type} [OfNat α $n] [Neg α] : α := -$n)]
+      return #[← `(command| @[expose] public abbrev $name {α : Type} [OfNat α $n] : α := $n)]
+    if lit.isOfKind ``eSci then
+      let n : Term := ⟨lit[0]⟩
+      return #[← `(command| @[expose] public abbrev $name {α : Type} [OfScientific α] : α := $n)]
+    return #[← `(command| @[expose] public abbrev $name := $(← transExpr ⟨raw[3]⟩))]
   | ``dConst =>
     return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← transExpr ⟨raw[4]⟩))]
   | ``dFun => transFun raw

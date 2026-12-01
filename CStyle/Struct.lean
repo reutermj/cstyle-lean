@@ -1043,6 +1043,24 @@ meta def pathBase (base : Term) (steps : List Step) : TermElabM (Term × List St
           return (mkIdentFrom base root, fields.map (.field <| mkIdentFrom base ·) ++ steps)
   return (base, steps)
 
+@[term_elab cInit] meta def elabCInit : TermElab := fun stx expected? => do
+  let ty ← whnfR (← elabType stx[2])
+  let some n := ty.getAppFn.constName? | throwErrorAt stx[2] "`{stx[2]}` is not a struct"
+  let env ← getEnv
+  -- C skips unnamed bit fields when initializing in order.
+  let names ← match getLayout? env n with
+    | some l => pure <| (l.members.filter (·.name != "")).map (·.name)
+    | none =>
+      if isStructure env n then pure <| (getStructureFields env n).map (·.toString)
+      else throwErrorAt stx[2] "`{stx[2]}` is not a struct"
+  let vals := stx[5].getSepArgs
+  if vals.size > names.size then
+    throwErrorAt stx s!"too many initializers: `{n}` has {names.size} members"
+  let mut acc ← `((default : $(⟨stx[2]⟩)))
+  for (v, f) in vals.zip names do
+    acc ← `($acc |>.$(mkIdent (.mkSimple s!"modify_{f}")):ident (fun _ => $(⟨v⟩)))
+  elabTerm acc expected?
+
 @[term_elab cPath] meta def elabCPath : TermElab := fun stx expected? => do
   let (base, steps) ← pathBase ⟨stx[1]⟩ (stx[2].getArgs.map parseStep).toList
   let e ← elabPathRead (← elabTerm base none) steps
