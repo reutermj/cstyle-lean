@@ -140,6 +140,66 @@ fields wherever they appear, not only as results. The fork's types are lowered b
 representation per type; this needs a representation per instantiation (`Prod UInt32 S` and
 `Prod Nat Nat` differ), computed from the type arguments in the mono phase.
 
+## Structural limits
+
+What CStyle cannot work around however it translates C, because it comes from Lean's language,
+compiler or runtime. Each needs a change there (the numbers above), or is a cost of Lean's
+semantics that only proofs can remove.
+
+**Representation: everything composite is a heap object.** Lean has no value types besides scalars:
+a structure, tuple, array, `Option` or inductive is a reference-counted heap object, and every
+scalar inside one is boxed (a separate heap object for `UInt64`, `Float`, `USize`). CStyle can
+choose which Lean type a C type becomes, but every choice other than a single scalar allocates.
+Only the compiler can keep a value on the stack (1, 7, 9; still missing: tuples holding values
+(15), sum types (10, 11)).
+
+**Types are lowered by name, not by instantiation.** The compiler gives each type name one
+representation, so `Prod UInt32 UInt32` cannot be a value while `Prod Nat Nat` stays an object, and
+the mono phase erases numeric type arguments, so `FixedArray UInt32 256` cannot carry its length.
+CStyle works around the second by declaring a type per array length; the first needs
+per-instantiation representations (15). Compilation also cannot declare new types, which is why
+unboxed results use the fixed `UnboxedWords2..8`.
+
+**Purity: no mutation, so values are copied unless the compiler proves otherwise.** C mutates in
+place and passes pointers; Lean returns new values. In-place update then depends on the compiler:
+for heap objects, a dynamic check that the object is unshared; for values, a proof that the old
+value is dead (done for array element writes). A large value passed to a function is copied in and
+out where C passes a pointer (13). Pointer out-parameters become returned tuples (7, 15).
+
+**Loops are recursive functions over a state tuple.** `do` notation turns a loop into a function
+taking and returning all its mutable variables as nested tuples, and code after an `if` into a local
+function. The compiler has to undo each of these (3, 4, 7) before C's shape returns, and a loop run
+inside another loop is a call each time, which keeps Clang from fusing or vectorizing them (14).
+Lean's compiler does none of the loop optimizations C compilers rely on (invariant hoisting was
+added as 6); everything else is left to Clang seeing through the generated C.
+
+**Defined behaviour where C has undefined behaviour.** Lean defines what C leaves undefined: signed
+overflow wraps, division by zero gives 0, shifts are taken modulo the width, a float converted to an
+integer saturates (NaN to 0), an array index out of bounds reads a default and writes nothing.
+Each costs a check or forgoes an optimization C compilers make by assuming the case cannot happen
+(signed overflow lets Clang widen loop counters and vectorize). Removing a check needs a proof that
+it cannot fail, such as a bounds proof for an index; a compiler can only make the checks cheaper
+(12).
+
+**Floats are their model's.** Lean's proofs about floats treat every NaN as the canonical one, and
+the runtime canonicalizes NaN whenever it converts a float to or from its bits, which a struct of
+floats stored as bits does on every access: compare-and-select instructions C does not have.
+Storing floats as `Float` fields of an unboxed struct (1) avoids the conversions; the semantics
+stay.
+
+**Recursion needs termination proofs.** A C function calling itself would be a `partial def` in
+Lean, which proofs cannot unfold, or need a termination measure CStyle cannot infer, so CStyle does
+not support recursion.
+
+**Module visibility.** Under Lean's module system a public function's body, which CStyle exposes so
+that other modules' proofs can unfold it, cannot refer to a private definition, so a public C
+function cannot call a `static` one. Exposing less, or making `static` functions public, changes
+what proofs can see or what names collide; this needs a decision in Lean or in CStyle's model of
+linkage.
+
+**Compile time.** Proofs that each struct's members behave like fields are checked when the struct
+is declared: O(n²) lemmas for n members. Not a run-time cost, but it is what structs cost in Lean.
+
 ## Control
 
 C-like control is also about knowing what a function does. Proposed:
