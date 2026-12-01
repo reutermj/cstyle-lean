@@ -399,6 +399,12 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     `(c_path% ($base) $steps*)
   | ``eCompound => designatedInit (← transType ⟨raw[1]⟩) raw[4].getSepArgs
   | ``eCast =>
+    -- A literal has no type of its own until it is used, so casting it just gives it the type.
+    let operand := raw[3]
+    let literal := operand.isOfKind ``eNum || operand.isOfKind ``eSci || operand.isOfKind ``eChar ||
+      (operand.isOfKind ``eNeg && (operand[1].isOfKind ``eNum || operand[1].isOfKind ``eSci))
+    if literal && (raw[1].isOfKind ``tyWords || (scalarName? ⟨raw[1]⟩).isSome) then
+      return ← `(($(← transExpr ⟨operand⟩) : $(← transType ⟨raw[1]⟩)))
     let cast ← `((CCast.cast $(← transExpr ⟨raw[3]⟩) : $(← transType ⟨raw[1]⟩)))
     -- `(x) - y` parses as a cast of `-y` to `x`, which is right only if `x` names a type.
     let t := raw[1]

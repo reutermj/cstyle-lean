@@ -67,3 +67,19 @@ static int constants() {
 #guard points == 1 + 2 + 0 + 5 + 30 + 4095 + 7 + 100
 #guard scale 2 == 3
 #guard constants == 640 - 3 + 65
+
+-- A member may be called `data`, and a cast gives a literal its type.
+struct Buffer {
+  uint8_t data[4];
+  uint8_t used;
+};
+
+static struct Buffer put(struct Buffer b, uint8_t v) {
+  b.data[b.used] = v;
+  b.used += (uint8_t)1;
+  return b;
+}
+
+#guard (put default 7).data == #[7, 0, 0, 0]
+#guard (put default 7).used == 1
+#guard c!((uint8_t)-1) == 255

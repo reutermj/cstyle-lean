@@ -434,7 +434,7 @@ meta def extDecls (name : Ident) (gs : Array GMember) (storage : Term) (wfName :
             show (CBitField.ofBits 64 (0 : UInt64) : $storage) = 0 from rfl, $castSelf:ident 0 $wfZero]
           exact writeBits_of_allZero st o $bitsLit _ (by decide) (by decide) hb (by decide) hz))
   else
-    let dataSize := sub "data_size"
+    let dataSize := sub "storage_size"
     cmds := cmds ++ #[
       ← `(public theorem $dataSize (s : $name) : s.storage.data.size = $sizeLit := by
             have : 8 * s.storage.data.size = 8 * $sizeLit := s.wf.1
@@ -975,6 +975,12 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   let self := (← getCurrNamespace) ++ name.getId
   let selfNames := name.getId :: (match typedef with | some (some t) => [t.getId] | _ => [])
   let (layout, members) ← cLayout packed fields self selfNames
+  -- A member's getter `S.x` would collide with these declarations of the struct's own.
+  let reserved := ["storage", "wf", "mk", "WF", "InMember", "ext", "ext_iff", "cast_self",
+    "storage_ext", "storage_size", "cap_zero", "wf_zero", "cLayout", "cDecl", "cCheck", "cBytes"]
+  for m in layout.members do
+    if reserved.contains m.name then
+      throwErrorAt name "member `{m.name}` of `{name.getId}` has a name CStyle uses for the struct's own declarations; rename the member"
   -- C names: the struct's tag, and how C code spells the type.
   let tag := match typedef with
     | some (some t) => t.getId.getString!
