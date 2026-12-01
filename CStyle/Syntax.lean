@@ -32,9 +32,8 @@ declare_syntax_cat cdecl (behavior := both)
 
 /-! ## Types -/
 
-syntax (name := tyScalar) (&"void" <|> &"bool" <|> &"uint8_t" <|> &"uint16_t" <|> &"uint32_t" <|>
-  &"uint64_t" <|> &"int8_t" <|> &"int16_t" <|> &"int32_t" <|> &"int64_t" <|> &"size_t" <|>
-  &"ssize_t" <|> &"float" <|> &"double") : ctype
+/-- A type name: `uint32_t`, `bool`, a typedef, a struct declared with `typedef`. -/
+syntax (name := tyName) ident : ctype
 syntax (name := tyStruct) &"struct" ident : ctype
 syntax (name := tyEnum) &"enum" ident : ctype
 
@@ -116,6 +115,10 @@ syntax (name := dFun) (&"static")? (&"inline")? ctype ident "(" cparam,* ")" cbl
 syntax (name := dStruct) (&"packed" <|> &"lean")? &"struct" ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
+syntax (name := dTypedef) &"typedef" ctype ident ";" : cdecl
+syntax (name := dTypedefStruct) &"typedef" (&"packed" <|> &"lean")? &"struct" (ident)? "{" cfield* "}"
+  ident ";" : cdecl
+syntax (name := dTypedefEnum) &"typedef" &"enum" (ident)? "{" cenumItem,* "}" ident ";" : cdecl
 
 /-! ## Member access
 
@@ -124,6 +127,21 @@ syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
 types along the path: inside a struct with C's layout the whole path becomes one offset into the
 struct's storage, so a nested member is read or written in place rather than by copying out the
 structs and arrays around it. -/
+
+/-- `c_first% a b`: `a` if it elaborates, otherwise `b`. C's `(x) - y` is a cast of `-y` when `x`
+names a type and a subtraction otherwise; the parser cannot tell, so elaboration decides. -/
+syntax (name := cFirst) "c_first%" term:max term:max : term
+
+@[term_elab cFirst] meta def elabCFirst : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let saved ← saveState
+  try
+    Lean.Elab.Term.withoutErrToSorry do
+      let e ← Lean.Elab.Term.elabTermEnsuringType stx[1] expected?
+      Lean.Elab.Term.synthesizeSyntheticMVarsNoPostponing
+      return e
+  catch _ =>
+    saved.restore
+    Lean.Elab.Term.elabTermEnsuringType stx[2] expected?
 
 syntax cpathStep := ("." ident) <|> ("[" term "]")
 syntax (name := cPath) "c_path%" term:max cpathStep* : term
@@ -149,18 +167,20 @@ meta def scalarInfo : String → Option (Name × Option Nat)
   | "double" => some (``double, some 64)
   | _ => none
 
+/-- The C scalar type `t` names directly, e.g. `"uint32_t"`. -/
 meta def scalarName? (t : TSyntax `ctype) : Option String :=
-  if t.raw.isOfKind ``tyScalar then
-    some (if t.raw[0].isAtom then t.raw[0] else t.raw[0][0]).getAtomVal
+  if t.raw.isOfKind ``tyName then
+    match t.raw[0].getId with
+    | .str .anonymous s => if (scalarInfo s).isSome then some s else none
+    | _ => none
   else none
 
 meta def transType (t : TSyntax `ctype) : MacroM Term := do
   if let some s := scalarName? t then
     if let some (n, _) := scalarInfo s then
       return mkCIdentFrom t n
-  if t.raw.isOfKind ``tyStruct || t.raw.isOfKind ``tyEnum then
-    return ⟨t.raw[1]⟩
-  Macro.throwErrorAt t "unsupported C type"
+  -- A typedef, struct or enum is a Lean type of that name.
+  return ⟨t.raw[if t.raw.isOfKind ``tyName then 0 else 1]⟩
 
 /-- Whether `t` is `float` or `double`, which have no decidable equality. -/
 meta def isFloatType (t : TSyntax `ctype) : Bool :=
@@ -203,6 +223,13 @@ mutual
 
 meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   let raw := e.raw
+  if raw.isOfKind choiceKind then
+    -- `(x) - y`: try the cast first.
+    let alts ← raw.getArgs.mapM (transExpr ⟨·⟩)
+    let casts := (raw.getArgs.zip alts).filter (·.1.isOfKind ``eCast) |>.map (·.2)
+    let others := (raw.getArgs.zip alts).filter (!·.1.isOfKind ``eCast) |>.map (·.2)
+    let some first := (casts ++ others)[0]? | Macro.throwUnsupported
+    return ← (casts ++ others)[1:].foldlM (fun acc t => `(c_first% $acc $t)) first
   match raw.getKind with
   | ``eNum | ``eSci | ``eVar => return ⟨raw[0]⟩
   | ``eParen => `(($(← transExpr ⟨raw[1]⟩)))
@@ -219,7 +246,16 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
       let v ← transExpr ⟨init[3]⟩
       acc ← `($acc |>.$(modifyName ⟨init[1]⟩):ident (fun _ => $v))
     return acc
-  | ``eCast => `((CCast.cast $(← transExpr ⟨raw[3]⟩) : $(← transType ⟨raw[1]⟩)))
+  | ``eCast =>
+    let cast ← `((CCast.cast $(← transExpr ⟨raw[3]⟩) : $(← transType ⟨raw[1]⟩)))
+    -- `(x) - y` parses as a cast of `-y` to `x`, which is right only if `x` names a type.
+    let t := raw[1]
+    if t.isOfKind ``tyName && (scalarName? ⟨t⟩).isNone && raw[3].isOfKind ``eNeg then
+      let lhs : Term := ⟨t[0]⟩
+      let difference ← `($lhs - $(← transExpr ⟨raw[3][1]⟩))
+      `(c_first% $cast $difference)
+    else
+      return cast
   | ``eNeg => `(-$(← transExpr ⟨raw[1]⟩))
   | ``eNot => `(!$(← transCond ⟨raw[1]⟩))
   | ``eCompl => `(~~~$(← transExpr ⟨raw[1]⟩))
@@ -232,6 +268,15 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
       if op == "&&" || op == "||" then
         let (a, b) := (← transCond a, ← transCond b)
         return ← if op == "&&" then `($a && $b) else `($a || $b)
+      -- `(x) - y * z` parses as `((x)(-y)) * z`; as a subtraction it is `x - (y * z)`.
+      let l := a.raw
+      if (op == "*" || op == "/" || op == "%") && l.isOfKind ``eCast && l[1].isOfKind ``tyName &&
+          (scalarName? ⟨l[1]⟩).isNone && l[3].isOfKind ``eNeg then
+        let cast ← `((CCast.cast $(← transExpr ⟨l[3]⟩) : $(← transType ⟨l[1]⟩)))
+        let x : Term := ⟨l[1][0]⟩
+        let asCast ← transBinary op cast (← transExpr b)
+        let asDifference ← `($x - $(← transBinary op (← transExpr ⟨l[3][1]⟩) (← transExpr b)))
+        return ← `(c_first% $asCast $asDifference)
       transBinary op (← transExpr a) (← transExpr b)
     else
       Macro.throwErrorAt e "unsupported C expression"
@@ -610,6 +655,14 @@ meta def transEnum (name : Ident) (items : Array Syntax) :
     next ← `($x + 1)
   return cmds
 
+/-- `typedef struct Tag {...} Name;`: `struct Tag` names the same type as `Name`. -/
+meta def tagAlias (tag : Syntax) (name : Ident) : MacroM (Array (TSyntax `command)) := do
+  match optional? tag with
+  | some t =>
+    if t.getId == name.getId then return #[]
+    return #[← `(command| public abbrev $(⟨t⟩):ident := $name)]
+  | none => return #[]
+
 meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := do
   let raw := d.raw
   match raw.getKind with
@@ -620,6 +673,17 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
       Macro.throwUnsupported
     transStruct ⟨raw[2]⟩ fields
   | ``dEnum => transEnum ⟨raw[1]⟩ raw[3].getSepArgs
+  | ``dTypedef =>
+    return #[← `(command| public abbrev $(⟨raw[2]⟩):ident := $(← transType ⟨raw[1]⟩))]
+  | ``dTypedefEnum =>
+    let name : Ident := ⟨raw[6]⟩
+    let cmds ← transEnum name raw[4].getSepArgs
+    return cmds ++ (← tagAlias raw[2] name)
+  | ``dTypedefStruct =>
+    unless firstAtom? raw[1] == some "lean" do
+      Macro.throwUnsupported
+    let name : Ident := ⟨raw[7]⟩
+    return (← transStruct name (raw[5].getArgs.map parseField)) ++ (← tagAlias raw[3] name)
   | ``dConst =>
     return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← transExpr ⟨raw[4]⟩))]
   | ``dFun => transFun raw

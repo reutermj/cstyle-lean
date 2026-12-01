@@ -72,6 +72,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `struct`, `packed struct` | C's memory layout, so C code can share it; see [Structs](#structs). |
 | `lean struct` | A Lean `structure`; see [Structs](#structs). |
 | `enum` | An `int32_t` type plus one constant per enumerator |
+| `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `packed`, `lean`, `enum`) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
 | `const T NAME = …;` at the top level | A `def` |
 | Arrays: `T a[N];`, `T a[N] = {…};`, parameters `T a[]` | `Array T`. Reading out of bounds logs a panic and yields `0`; writing out of bounds does nothing. |
 | `(T)x` casts | Truncation and extension follow C's rules for integers. Converting a float to an integer saturates. |
@@ -154,8 +155,10 @@ cstyle_c_structs(
 - **Defined overflow.** Every integer operation wraps, including signed ones, and division by
   zero gives 0.
 - **Comments are Lean's** `--` and `/- -/`. As a result `x--` cannot be written; use `x -= 1`.
+- **`(x) - y`** is a subtraction when `x` is a variable and a cast of `-y` when `x` names a type,
+  as in C; elaboration decides, since the parser cannot.
 - **Unsupported:** integer literal suffixes (`1u`), character and string literals, `sizeof`,
-  `typedef`, unions, and calls used as statements.
+  unions, and calls used as statements.
 
 ## Proofs
 

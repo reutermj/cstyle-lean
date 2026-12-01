@@ -44,21 +44,24 @@ structure Layout where
   /-- `_Alignof`, in bytes. -/
   align : Nat
   members : Array Member
+  /-- How C spells the type: `struct Tag`, or the typedef's name. -/
+  cType : String := ""
   deriving Inhabited
 
 meta def Layout.encode (l : Layout) : String :=
-  "\n".intercalate <| s!"{l.size} {l.align}" :: l.members.toList.map fun m =>
+  "\n".intercalate <| s!"{l.size} {l.align}" :: l.cType :: l.members.toList.map fun m =>
     s!"{m.name} {m.offset} {m.bits} {m.count.getD 0} {m.count.isSome} {m.isBitField} {m.type}"
 
 meta def Layout.decode (s : String) : Option Layout := do
   let lines := s.splitOn "\n"
   let [size, align] := (lines.head?.getD "").splitOn " " | none
-  let members ← lines.tail.mapM fun line => do
+  let cType := lines.tail.head?.getD ""
+  let members ← lines.tail.tail.mapM fun line => do
     let [name, offset, bits, count, isArray, isBitField, type] := line.splitOn " " | none
     return { name, offset := ← offset.toNat?, bits := ← bits.toNat?,
              count := if isArray == "true" then count.toNat? else none,
              type := type.toName, isBitField := isBitField == "true" }
-  return { size := ← size.toNat?, align := ← align.toNat?, members := members.toArray }
+  return { size := ← size.toNat?, align := ← align.toNat?, members := members.toArray, cType }
 
 /-- The layout of the struct `n`, if it has C's layout. -/
 meta def getLayout? (env : Environment) (n : Name) : Option Layout := do
@@ -82,19 +85,34 @@ structure MemberType where
   cType : String
   isInteger : Bool
 
+/-- The C scalar type the Lean constant `n` is, e.g. `"uint32_t"` for ``uint32_t``. -/
+meta def scalarOfName? (n : Name) : Option String :=
+  ["bool", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t", "int32_t", "int64_t",
+    "size_t", "ssize_t", "float", "double"].find? fun s => (scalarInfo s).any (·.1 == n)
+
 meta def memberType (t : TSyntax `ctype) : CommandElabM MemberType := do
   if let some c := scalarName? t then
     let some (n, some bits) := scalarInfo c
       | throwErrorAt t "`{c}` cannot be a struct member"
     let isInteger := c != "float" && c != "double"
     return { name := n, bits, align := bits / 8, cType := c, isInteger }
-  let n ← liftTermElabM <| realizeGlobalConstNoOverloadWithInfo t.raw[1]
-  if t.raw.isOfKind ``tyEnum then
-    return { name := n, bits := 32, align := 4, cType := "int32_t", isInteger := true }
-  let some l := getLayout? (← getEnv) n
-    | throwErrorAt t "`{n}` is a `lean struct`, which has no C layout; it can only be a member of another `lean struct`"
-  return { name := n, bits := 8 * l.size, align := l.align,
-           cType := s!"struct {n.getString!}", isInteger := false }
+  let ref := t.raw[if t.raw.isOfKind ``tyName then 0 else 1]
+  let n ← liftTermElabM <| realizeGlobalConstNoOverloadWithInfo ref
+  -- Follow typedefs (and enums, which are `int32_t`) to a scalar or a struct. The member keeps
+  -- the name it was declared with, which is what proof goals show.
+  let env ← getEnv
+  let mut target := n
+  for _ in [0:64] do
+    if let some l := getLayout? env target then
+      return { name := n, bits := 8 * l.size, align := l.align, cType := l.cType, isInteger := false }
+    if let some c := scalarOfName? target then
+      let some (_, some bits) := scalarInfo c | break
+      return { name := n, bits, align := bits / 8, cType := c,
+               isInteger := c != "float" && c != "double" }
+    let some (.defnInfo d) := env.find? target | break
+    let .const next _ := d.value.consumeMData | break
+    target := next
+  throwErrorAt t "`{n}` has no C layout: it is a `lean struct` or not a C type"
 
 /-- Places members as Clang and GCC do on System V targets: members are aligned to their type's
 alignment, a bit field moves to the next unit of its declared type rather than cross it, a named
@@ -465,7 +483,8 @@ meta partial def valueMask (env : Environment) (l : Layout) : Nat :=
     acc ||| (elems <<< m.offset)
 
 /-- The C side: the declaration, conversions, and a check of each member's position. -/
-meta def cSide (name : Ident) (cName : String) (small : Bool) (size : Nat) (backingC : String)
+meta def cSide (name : Ident) (cName : String) (isTypedef : Bool) (small : Bool) (size : Nat)
+    (backingC : String)
     (storage zero : Term) (layout : Layout) (members : Array (Member × String)) (packed : Bool) :
     CommandElabM (Array (TSyntax `command)) := do
   let sizeLit := numLit size
@@ -476,29 +495,31 @@ meta def cSide (name : Ident) (cName : String) (small : Bool) (size : Nat) (back
     else
       `(@[expose] public def $bytesOf (st : $storage) : List UInt8 := st.toList)]
   let maskBits := valueMask (← getEnv) layout
+  -- The conversion functions are named after the type as C code spells it.
+  let fn := if isTypedef then name.getId.getString! else cName
   let maskBytes := (List.range size).map fun i => (maskBits >>> (8 * i)) % 256
   let maskC := ", ".intercalate (maskBytes.map hexByte)
   let convert := if small then
-      s!"static inline struct {cName} {cName}_from_lean({backingC} raw) \{
+      s!"static inline struct {cName} {fn}_from_lean({backingC} raw) \{
   struct {cName} s;
   memcpy(&s, &raw, sizeof s);
   return s;
 }
 
-static inline {backingC} {cName}_to_lean(struct {cName} s) \{
+static inline {backingC} {fn}_to_lean(struct {cName} s) \{
   {backingC} raw = 0;
   memcpy(&raw, &s, sizeof s);
   return raw & ({backingC})UINT64_C({maskBits});
 }
 "
     else
-      s!"static inline struct {cName} {cName}_from_lean(b_lean_obj_arg bytes) \{
+      s!"static inline struct {cName} {fn}_from_lean(b_lean_obj_arg bytes) \{
   struct {cName} s;
   memcpy(&s, lean_sarray_cptr(bytes), sizeof s);
   return s;
 }
 
-static inline lean_obj_res {cName}_to_lean(struct {cName} s) \{
+static inline lean_obj_res {fn}_to_lean(struct {cName} s) \{
   static const uint8_t mask[] = \{{maskC}};
   lean_object *bytes = lean_alloc_sarray(1, sizeof s, sizeof s);
   uint8_t *data = lean_sarray_cptr(bytes);
@@ -509,9 +530,11 @@ static inline lean_obj_res {cName}_to_lean(struct {cName} s) \{
 "
   let attr := if packed then " __attribute__((packed))" else ""
   let body := "\n".intercalate (members.map (·.2)).toList
-  let cDecl := s!"struct {cName} \{
+  let opening := if isTypedef then s!"typedef struct {cName}" else s!"struct {cName}"
+  let closing := if isTypedef then s!"{attr} {name.getId.getString!};" else s!"{attr};"
+  let cDecl := s!"{opening} \{
 {body}
-}{attr};
+}{closing}
 
 _Static_assert(sizeof(struct {cName}) == {size}, \"struct {cName}: size differs from Lean's layout\");
 
@@ -554,10 +577,16 @@ where
     `($(Syntax.mkStrLit before) ++ cByteList ($bytesOf $value) ++ $(Syntax.mkStrLit after))
 
 /-- The struct's definitions and proofs. -/
-meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field) : CommandElabM Unit := do
+meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
+    (typedef : Option (Option Ident) := none) : CommandElabM Unit := do
   let (layout, members) ← cLayout packed fields
+  -- C names: the struct's tag, and how C code spells the type.
+  let tag := match typedef with
+    | some (some t) => t.getId.getString!
+    | _ => name.getId.getString!
+  let layout := { layout with
+    cType := if typedef.isSome then name.getId.getString! else s!"struct {tag}" }
   let size := layout.size
-  let cName := name.getId.getString!
   let small := size ≤ 8
   let sizeLit := numLit size
   let bitsLit := numLit (8 * size)
@@ -715,7 +744,11 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field) : Com
   cmds := cmds.push (← liftMacroM <| structRepr name named)
   let layoutName := sub "cLayout"
   cmds := cmds.push (← `(@[expose] public def $layoutName : String := $(Syntax.mkStrLit layout.encode)))
-  cmds := cmds ++ (← cSide name cName small size backingC storage zero layout members packed)
+  cmds := cmds ++ (← cSide name tag (typedef.isSome) small size backingC storage zero layout members
+    packed)
+  if let some (some t) := typedef then
+    if t.getId != name.getId then
+      cmds := cmds.push (← `(public abbrev $t := $name))
   let debug := (← IO.getEnv "CSTYLE_DEBUG").isSome
   for cmd in cmds do
     let before := (← get).messages.toList.length
@@ -731,9 +764,12 @@ where
 
 @[command_elab cdeclCmd] meta def elabCStructCmd : CommandElab := fun stx => do
   let d := stx[0]
-  unless d.isOfKind ``dStruct do throwUnsupportedSyntax
-  let fields := d[4].getArgs.map parseField
-  elabCStruct ⟨d[2]⟩ (firstAtom? d[0] == some "packed") fields
+  if d.isOfKind ``dStruct then
+    elabCStruct ⟨d[2]⟩ (firstAtom? d[0] == some "packed") (d[4].getArgs.map parseField)
+  else if d.isOfKind ``dTypedefStruct then
+    let tag := (optional? d[3]).map (⟨·⟩)
+    elabCStruct ⟨d[7]⟩ (firstAtom? d[1] == some "packed") (d[5].getArgs.map parseField) (some tag)
+  else throwUnsupportedSyntax
 
 /-! ## Member access -/
 

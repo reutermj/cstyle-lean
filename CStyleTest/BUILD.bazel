@@ -35,7 +35,10 @@ lean_module(
 # The `#guard`s and theorems run while Lean compiles the module.
 build_test(
     name = "basics_test",
-    targets = [":Basics"],
+    targets = [
+        ":Basics",
+        ":Typedefs",
+    ],
 )
 
 cstyle_c_structs(
@@ -65,4 +68,31 @@ cc_library(
 lean_test(
     name = "layout_ffi_test",
     main = ":LayoutFfi",
+)
+
+lean_module(
+    name = "Typedefs",
+    src = "Typedefs.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Typedefs",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+cstyle_c_structs(
+    name = "typedef_structs",
+    module = ":Typedefs",
+    module_name = "CStyleTest.Typedefs",
+    structs = [
+        "Vec2",
+        "Segment",
+        "Ctrl",
+        "Shape",
+    ],
 )
