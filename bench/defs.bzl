@@ -24,9 +24,9 @@ def cstyle_bench(name, kernel, cref = None):
     module = "K_" + name
     native.genrule(
         name = name + "_lean_src",
-        srcs = ["header.lean", kernel, "main.lean"],
+        srcs = ["header.lean.in", kernel, "main.lean.in"],
         outs = [module + ".lean"],
-        cmd = "(cat $(location header.lean); grep -v '^//@' $(location %s); cat $(location main.lean)) > $@" % kernel,
+        cmd = "(cat $(location header.lean.in); grep -v '^//@' $(location %s); cat $(location main.lean.in)) > $@" % kernel,
         tags = ["manual"],
     )
     c_body = cref or kernel
