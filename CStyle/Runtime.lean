@@ -1,0 +1,437 @@
+module
+
+/-!
+Runtime support for C-style Lean: the C scalar type names, and the classes that give C's casts,
+conditions, array indices and bit fields their meaning.
+-/
+
+@[expose] public section
+
+/-! C's fixed-width types are abbreviations, so signatures and proof goals show `uint32_t` while
+every lemma and instance about `UInt32` still applies. -/
+
+abbrev void := Unit
+abbrev uint8_t := UInt8
+abbrev uint16_t := UInt16
+abbrev uint32_t := UInt32
+abbrev uint64_t := UInt64
+abbrev int8_t := Int8
+abbrev int16_t := Int16
+abbrev int32_t := Int32
+abbrev int64_t := Int64
+abbrev size_t := USize
+abbrev ssize_t := ISize
+abbrev float := Float32
+abbrev double := Float
+
+namespace CStyle
+
+/-- `(β)x`. Integer conversions follow C: widening sign- or zero-extends by the source's
+signedness, narrowing keeps the low bits. Float-to-integer saturates where C leaves the result
+undefined. -/
+class CCast (α : Type) (β : Type) where
+  cast : α → β
+
+instance (priority := low) : CCast α α := ⟨id⟩
+
+/-- A C condition: nonzero is true. -/
+class CCond (α : Type) where
+  isTrue : α → Bool
+
+instance : CCond Bool := ⟨id⟩
+
+@[simp] theorem CCond.isTrue_bool (b : Bool) : CCond.isTrue b = b := rfl
+
+/-- An array subscript. Negative signed indices clamp to 0. -/
+class CIndex (α : Type) where
+  toNat : α → Nat
+
+instance : CIndex Nat := ⟨id⟩
+
+/-- A type that can be stored in a bit field. `ofBits w` reads a `w`-bit value, sign-extending
+signed types. -/
+class CBitField (α : Type) where
+  toBits : α → UInt64
+  ofBits : (width : UInt64) → UInt64 → α
+
+/-- The low `width` bits set, for `width` up to 64. Shifts take their count modulo 64, so neither
+`1 <<< 64` nor `~~~0 >>> 64` would work for the edge cases. -/
+@[inline] def lowBits (width : UInt64) : UInt64 :=
+  if width = 0 then 0 else ~~~0 >>> (64 - width)
+
+/-- The `width`-bit field at bit `offset` of `raw`. -/
+@[inline] def getBits (raw offset width : UInt64) : UInt64 :=
+  (raw >>> offset) &&& lowBits width
+
+/-- `raw` with the `width`-bit field at bit `offset` replaced by the low bits of `v`. -/
+@[inline] def setBits (raw offset width v : UInt64) : UInt64 :=
+  let mask := lowBits width
+  (raw &&& ~~~(mask <<< offset)) ||| ((v &&& mask) <<< offset)
+
+/-- `x` sign-extended from its low `width` bits. -/
+@[inline] def signExtend (width x : UInt64) : UInt64 :=
+  ((x <<< (64 - width)).toInt64 >>> (64 - width).toInt64).toUInt64
+
+/-! Members of structs larger than 8 bytes, which are stored as bytes. Bit `k` of the struct is
+bit `k % 8` of byte `k / 8`, the same order a little-endian integer has in memory, so a member
+reads the same however large its struct is. A field is at most 64 bits wide, so it spans at most 9
+bytes: the recursions below take at most 9 steps, a byte's worth of the field each. -/
+
+/-- Byte `i` of `bytes`, or 0 past the end. -/
+@[inline] def byteAt (bytes : ByteArray) (i : Nat) : UInt8 :=
+  if h : i < bytes.size then bytes[i] else 0
+
+/-- The `width`-bit field (at most 64) at bit `offset` of `bytes`. -/
+def getByteBits (bytes : ByteArray) (offset width : Nat) : UInt64 :=
+  if _h : width = 0 then 0 else
+    -- The field's bits in byte `offset / 8`: `m` of them, from bit `k`.
+    let k := offset % 8
+    let m := min (8 - k) width
+    let piece := ((byteAt bytes (offset / 8)).toUInt64 >>> k.toUInt64) &&& lowBits m.toUInt64
+    piece ||| (getByteBits bytes (offset + m) (width - m) <<< m.toUInt64)
+termination_by width
+decreasing_by omega
+
+/-- `bytes` with the `width`-bit field at bit `offset` replaced by the low bits of `v`. -/
+def setByteBits (bytes : ByteArray) (offset width : Nat) (v : UInt64) : ByteArray :=
+  if _h : width = 0 then bytes else
+    let k := offset % 8
+    let m := min (8 - k) width
+    let byte := setBits (byteAt bytes (offset / 8)).toUInt64 k.toUInt64 m.toUInt64 v
+    setByteBits (bytes.set! (offset / 8) byte.toUInt8) (offset + m) (width - m) (v >>> m.toUInt64)
+termination_by width
+decreasing_by omega
+
+/-- `n` zero bytes. -/
+def zeroBytes (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩
+
+/-- The first `n` bytes of `bytes`, padded with zeros. -/
+def resizeBytes (bytes : ByteArray) (n : Nat) : ByteArray :=
+  (bytes ++ ⟨Array.replicate (n - bytes.size) 0⟩).extract 0 n
+
+/-- `bytes` with each byte masked by the corresponding byte of `mask`. -/
+def andBytes (bytes : ByteArray) (mask : Array UInt8) : ByteArray := Id.run do
+  let mut bytes := bytes
+  for h : i in [0:mask.size] do
+    bytes := bytes.set! i (bytes[i]! &&& mask[i])
+  return bytes
+
+/-- The low `n` bytes of `x`, least significant first: its representation in memory on a
+little-endian target. -/
+def littleEndianBytes (x : UInt64) (n : Nat) : List UInt8 :=
+  (List.range n).map fun i => (x >>> (8 * i).toUInt64).toUInt8
+
+/-! The C side of structs with C's layout: `cHeader` and `cTest` assemble each struct's
+`cDecl` and `cCheck` into a header and a test program. -/
+
+/-- `bytes` as the elements of a C array initializer. -/
+def cByteList (bytes : List UInt8) : String :=
+  ", ".intercalate (bytes.map fun b => toString b.toNat)
+
+def cHeader (decls : List String) : String :=
+  "// Generated by CStyle from Lean struct declarations. Do not edit.
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include <lean/lean.h>
+
+// The layouts are those of the System V ABI on little-endian targets, which Clang and GCC use on
+// Linux and macOS for x86-64 and ARM64.
+#if defined(_WIN32) || !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error \"CStyle structs have the System V layout of little-endian targets\"
+#endif
+" ++ String.join (decls.map ("\n" ++ ·))
+
+def cTest (header : String) (checks : List String) : String :=
+  s!"// Generated by CStyle: checks that the C compiler lays out each struct as Lean does.
+#include <stdio.h>
+
+#include \"{header}\"
+
+int main(void) \{
+  int failures = 0;
+{String.join checks}  return failures != 0;
+}
+"
+
+instance : CBitField Bool := ⟨fun b => if b then 1 else 0, fun _ x => x != 0⟩
+
+/-- C's `T a[N] = {...}`: the listed elements, then zeros up to `N`. -/
+def arrayInit [Inhabited α] (n : Nat) (xs : Array α) : Array α :=
+  (xs ++ Array.replicate (n - xs.size) default).extract 0 n
+
+instance : CCond UInt8 := ⟨(· != 0)⟩
+instance : CCond UInt16 := ⟨(· != 0)⟩
+instance : CCond UInt32 := ⟨(· != 0)⟩
+instance : CCond UInt64 := ⟨(· != 0)⟩
+instance : CCond USize := ⟨(· != 0)⟩
+instance : CCond Int8 := ⟨(· != 0)⟩
+instance : CCond Int16 := ⟨(· != 0)⟩
+instance : CCond Int32 := ⟨(· != 0)⟩
+instance : CCond Int64 := ⟨(· != 0)⟩
+instance : CCond ISize := ⟨(· != 0)⟩
+instance : CIndex UInt8 := ⟨(·.toNat)⟩
+instance : CIndex UInt16 := ⟨(·.toNat)⟩
+instance : CIndex UInt32 := ⟨(·.toNat)⟩
+instance : CIndex UInt64 := ⟨(·.toNat)⟩
+instance : CIndex USize := ⟨(·.toNat)⟩
+instance : CIndex Int8 := ⟨(·.toInt.toNat)⟩
+instance : CIndex Int16 := ⟨(·.toInt.toNat)⟩
+instance : CIndex Int32 := ⟨(·.toInt.toNat)⟩
+instance : CIndex Int64 := ⟨(·.toInt.toNat)⟩
+instance : CIndex ISize := ⟨(·.toInt.toNat)⟩
+instance : CBitField UInt8 := ⟨(·.toUInt64), fun _ x => x.toUInt8⟩
+instance : CBitField UInt16 := ⟨(·.toUInt64), fun _ x => x.toUInt16⟩
+instance : CBitField UInt32 := ⟨(·.toUInt64), fun _ x => x.toUInt32⟩
+instance : CBitField UInt64 := ⟨id, fun _ x => x⟩
+instance : CBitField Int8 := ⟨(·.toUInt8.toUInt64), fun w x => (signExtend w x).toInt64.toInt8⟩
+instance : CBitField Int16 := ⟨(·.toUInt16.toUInt64), fun w x => (signExtend w x).toInt64.toInt16⟩
+instance : CBitField Int32 := ⟨(·.toUInt32.toUInt64), fun w x => (signExtend w x).toInt64.toInt32⟩
+instance : CBitField Int64 := ⟨(·.toUInt64), fun w x => (signExtend w x).toInt64⟩
+
+instance : CCast UInt8 UInt16 := ⟨fun x => x.toUInt16⟩
+instance : CCast UInt8 UInt32 := ⟨fun x => x.toUInt32⟩
+instance : CCast UInt8 UInt64 := ⟨fun x => x.toUInt64⟩
+instance : CCast UInt8 USize := ⟨fun x => x.toUSize⟩
+instance : CCast UInt8 Int8 := ⟨fun x => x.toInt8⟩
+instance : CCast UInt8 Int16 := ⟨fun x => x.toUInt16.toInt16⟩
+instance : CCast UInt8 Int32 := ⟨fun x => x.toUInt32.toInt32⟩
+instance : CCast UInt8 Int64 := ⟨fun x => x.toUInt64.toInt64⟩
+instance : CCast UInt8 ISize := ⟨fun x => x.toUSize.toISize⟩
+instance : CCast UInt16 UInt8 := ⟨fun x => x.toUInt8⟩
+instance : CCast UInt16 UInt32 := ⟨fun x => x.toUInt32⟩
+instance : CCast UInt16 UInt64 := ⟨fun x => x.toUInt64⟩
+instance : CCast UInt16 USize := ⟨fun x => x.toUSize⟩
+instance : CCast UInt16 Int8 := ⟨fun x => x.toUInt8.toInt8⟩
+instance : CCast UInt16 Int16 := ⟨fun x => x.toInt16⟩
+instance : CCast UInt16 Int32 := ⟨fun x => x.toUInt32.toInt32⟩
+instance : CCast UInt16 Int64 := ⟨fun x => x.toUInt64.toInt64⟩
+instance : CCast UInt16 ISize := ⟨fun x => x.toUSize.toISize⟩
+instance : CCast UInt32 UInt8 := ⟨fun x => x.toUInt8⟩
+instance : CCast UInt32 UInt16 := ⟨fun x => x.toUInt16⟩
+instance : CCast UInt32 UInt64 := ⟨fun x => x.toUInt64⟩
+instance : CCast UInt32 USize := ⟨fun x => x.toUSize⟩
+instance : CCast UInt32 Int8 := ⟨fun x => x.toUInt8.toInt8⟩
+instance : CCast UInt32 Int16 := ⟨fun x => x.toUInt16.toInt16⟩
+instance : CCast UInt32 Int32 := ⟨fun x => x.toInt32⟩
+instance : CCast UInt32 Int64 := ⟨fun x => x.toUInt64.toInt64⟩
+instance : CCast UInt32 ISize := ⟨fun x => x.toUSize.toISize⟩
+instance : CCast UInt64 UInt8 := ⟨fun x => x.toUInt8⟩
+instance : CCast UInt64 UInt16 := ⟨fun x => x.toUInt16⟩
+instance : CCast UInt64 UInt32 := ⟨fun x => x.toUInt32⟩
+instance : CCast UInt64 USize := ⟨fun x => x.toUSize⟩
+instance : CCast UInt64 Int8 := ⟨fun x => x.toUInt8.toInt8⟩
+instance : CCast UInt64 Int16 := ⟨fun x => x.toUInt16.toInt16⟩
+instance : CCast UInt64 Int32 := ⟨fun x => x.toUInt32.toInt32⟩
+instance : CCast UInt64 Int64 := ⟨fun x => x.toInt64⟩
+instance : CCast UInt64 ISize := ⟨fun x => x.toUSize.toISize⟩
+instance : CCast USize UInt8 := ⟨fun x => x.toUInt8⟩
+instance : CCast USize UInt16 := ⟨fun x => x.toUInt16⟩
+instance : CCast USize UInt32 := ⟨fun x => x.toUInt32⟩
+instance : CCast USize UInt64 := ⟨fun x => x.toUInt64⟩
+instance : CCast USize Int8 := ⟨fun x => x.toUInt8.toInt8⟩
+instance : CCast USize Int16 := ⟨fun x => x.toUInt16.toInt16⟩
+instance : CCast USize Int32 := ⟨fun x => x.toUInt32.toInt32⟩
+instance : CCast USize Int64 := ⟨fun x => x.toUInt64.toInt64⟩
+instance : CCast USize ISize := ⟨fun x => x.toISize⟩
+instance : CCast Int8 UInt8 := ⟨fun x => x.toUInt8⟩
+instance : CCast Int8 UInt16 := ⟨fun x => x.toInt16.toUInt16⟩
+instance : CCast Int8 UInt32 := ⟨fun x => x.toInt32.toUInt32⟩
+instance : CCast Int8 UInt64 := ⟨fun x => x.toInt64.toUInt64⟩
+instance : CCast Int8 USize := ⟨fun x => x.toISize.toUSize⟩
+instance : CCast Int8 Int16 := ⟨fun x => x.toInt16⟩
+instance : CCast Int8 Int32 := ⟨fun x => x.toInt32⟩
+instance : CCast Int8 Int64 := ⟨fun x => x.toInt64⟩
+instance : CCast Int8 ISize := ⟨fun x => x.toISize⟩
+instance : CCast Int16 UInt8 := ⟨fun x => x.toInt8.toUInt8⟩
+instance : CCast Int16 UInt16 := ⟨fun x => x.toUInt16⟩
+instance : CCast Int16 UInt32 := ⟨fun x => x.toInt32.toUInt32⟩
+instance : CCast Int16 UInt64 := ⟨fun x => x.toInt64.toUInt64⟩
+instance : CCast Int16 USize := ⟨fun x => x.toISize.toUSize⟩
+instance : CCast Int16 Int8 := ⟨fun x => x.toInt8⟩
+instance : CCast Int16 Int32 := ⟨fun x => x.toInt32⟩
+instance : CCast Int16 Int64 := ⟨fun x => x.toInt64⟩
+instance : CCast Int16 ISize := ⟨fun x => x.toISize⟩
+instance : CCast Int32 UInt8 := ⟨fun x => x.toInt8.toUInt8⟩
+instance : CCast Int32 UInt16 := ⟨fun x => x.toInt16.toUInt16⟩
+instance : CCast Int32 UInt32 := ⟨fun x => x.toUInt32⟩
+instance : CCast Int32 UInt64 := ⟨fun x => x.toInt64.toUInt64⟩
+instance : CCast Int32 USize := ⟨fun x => x.toISize.toUSize⟩
+instance : CCast Int32 Int8 := ⟨fun x => x.toInt8⟩
+instance : CCast Int32 Int16 := ⟨fun x => x.toInt16⟩
+instance : CCast Int32 Int64 := ⟨fun x => x.toInt64⟩
+instance : CCast Int32 ISize := ⟨fun x => x.toISize⟩
+instance : CCast Int64 UInt8 := ⟨fun x => x.toInt8.toUInt8⟩
+instance : CCast Int64 UInt16 := ⟨fun x => x.toInt16.toUInt16⟩
+instance : CCast Int64 UInt32 := ⟨fun x => x.toInt32.toUInt32⟩
+instance : CCast Int64 UInt64 := ⟨fun x => x.toUInt64⟩
+instance : CCast Int64 USize := ⟨fun x => x.toISize.toUSize⟩
+instance : CCast Int64 Int8 := ⟨fun x => x.toInt8⟩
+instance : CCast Int64 Int16 := ⟨fun x => x.toInt16⟩
+instance : CCast Int64 Int32 := ⟨fun x => x.toInt32⟩
+instance : CCast Int64 ISize := ⟨fun x => x.toISize⟩
+instance : CCast ISize UInt8 := ⟨fun x => x.toInt8.toUInt8⟩
+instance : CCast ISize UInt16 := ⟨fun x => x.toInt16.toUInt16⟩
+instance : CCast ISize UInt32 := ⟨fun x => x.toInt32.toUInt32⟩
+instance : CCast ISize UInt64 := ⟨fun x => x.toInt64.toUInt64⟩
+instance : CCast ISize USize := ⟨fun x => x.toUSize⟩
+instance : CCast ISize Int8 := ⟨fun x => x.toInt8⟩
+instance : CCast ISize Int16 := ⟨fun x => x.toInt16⟩
+instance : CCast ISize Int32 := ⟨fun x => x.toInt32⟩
+instance : CCast ISize Int64 := ⟨fun x => x.toInt64⟩
+instance : CCast UInt8 Float := ⟨fun x => x.toFloat⟩
+instance : CCast Float UInt8 := ⟨fun x => x.toUInt8⟩
+instance : CCast UInt8 Float32 := ⟨fun x => x.toFloat32⟩
+instance : CCast Float32 UInt8 := ⟨fun x => x.toUInt8⟩
+instance : CCast UInt16 Float := ⟨fun x => x.toFloat⟩
+instance : CCast Float UInt16 := ⟨fun x => x.toUInt16⟩
+instance : CCast UInt16 Float32 := ⟨fun x => x.toFloat32⟩
+instance : CCast Float32 UInt16 := ⟨fun x => x.toUInt16⟩
+instance : CCast UInt32 Float := ⟨fun x => x.toFloat⟩
+instance : CCast Float UInt32 := ⟨fun x => x.toUInt32⟩
+instance : CCast UInt32 Float32 := ⟨fun x => x.toFloat32⟩
+instance : CCast Float32 UInt32 := ⟨fun x => x.toUInt32⟩
+instance : CCast UInt64 Float := ⟨fun x => x.toFloat⟩
+instance : CCast Float UInt64 := ⟨fun x => x.toUInt64⟩
+instance : CCast UInt64 Float32 := ⟨fun x => x.toFloat32⟩
+instance : CCast Float32 UInt64 := ⟨fun x => x.toUInt64⟩
+instance : CCast USize Float := ⟨fun x => x.toFloat⟩
+instance : CCast Float USize := ⟨fun x => x.toUSize⟩
+instance : CCast USize Float32 := ⟨fun x => x.toFloat32⟩
+instance : CCast Float32 USize := ⟨fun x => x.toUSize⟩
+instance : CCast Int8 Float := ⟨fun x => x.toFloat⟩
+instance : CCast Float Int8 := ⟨fun x => x.toInt8⟩
+instance : CCast Int8 Float32 := ⟨fun x => x.toFloat32⟩
+instance : CCast Float32 Int8 := ⟨fun x => x.toInt8⟩
+instance : CCast Int16 Float := ⟨fun x => x.toFloat⟩
+instance : CCast Float Int16 := ⟨fun x => x.toInt16⟩
+instance : CCast Int16 Float32 := ⟨fun x => x.toFloat32⟩
+instance : CCast Float32 Int16 := ⟨fun x => x.toInt16⟩
+instance : CCast Int32 Float := ⟨fun x => x.toFloat⟩
+instance : CCast Float Int32 := ⟨fun x => x.toInt32⟩
+instance : CCast Int32 Float32 := ⟨fun x => x.toFloat32⟩
+instance : CCast Float32 Int32 := ⟨fun x => x.toInt32⟩
+instance : CCast Int64 Float := ⟨fun x => x.toFloat⟩
+instance : CCast Float Int64 := ⟨fun x => x.toInt64⟩
+instance : CCast Int64 Float32 := ⟨fun x => x.toFloat32⟩
+instance : CCast Float32 Int64 := ⟨fun x => x.toInt64⟩
+instance : CCast ISize Float := ⟨fun x => x.toFloat⟩
+instance : CCast Float ISize := ⟨fun x => x.toISize⟩
+instance : CCast ISize Float32 := ⟨fun x => x.toFloat32⟩
+instance : CCast Float32 ISize := ⟨fun x => x.toISize⟩
+instance : CCast Float Float32 := ⟨fun x => x.toFloat32⟩
+instance : CCast Float32 Float := ⟨fun x => x.toFloat⟩
+instance : CCast Bool UInt8 := ⟨fun b => if b then 1 else 0⟩
+instance : CCast UInt8 Bool := ⟨fun x => x != 0⟩
+instance : CCast Bool UInt16 := ⟨fun b => if b then 1 else 0⟩
+instance : CCast UInt16 Bool := ⟨fun x => x != 0⟩
+instance : CCast Bool UInt32 := ⟨fun b => if b then 1 else 0⟩
+instance : CCast UInt32 Bool := ⟨fun x => x != 0⟩
+instance : CCast Bool UInt64 := ⟨fun b => if b then 1 else 0⟩
+instance : CCast UInt64 Bool := ⟨fun x => x != 0⟩
+instance : CCast Bool USize := ⟨fun b => if b then 1 else 0⟩
+instance : CCast USize Bool := ⟨fun x => x != 0⟩
+instance : CCast Bool Int8 := ⟨fun b => if b then 1 else 0⟩
+instance : CCast Int8 Bool := ⟨fun x => x != 0⟩
+instance : CCast Bool Int16 := ⟨fun b => if b then 1 else 0⟩
+instance : CCast Int16 Bool := ⟨fun x => x != 0⟩
+instance : CCast Bool Int32 := ⟨fun b => if b then 1 else 0⟩
+instance : CCast Int32 Bool := ⟨fun x => x != 0⟩
+instance : CCast Bool Int64 := ⟨fun b => if b then 1 else 0⟩
+instance : CCast Int64 Bool := ⟨fun x => x != 0⟩
+instance : CCast Bool ISize := ⟨fun b => if b then 1 else 0⟩
+instance : CCast ISize Bool := ⟨fun x => x != 0⟩
+
+
+instance : CBitField USize := ⟨(·.toUInt64), fun _ x => x.toUSize⟩
+instance : CBitField ISize := ⟨(·.toInt64.toUInt64), fun _ x => x.toInt64.toISize⟩
+instance : CBitField Float := ⟨Float.toBits, fun _ x => Float.ofBits x⟩
+instance : CBitField Float32 := ⟨(·.toBits.toUInt64), fun _ x => Float32.ofBits x.toUInt32⟩
+
+/-! ## Storage of structs with C's layout
+
+A struct of up to 8 bytes is stored in a `uint8_t`..`uint64_t` holding its bytes in little-endian
+order, a larger one in a `ByteArray`. Either way bit `k` of the struct is bit `k % 8` of its byte
+`k / 8`, and members are read and written at bit offsets. -/
+
+/-- Where a struct with C's layout keeps its bytes. -/
+class CStorage (σ : Type) where
+  /-- The `width`-bit field (at most 64) at bit `offset`. -/
+  readBits : σ → (offset width : Nat) → UInt64
+  /-- Replaces the `width`-bit field at bit `offset` by the low bits of `v`. -/
+  writeBits : σ → (offset width : Nat) → (v : UInt64) → σ
+
+instance : CStorage UInt8 :=
+  { readBits := fun st o w => getBits st.toUInt64 o.toUInt64 w.toUInt64,
+    writeBits := fun st o w v => (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt8 }
+instance : CStorage UInt16 :=
+  { readBits := fun st o w => getBits st.toUInt64 o.toUInt64 w.toUInt64,
+    writeBits := fun st o w v => (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt16 }
+instance : CStorage UInt32 :=
+  { readBits := fun st o w => getBits st.toUInt64 o.toUInt64 w.toUInt64,
+    writeBits := fun st o w v => (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt32 }
+instance : CStorage UInt64 :=
+  { readBits := fun st o w => getBits st o.toUInt64 w.toUInt64,
+    writeBits := fun st o w v => setBits st o.toUInt64 w.toUInt64 v }
+instance : CStorage ByteArray :=
+  { readBits := getByteBits,
+    writeBits := setByteBits }
+
+/-- A type that can be a member of a struct with C's layout, `bits` wide. -/
+class CValue (α : Type) where
+  bits : Nat
+  read {σ : Type} [CStorage σ] : σ → (offset : Nat) → α
+  write {σ : Type} [CStorage σ] : σ → (offset : Nat) → α → σ
+
+/-- A member stored as `width` bits (between 1 and 64), encoded by `enc` and decoded by `dec`:
+scalars, bit fields and structs of up to 8 bytes. -/
+@[instance_reducible, inline] def bitsValue (width : Nat) (enc : α → UInt64) (dec : UInt64 → α) :
+    CValue α :=
+  { bits := width,
+    read := fun st o => dec (CStorage.readBits st o width),
+    write := fun st o v => CStorage.writeBits st o width (enc v) }
+
+/-- A scalar member, or a bit field, `width` bits wide. -/
+@[instance_reducible, inline] def scalarValue [CBitField α] (width : Nat) : CValue α :=
+  bitsValue width CBitField.toBits (CBitField.ofBits width.toUInt64)
+
+instance : CValue Bool := scalarValue 8
+instance : CValue UInt8 := scalarValue 8
+instance : CValue UInt16 := scalarValue 16
+instance : CValue UInt32 := scalarValue 32
+instance : CValue UInt64 := scalarValue 64
+instance : CValue Int8 := scalarValue 8
+instance : CValue Int16 := scalarValue 16
+instance : CValue Int32 := scalarValue 32
+instance : CValue Int64 := scalarValue 64
+instance : CValue USize := scalarValue 64
+instance : CValue ISize := scalarValue 64
+instance : CValue Float := scalarValue 64
+instance : CValue Float32 := scalarValue 32
+
+/-- A member stored as `c` but seen through `to` and `of`, e.g. a struct as its bytes. -/
+@[instance_reducible, inline] def mapValue (c : CValue β) (to : α → β) (of : β → α) : CValue α :=
+  { bits := c.bits,
+    read := fun st o => of (c.read st o),
+    write := fun st o v => c.write st o (to v) }
+
+/-- An array member of `n` elements, each stored as `c`; written padded with zeros. -/
+@[instance_reducible, inline] def arrayValue [Inhabited α] (c : CValue α) (n : Nat) :
+    CValue (Array α) :=
+  { bits := n * c.bits,
+    read := fun st o => Array.ofFn (n := n) fun i => c.read st (o + i.val * c.bits),
+    write := fun st o xs =>
+      (List.range n).foldl (fun st i => c.write st (o + i * c.bits) (xs[i]?.getD default)) st }
+
+/-- Sets the `width` bits at bit `offset`, for checking a member's position against C's. -/
+def fillOnes [CStorage σ] (st : σ) (offset width : Nat) : σ :=
+  (List.range ((width + 63) / 64)).foldl (init := st) fun st i =>
+    let w := min 64 (width - 64 * i)
+    CStorage.writeBits st (offset + 64 * i) w (lowBits w.toUInt64)
+
+end CStyle
+
+end

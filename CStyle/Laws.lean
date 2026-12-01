@@ -1,0 +1,1317 @@
+module
+
+public import CStyle.Runtime
+
+/-!
+Laws of struct storage, from which each struct's member lemmas follow.
+
+* `LawfulCStorage`: reading a bit range after writing it gives the written bits, and writing a
+  range leaves the ranges around it unchanged.
+* `CValue.Framed`: a member's `read` depends only on its own bits, and its `write` changes only its
+  own bits. Together with `LawfulCStorage` this gives `read_write_disjoint`: writing one member
+  leaves every other member unchanged.
+* `CValue.RoundTrip`: reading a member back gives the value written.
+-/
+
+@[expose] public section
+
+namespace CStyle
+
+/-! ## Bits of a `UInt64` -/
+
+@[simp] theorem getLsbD_lowBits (w : UInt64) (i : Nat) (h : w.toNat ≤ 64) :
+    (lowBits w).toBitVec.getLsbD i = decide (i < w.toNat) := by
+  unfold lowBits
+  by_cases hw : w = 0
+  · subst hw; simp
+  · have hw' : w.toNat ≠ 0 := fun h' => hw (UInt64.toNat_inj.mp (by simpa using h'))
+    simp only [hw, ite_false]
+    have h1 : (18446744073709551615#64) = BitVec.allOnes 64 := by decide
+    simp only [UInt64.toBitVec_shiftRight, UInt64.toBitVec_not, UInt64.toBitVec_ofNat,
+      UInt64.toBitVec_sub]
+    simp [BitVec.getLsbD_ushiftRight]
+    rw [h1, BitVec.getLsbD_allOnes]
+    simp only [decide_eq_decide]
+    omega
+
+theorem toNat_toUInt64_of_le (n : Nat) (h : n ≤ 64) : n.toUInt64.toNat = n := by
+  simp [Nat.mod_eq_of_lt (show n < 2 ^ 64 by omega)]
+
+theorem getLsbD_lowBits_ofNat (w i : Nat) (h : w ≤ 64) :
+    (lowBits (UInt64.ofNat w)).toBitVec.getLsbD i = decide (i < w) := by
+  have := getLsbD_lowBits w.toUInt64 i (by rw [toNat_toUInt64_of_le w h]; exact h)
+  rw [toNat_toUInt64_of_le w h] at this
+  exact this
+
+theorem getBits_setBits_same (raw v : UInt64) (o w : Nat) (hw : 0 < w) (h : o + w ≤ 64) :
+    getBits (setBits raw o.toUInt64 w.toUInt64 v) o.toUInt64 w.toUInt64 =
+      v &&& lowBits w.toUInt64 := by
+  apply UInt64.toBitVec_inj.mp
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have hwn := getLsbD_lowBits_ofNat w
+  simp [getBits, setBits, UInt64.toBitVec_shiftLeft, UInt64.toBitVec_shiftRight,
+    BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, hwn _ (by omega)]
+  rw [Nat.mod_eq_of_lt (show o < 64 by omega)]
+  by_cases hiw : i < w
+  · have : o + i < 64 := by omega
+    have : ¬ o + i < o := by omega
+    simp [*]
+  · simp [hiw]
+
+theorem getBits_setBits_disjoint (raw v : UInt64) (o w o' w' : Nat) (hw : 0 < w) (hw' : 0 < w')
+    (h : o + w ≤ 64) (h' : o' + w' ≤ 64) (hd : o + w ≤ o' ∨ o' + w' ≤ o) :
+    getBits (setBits raw o.toUInt64 w.toUInt64 v) o'.toUInt64 w'.toUInt64 =
+      getBits raw o'.toUInt64 w'.toUInt64 := by
+  apply UInt64.toBitVec_inj.mp
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have hwn := getLsbD_lowBits_ofNat w
+  have hwn' := getLsbD_lowBits_ofNat w'
+  simp [getBits, setBits, UInt64.toBitVec_shiftLeft, UInt64.toBitVec_shiftRight,
+    BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, hwn _ (by omega), hwn' _ (by omega)]
+  rw [Nat.mod_eq_of_lt (show o < 64 by omega), Nat.mod_eq_of_lt (show o' < 64 by omega)]
+  by_cases hiw : i < w'
+  · have : o' + i < 64 := by omega
+    have : ¬ (o ≤ o' + i ∧ o' + i < o + w) := by omega
+    simp [*]
+    by_cases h2 : o' + i < o
+    · simp [h2]
+    · have h3 : ¬ (o' + i - o < w) := by omega
+      simp [h2, h3]
+  · simp [hiw]
+
+theorem getLsbD_mod_pow (x : UInt64) (k i : Nat) (hk : k < 64) :
+    (x.toBitVec % (BitVec.ofNat 64 (2 ^ k))).getLsbD i = (decide (i < k) && x.toBitVec.getLsbD i) := by
+  rw [← BitVec.testBit_toNat, ← BitVec.testBit_toNat, BitVec.toNat_umod, BitVec.toNat_ofNat]
+  rw [Nat.mod_eq_of_lt (show 2 ^ k < 2 ^ 64 from Nat.pow_lt_pow_right (by omega) hk)]
+  simp [Nat.testBit_mod_two_pow]
+
+/-- Bits below `2 ^ k` survive truncation to `k` bits. -/
+theorem getBits_mod_pow (x : UInt64) (k o w : Nat) (hk : k < 64) (h : o + w ≤ k) :
+    getBits (UInt64.ofBitVec (x.toBitVec % BitVec.ofNat 64 (2 ^ k))) o.toUInt64 w.toUInt64 =
+      getBits x o.toUInt64 w.toUInt64 := by
+  apply UInt64.toBitVec_inj.mp
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have hwn := getLsbD_lowBits_ofNat w
+  simp [getBits, UInt64.toBitVec_shiftRight, BitVec.getLsbD_ushiftRight, hwn _ (by omega),
+    getLsbD_mod_pow x k _ hk]
+  rw [Nat.mod_eq_of_lt (show o < 64 by omega)]
+  by_cases hiw : i < w
+  · have : o + i < k := by omega
+    simp [*]
+  · simp [hiw]
+
+theorem getBits_one (x : UInt64) (j : Nat) (hj : j < 64) :
+    (getBits x j.toUInt64 (1 : Nat).toUInt64).toBitVec.getLsbD 0 = x.toBitVec.getLsbD j := by
+  have h1 := getLsbD_lowBits 1 0 (by decide)
+  simp only [show (1 : Nat).toUInt64 = 1 from rfl]
+  simp [getBits, UInt64.toBitVec_shiftRight, Nat.mod_eq_of_lt hj, h1]
+
+theorem getBits_setBits_inner (raw v : UInt64) (o w o' w' : Nat) (hw' : 0 < w')
+    (h : o + w ≤ 64) (h1 : o ≤ o') (h2 : o' + w' ≤ o + w) :
+    getBits (setBits raw o.toUInt64 w.toUInt64 v) o'.toUInt64 w'.toUInt64 =
+      (v >>> (o' - o).toUInt64) &&& lowBits w'.toUInt64 := by
+  apply UInt64.toBitVec_inj.mp
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [getBits, setBits, UInt64.toBitVec_shiftLeft, UInt64.toBitVec_shiftRight,
+    BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, getLsbD_lowBits_ofNat w _ (by omega),
+    getLsbD_lowBits_ofNat w' _ (by omega)]
+  rw [Nat.mod_eq_of_lt (show o < 64 by omega), Nat.mod_eq_of_lt (show o' < 64 by omega),
+    Nat.mod_eq_of_lt (show o' - o < 64 by omega)]
+  by_cases hiw : i < w'
+  · have : o' + i < 64 := by omega
+    have : ¬ o' + i < o := by omega
+    have : o' + i - o < w := by omega
+    have : o' - o + i = o' + i - o := by omega
+    simp [*]
+  · simp [hiw]
+
+/-! ## Storage -/
+
+/-- `CStorage` operations behave as bit ranges of a `capacity`-bit string. -/
+class LawfulCStorage (σ : Type) [CStorage σ] where
+  capacity : σ → Nat
+  capacity_writeBits : ∀ (st : σ) o w v, capacity (CStorage.writeBits st o w v) = capacity st
+  readBits_writeBits_same : ∀ (st : σ) o w v, 0 < w → w ≤ 64 → o + w ≤ capacity st →
+    CStorage.readBits (CStorage.writeBits st o w v) o w = v &&& lowBits w.toUInt64
+  readBits_writeBits_disjoint : ∀ (st : σ) o w v o' w', 0 < w → 0 < w' → w ≤ 64 → w' ≤ 64 →
+    o + w ≤ capacity st → o' + w' ≤ capacity st → (o + w ≤ o' ∨ o' + w' ≤ o) →
+    CStorage.readBits (CStorage.writeBits st o w v) o' w' = CStorage.readBits st o' w'
+  /-- Inside a written range, a read sees the written bits, whatever was there before. -/
+  readBits_writeBits_inner : ∀ (st : σ) o w v o' w', 0 < w' → w ≤ 64 → o ≤ o' →
+    o' + w' ≤ o + w → o + w ≤ capacity st →
+    CStorage.readBits (CStorage.writeBits st o w v) o' w' = (v >>> (o' - o).toUInt64) &&& lowBits w'.toUInt64
+  /-- A read of several bits is the bits read one at a time. -/
+  readBits_bit : ∀ (st : σ) o w i, w ≤ 64 → o + w ≤ capacity st →
+    (CStorage.readBits st o w).toBitVec.getLsbD i =
+      (decide (i < w) && (CStorage.readBits st (o + i) 1).toBitVec.getLsbD 0)
+  /-- Storage is determined by its capacity and bits. -/
+  ext : ∀ st st' : σ, capacity st = capacity st' →
+    (∀ j, j < capacity st → CStorage.readBits st j 1 = CStorage.readBits st' j 1) → st = st'
+
+export LawfulCStorage (capacity)
+
+instance : LawfulCStorage UInt64 where
+  capacity _ := 64
+  capacity_writeBits _ _ _ _ := rfl
+  readBits_writeBits_same st o w v hw hw' h :=
+    getBits_setBits_same st v o w hw h
+  readBits_writeBits_disjoint st o w v o' w' hw hw0 _ _ h h' hd :=
+    getBits_setBits_disjoint st v o w o' w' hw hw0 h h' hd
+  readBits_writeBits_inner st o w v o' w' hw' _ h1 h2 h :=
+    getBits_setBits_inner st v o w o' w' hw' h h1 h2
+  readBits_bit st o w i hw h := by
+    change (getBits st _ _).toBitVec.getLsbD i = (decide (i < w) && (getBits st _ _).toBitVec.getLsbD 0)
+    rw [show ((o + i).toUInt64) = (o + i).toUInt64 from rfl]
+    by_cases hi : i < w
+    · have := getBits_one st (o + i) (by change o + w ≤ 64 at h; omega)
+      rw [this]
+      simp [getBits, UInt64.toBitVec_shiftRight, BitVec.getLsbD_ushiftRight,
+        getLsbD_lowBits_ofNat w _ hw, hi, Nat.mod_eq_of_lt (show o < 64 by change o + w ≤ 64 at h; omega)]
+    · simp [getBits, getLsbD_lowBits_ofNat w _ hw, hi]
+  ext st st' _ h := by
+    apply UInt64.toBitVec_inj.mp
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    rw [← getBits_one st i hi, ← getBits_one st' i hi]
+    exact congrArg (fun x : UInt64 => x.toBitVec.getLsbD 0) (h i hi)
+
+theorem toUInt8_toUInt64_eq (y : UInt64) :
+    y.toUInt8.toUInt64 = UInt64.ofBitVec (y.toBitVec % BitVec.ofNat 64 (2 ^ 8)) := by
+  apply UInt64.toBitVec_inj.mp; simp
+
+theorem toUInt16_toUInt64_eq (y : UInt64) :
+    y.toUInt16.toUInt64 = UInt64.ofBitVec (y.toBitVec % BitVec.ofNat 64 (2 ^ 16)) := by
+  apply UInt64.toBitVec_inj.mp; simp
+
+theorem toUInt32_toUInt64_eq (y : UInt64) :
+    y.toUInt32.toUInt64 = UInt64.ofBitVec (y.toBitVec % BitVec.ofNat 64 (2 ^ 32)) := by
+  apply UInt64.toBitVec_inj.mp; simp
+
+/- The narrower storages truncate the 64-bit result, which keeps every bit they can hold. -/
+
+instance : LawfulCStorage UInt8 where
+  capacity _ := 8
+  capacity_writeBits _ _ _ _ := rfl
+  readBits_writeBits_same st o w v hw _ h := by
+    change getBits (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt8.toUInt64 _ _ = _
+    rw [toUInt8_toUInt64_eq, getBits_mod_pow _ 8 o w (by omega) h]
+    exact getBits_setBits_same _ v o w hw (by omega)
+  readBits_writeBits_disjoint st o w v o' w' hw hw0 _ _ h h' hd := by
+    change getBits (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt8.toUInt64 _ _ = _
+    rw [toUInt8_toUInt64_eq, getBits_mod_pow _ 8 o' w' (by omega) h']
+    exact getBits_setBits_disjoint _ v o w o' w' hw hw0 (by omega) (by omega) hd
+  readBits_writeBits_inner st o w v o' w' hw' _ h1 h2 h := by
+    change getBits (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt8.toUInt64 _ _ = _
+    rw [toUInt8_toUInt64_eq, getBits_mod_pow _ 8 o' w' (by omega) (by change o + w ≤ 8 at h; omega)]
+    exact getBits_setBits_inner _ v o w o' w' hw' (by change o + w ≤ 8 at h; omega) h1 h2
+  readBits_bit st o w i hw h := by
+    change (getBits st.toUInt64 _ _).toBitVec.getLsbD i =
+      (decide (i < w) && (getBits st.toUInt64 _ _).toBitVec.getLsbD 0)
+    by_cases hi : i < w
+    · rw [getBits_one _ (o + i) (by change o + w ≤ 8 at h; omega)]
+      simp [getBits, UInt64.toBitVec_shiftRight, BitVec.getLsbD_ushiftRight,
+        getLsbD_lowBits_ofNat w _ hw, hi, Nat.mod_eq_of_lt (show o < 64 by change o + w ≤ 8 at h; omega)]
+    · simp [getBits, getLsbD_lowBits_ofNat w _ hw, hi]
+  ext st st' _ h := by
+    apply UInt8.toBitVec_inj.mp
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have := congrArg (fun x : UInt64 => x.toBitVec.getLsbD 0) (h i hi)
+    change (getBits st.toUInt64 _ _).toBitVec.getLsbD 0 = (getBits st'.toUInt64 _ _).toBitVec.getLsbD 0 at this
+    rw [getBits_one _ i (by omega), getBits_one _ i (by omega)] at this
+    have h64 : i < 64 := by omega
+    simpa [UInt8.toBitVec_toUInt64, BitVec.getLsbD_setWidth, hi, h64] using this
+
+instance : LawfulCStorage UInt16 where
+  capacity _ := 16
+  capacity_writeBits _ _ _ _ := rfl
+  readBits_writeBits_same st o w v hw _ h := by
+    change getBits (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt16.toUInt64 _ _ = _
+    rw [toUInt16_toUInt64_eq, getBits_mod_pow _ 16 o w (by omega) h]
+    exact getBits_setBits_same _ v o w hw (by omega)
+  readBits_writeBits_disjoint st o w v o' w' hw hw0 _ _ h h' hd := by
+    change getBits (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt16.toUInt64 _ _ = _
+    rw [toUInt16_toUInt64_eq, getBits_mod_pow _ 16 o' w' (by omega) h']
+    exact getBits_setBits_disjoint _ v o w o' w' hw hw0 (by omega) (by omega) hd
+  readBits_writeBits_inner st o w v o' w' hw' _ h1 h2 h := by
+    change getBits (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt16.toUInt64 _ _ = _
+    rw [toUInt16_toUInt64_eq, getBits_mod_pow _ 16 o' w' (by omega) (by change o + w ≤ 16 at h; omega)]
+    exact getBits_setBits_inner _ v o w o' w' hw' (by change o + w ≤ 16 at h; omega) h1 h2
+  readBits_bit st o w i hw h := by
+    change (getBits st.toUInt64 _ _).toBitVec.getLsbD i =
+      (decide (i < w) && (getBits st.toUInt64 _ _).toBitVec.getLsbD 0)
+    by_cases hi : i < w
+    · rw [getBits_one _ (o + i) (by change o + w ≤ 16 at h; omega)]
+      simp [getBits, UInt64.toBitVec_shiftRight, BitVec.getLsbD_ushiftRight,
+        getLsbD_lowBits_ofNat w _ hw, hi, Nat.mod_eq_of_lt (show o < 64 by change o + w ≤ 16 at h; omega)]
+    · simp [getBits, getLsbD_lowBits_ofNat w _ hw, hi]
+  ext st st' _ h := by
+    apply UInt16.toBitVec_inj.mp
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have := congrArg (fun x : UInt64 => x.toBitVec.getLsbD 0) (h i hi)
+    change (getBits st.toUInt64 _ _).toBitVec.getLsbD 0 = (getBits st'.toUInt64 _ _).toBitVec.getLsbD 0 at this
+    rw [getBits_one _ i (by omega), getBits_one _ i (by omega)] at this
+    have h64 : i < 64 := by omega
+    simpa [UInt16.toBitVec_toUInt64, BitVec.getLsbD_setWidth, hi, h64] using this
+
+instance : LawfulCStorage UInt32 where
+  capacity _ := 32
+  capacity_writeBits _ _ _ _ := rfl
+  readBits_writeBits_same st o w v hw _ h := by
+    change getBits (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt32.toUInt64 _ _ = _
+    rw [toUInt32_toUInt64_eq, getBits_mod_pow _ 32 o w (by omega) h]
+    exact getBits_setBits_same _ v o w hw (by omega)
+  readBits_writeBits_disjoint st o w v o' w' hw hw0 _ _ h h' hd := by
+    change getBits (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt32.toUInt64 _ _ = _
+    rw [toUInt32_toUInt64_eq, getBits_mod_pow _ 32 o' w' (by omega) h']
+    exact getBits_setBits_disjoint _ v o w o' w' hw hw0 (by omega) (by omega) hd
+  readBits_writeBits_inner st o w v o' w' hw' _ h1 h2 h := by
+    change getBits (setBits st.toUInt64 o.toUInt64 w.toUInt64 v).toUInt32.toUInt64 _ _ = _
+    rw [toUInt32_toUInt64_eq, getBits_mod_pow _ 32 o' w' (by omega) (by change o + w ≤ 32 at h; omega)]
+    exact getBits_setBits_inner _ v o w o' w' hw' (by change o + w ≤ 32 at h; omega) h1 h2
+  readBits_bit st o w i hw h := by
+    change (getBits st.toUInt64 _ _).toBitVec.getLsbD i =
+      (decide (i < w) && (getBits st.toUInt64 _ _).toBitVec.getLsbD 0)
+    by_cases hi : i < w
+    · rw [getBits_one _ (o + i) (by change o + w ≤ 32 at h; omega)]
+      simp [getBits, UInt64.toBitVec_shiftRight, BitVec.getLsbD_ushiftRight,
+        getLsbD_lowBits_ofNat w _ hw, hi, Nat.mod_eq_of_lt (show o < 64 by change o + w ≤ 32 at h; omega)]
+    · simp [getBits, getLsbD_lowBits_ofNat w _ hw, hi]
+  ext st st' _ h := by
+    apply UInt32.toBitVec_inj.mp
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have := congrArg (fun x : UInt64 => x.toBitVec.getLsbD 0) (h i hi)
+    change (getBits st.toUInt64 _ _).toBitVec.getLsbD 0 = (getBits st'.toUInt64 _ _).toBitVec.getLsbD 0 at this
+    rw [getBits_one _ i (by omega), getBits_one _ i (by omega)] at this
+    have h64 : i < 64 := by omega
+    simpa [UInt32.toBitVec_toUInt64, BitVec.getLsbD_setWidth, hi, h64] using this
+
+/-! ## Bytes -/
+
+theorem byteAt_set (b : ByteArray) (i j : Nat) (v : UInt8) :
+    byteAt (b.set! i v) j = if i = j ∧ j < b.size then v else byteAt b j := by
+  unfold byteAt
+  simp only [ByteArray.size_set!]
+  by_cases hj : j < b.size
+  · simp only [hj, dite_true]
+    show (b.data.setIfInBounds i v)[j]'(by simpa using hj) = _
+    rw [Array.getElem_setIfInBounds]
+    by_cases hij : i = j <;> simp [hij] <;> rfl
+  · simp [hj]
+
+/-- Bit `j` of the bytes, `false` past the end. -/
+def bitAt (b : ByteArray) (j : Nat) : Bool := (byteAt b (j / 8)).toBitVec.getLsbD (j % 8)
+
+theorem getLsbD_getByteBits (b : ByteArray) (w : Nat) :
+    ∀ o i, w ≤ 64 → (getByteBits b o w).toBitVec.getLsbD i = (decide (i < w) && bitAt b (o + i)) := by
+  induction w using Nat.strongRecOn with
+  | _ w ih =>
+  intro o i hw
+  rw [getByteBits]
+  by_cases h0 : w = 0
+  · subst h0; simp
+  simp only [h0, dite_false]
+  have hm : min (8 - o % 8) w ≤ 8 := by omega
+  have hm0 : 0 < min (8 - o % 8) w := by omega
+  have ihr := ih (w - min (8 - o % 8) w) (by omega) (o + min (8 - o % 8) w)
+    (i - min (8 - o % 8) w) (by omega)
+  simp [UInt64.toBitVec_shiftLeft, UInt64.toBitVec_shiftRight, BitVec.getLsbD_shiftLeft,
+    BitVec.getLsbD_ushiftRight, getLsbD_lowBits_ofNat _ _ (show min (8 - o % 8) w ≤ 64 by omega),
+    UInt8.toBitVec_toUInt64, BitVec.getLsbD_setWidth]
+  generalize hmdef : min (8 - o % 8) w = m at *
+  have hm64 : m % 64 = m := Nat.mod_eq_of_lt (by omega)
+  have hk64 : o % 8 % 64 = o % 8 := Nat.mod_eq_of_lt (by omega)
+  rw [hm64, hk64, ihr]
+  unfold bitAt
+  by_cases him : i < m
+  · have e1 : (o + i) / 8 = o / 8 := by omega
+    have e2 : (o + i) % 8 = o % 8 + i := by omega
+    have : o % 8 + i < 64 := by omega
+    have : i < w := by omega
+    simp [*]
+  · have e3 : o + m + (i - m) = o + i := by omega
+    rw [e3]
+    by_cases hi64 : i < 64
+    · have : i - m < w - m ↔ i < w := by omega
+      simp [*]
+    · have : ¬ i < w := by omega
+      simp [*]
+
+theorem getLsbD_setBits (raw v : UInt64) (o w i : Nat) (h : o + w ≤ 64) :
+    (setBits raw o.toUInt64 w.toUInt64 v).toBitVec.getLsbD i =
+      if o ≤ i ∧ i < o + w then v.toBitVec.getLsbD (i - o) else raw.toBitVec.getLsbD i := by
+  simp [setBits, UInt64.toBitVec_shiftLeft, BitVec.getLsbD_shiftLeft,
+    getLsbD_lowBits_ofNat w _ (by omega)]
+  by_cases hw0 : w = 0
+  · subst hw0
+    have : ¬ (o ≤ i ∧ i < o) := by omega
+    by_cases hi : i < 64
+    · simp [*]
+    · simp [*, BitVec.getLsbD_of_ge raw.toBitVec i (by omega)]
+  rw [Nat.mod_eq_of_lt (show o < 64 by omega)]
+  by_cases hin : o ≤ i ∧ i < o + w
+  · have : i < 64 := by omega
+    have : ¬ i < o := by omega
+    have : i - o < w := by omega
+    simp [*]
+  · simp only [hin, ite_false]
+    by_cases hi : i < 64
+    · by_cases hio : i < o
+      · simp [*]
+      · have : ¬ i - o < w := by omega
+        simp [*]
+    · have : raw.toBitVec.getLsbD i = false := BitVec.getLsbD_of_ge _ _ (by omega)
+      simp [*]
+
+theorem size_setByteBits (b : ByteArray) (w : Nat) :
+    ∀ o v, (setByteBits b o w v).size = b.size := by
+  induction w using Nat.strongRecOn generalizing b with
+  | _ w ih =>
+  intro o v
+  rw [setByteBits]
+  by_cases h0 : w = 0
+  · simp [h0]
+  simp only [h0, dite_false]
+  rw [ih _ (by omega), ByteArray.size_set!]
+
+theorem bitAt_setByteBits (b : ByteArray) (w : Nat) :
+    ∀ o v j, w ≤ 64 → j < 8 * b.size →
+      bitAt (setByteBits b o w v) j =
+        if o ≤ j ∧ j < o + w then v.toBitVec.getLsbD (j - o) else bitAt b j := by
+  induction w using Nat.strongRecOn generalizing b with
+  | _ w ih =>
+  intro o v j hw hj
+  rw [setByteBits]
+  by_cases h0 : w = 0
+  · subst h0; simp; intro h1 h2; omega
+  simp only [h0, dite_false]
+  generalize hmdef : min (8 - o % 8) w = m
+  have hm : m ≤ 8 := by omega
+  have hm0 : 0 < m := by omega
+  rw [ih (w - m) (by omega) _ (o + m) _ j (by omega) (by rw [ByteArray.size_set!]; exact hj)]
+  by_cases hrest : o + m ≤ j ∧ j < o + m + (w - m)
+  · have : o ≤ j ∧ j < o + w := by omega
+    simp only [hrest, this, and_self, ite_true]
+    simp [UInt64.toBitVec_shiftRight, BitVec.getLsbD_ushiftRight]
+    rw [Nat.mod_eq_of_lt (show m < 64 by omega)]
+    congr 1
+    omega
+  · simp only [hrest, ite_false]
+    unfold bitAt
+    rw [byteAt_set]
+    by_cases hsame : o / 8 = j / 8
+    · have hb : j / 8 < b.size := by omega
+      simp only [hsame, hb, and_self, ite_true]
+      simp [UInt64.toBitVec_toUInt8, Nat.mod_lt j (by omega : 8 > 0)]
+      rw [getLsbD_setBits _ _ _ _ _ (by omega)]
+      simp only [UInt8.toBitVec_toUInt64, BitVec.getLsbD_setWidth]
+      by_cases hin : o ≤ j ∧ j < o + w
+      · have : o % 8 ≤ j % 8 ∧ j % 8 < o % 8 + m := by omega
+        simp only [hin, this, and_self, ite_true]
+        congr 1
+        omega
+      · have : ¬ (o % 8 ≤ j % 8 ∧ j % 8 < o % 8 + m) := by omega
+        simp only [hin, this, ite_false]
+        rw [← hsame]
+        simp [Nat.mod_lt j (by omega : 8 > 0)]
+        intro; omega
+    · have : ¬ (o ≤ j ∧ j < o + w) := by omega
+      simp [hsame, this]
+
+instance : LawfulCStorage ByteArray where
+  capacity b := 8 * b.size
+  capacity_writeBits st o w v := by
+    show 8 * (setByteBits st o w v).size = 8 * st.size
+    rw [size_setByteBits]
+  readBits_writeBits_same st o w v hw0 hw h := by
+    show getByteBits (setByteBits st o w v) o w = _
+    apply UInt64.toBitVec_inj.mp
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    rw [getLsbD_getByteBits _ _ _ _ hw]
+    simp only [UInt64.toBitVec_and, BitVec.getLsbD_and]
+    rw [getLsbD_lowBits _ _ (by rw [toNat_toUInt64_of_le w hw]; exact hw),
+      toNat_toUInt64_of_le w hw]
+    by_cases hiw : i < w
+    · have h8 : o + i < 8 * st.size := by change o + w ≤ 8 * st.size at h; omega
+      rw [bitAt_setByteBits _ _ _ _ _ hw h8]
+      have : o ≤ o + i ∧ o + i < o + w := by omega
+      simp [hiw, this]
+    · simp [hiw]
+  readBits_writeBits_disjoint st o w v o' w' hw0 hw0' hw hw' h h' hd := by
+    show getByteBits (setByteBits st o w v) o' w' = getByteBits st o' w'
+    apply UInt64.toBitVec_inj.mp
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    rw [getLsbD_getByteBits _ _ _ _ hw', getLsbD_getByteBits _ _ _ _ hw']
+    by_cases hiw : i < w'
+    · have h8 : o' + i < 8 * st.size := by change o' + w' ≤ 8 * st.size at h'; omega
+      rw [bitAt_setByteBits _ _ _ _ _ hw h8]
+      have : ¬ (o ≤ o' + i ∧ o' + i < o + w) := by omega
+      simp [this]
+    · simp [hiw]
+  readBits_writeBits_inner st o w v o' w' hw' hw h1 h2 h := by
+    show getByteBits (setByteBits st o w v) o' w' = _
+    apply UInt64.toBitVec_inj.mp
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    rw [getLsbD_getByteBits _ _ _ _ (by omega)]
+    simp only [UInt64.toBitVec_and, BitVec.getLsbD_and, UInt64.toBitVec_shiftRight]
+    rw [getLsbD_lowBits _ _ (by rw [toNat_toUInt64_of_le w' (by omega)]; omega),
+      toNat_toUInt64_of_le w' (by omega)]
+    by_cases hiw : i < w'
+    · have h8 : o' + i < 8 * st.size := by change o + w ≤ 8 * st.size at h; omega
+      rw [bitAt_setByteBits _ _ _ _ _ hw h8]
+      have : o ≤ o' + i ∧ o' + i < o + w := by omega
+      simp only [this, and_self, ite_true, hiw, decide_true, Bool.true_and, Bool.and_true]
+      simp [Nat.mod_eq_of_lt (show o' - o < 64 by omega)]
+      congr 1; omega
+    · simp [hiw]
+  readBits_bit st o w i hw h := by
+    change (getByteBits st o w).toBitVec.getLsbD i =
+      (decide (i < w) && (getByteBits st (o + i) 1).toBitVec.getLsbD 0)
+    rw [getLsbD_getByteBits _ _ _ _ hw, getLsbD_getByteBits _ _ _ _ (by omega)]
+    simp
+  ext st st' hcap h := by
+    have hsize : st.size = st'.size := by change 8 * st.size = 8 * st'.size at hcap; omega
+    have hbyte : ∀ k, k < st.size → byteAt st k = byteAt st' k := by
+      intro k hk
+      apply UInt8.toBitVec_inj.mp
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      have := congrArg (fun x : UInt64 => x.toBitVec.getLsbD 0)
+        (h (8 * k + i) (by change _ < 8 * st.size; omega))
+      change (getByteBits st _ 1).toBitVec.getLsbD 0 = (getByteBits st' _ 1).toBitVec.getLsbD 0 at this
+      rw [getLsbD_getByteBits _ _ _ _ (by omega), getLsbD_getByteBits _ _ _ _ (by omega)] at this
+      simp only [bitAt, Nat.add_zero] at this
+      rwa [show (8 * k + i) / 8 = k by omega, show (8 * k + i) % 8 = i by omega] at this
+    cases st; cases st'
+    congr
+    apply Array.ext (by simpa [ByteArray.size] using hsize)
+    intro k h1 h2
+    have := hbyte k (by simpa [ByteArray.size] using h1)
+    unfold byteAt at this
+    rw [dite_eq_left_of_eq_true (eq_true (by simpa [ByteArray.size] using h1)),
+      dite_eq_left_of_eq_true (eq_true (by simpa [ByteArray.size] using h2))] at this
+    exact this
+
+/-! ## Zero storage -/
+
+theorem readBits_zero_uint (o w : Nat) : getBits 0 o.toUInt64 w.toUInt64 = 0 := by
+  simp [getBits]
+
+theorem byteAt_zeroBytes (n i : Nat) : byteAt (zeroBytes n) i = 0 := by
+  unfold byteAt zeroBytes
+  by_cases h : i < n
+  · simp only [ByteArray.size, Array.size_replicate, h, dite_true]
+    show (Array.replicate n (0 : UInt8))[i]'(by simpa using h) = 0
+    simp
+  · have : ¬ i < (ByteArray.mk (Array.replicate n (0 : UInt8))).size := by
+      simpa [ByteArray.size] using h
+    simp [this]
+
+theorem readBits_zeroBytes (n o w : Nat) (hw : w ≤ 64) : getByteBits (zeroBytes n) o w = 0 := by
+  apply UInt64.toBitVec_inj.mp
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  rw [getLsbD_getByteBits _ _ _ _ hw]
+  simp [bitAt, byteAt_zeroBytes]
+
+/-! ## Members -/
+
+/-- `c` reads only its own `c.bits` bits and writes only them. -/
+structure CValue.Framed (c : CValue α) : Prop where
+  bits_pos : 0 < c.bits
+  read_congr : ∀ {σ : Type} [CStorage σ] [LawfulCStorage σ] (st st' : σ) (o : Nat),
+    (∀ o' w', o ≤ o' → o' + w' ≤ o + c.bits → 0 < w' → w' ≤ 64 →
+      CStorage.readBits st o' w' = CStorage.readBits st' o' w') →
+    c.read st o = c.read st' o
+  write_frame : ∀ {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o : Nat) (v : α)
+    (o' w' : Nat), o + c.bits ≤ capacity st → o' + w' ≤ capacity st → 0 < w' → w' ≤ 64 →
+    (o' + w' ≤ o ∨ o + c.bits ≤ o') →
+    CStorage.readBits (c.write st o v) o' w' = CStorage.readBits st o' w'
+  capacity_write : ∀ {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o : Nat) (v : α),
+    capacity (c.write st o v) = capacity st
+  /-- A write determines its own bits, whatever was there before. -/
+  write_overwrite : ∀ {σ : Type} [CStorage σ] [LawfulCStorage σ] (st st' : σ) (o : Nat) (v : α)
+    (j : Nat), o ≤ j → j < o + c.bits → o + c.bits ≤ capacity st → o + c.bits ≤ capacity st' →
+    CStorage.readBits (c.write st o v) j 1 = CStorage.readBits (c.write st' o v) j 1
+
+/-- Reading `c` back gives the value written. -/
+def CValue.RoundTrip (c : CValue α) : Prop :=
+  ∀ {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o : Nat) (v : α),
+    o + c.bits ≤ capacity st → c.read (c.write st o v) o = v
+
+/-- Writing one member leaves a member in other bits unchanged. -/
+theorem read_write_disjoint {c : CValue α} {d : CValue β} (hc : c.Framed) (hd : d.Framed)
+    {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o o' : Nat) (v : α)
+    (hdisj : o + c.bits ≤ o' ∨ o' + d.bits ≤ o)
+    (h : o + c.bits ≤ capacity st) (h' : o' + d.bits ≤ capacity st) :
+    d.read (c.write st o v) o' = d.read st o' :=
+  hd.read_congr _ _ _ fun o'' w'' h1 h2 h3 h4 =>
+    hc.write_frame st o v o'' w'' h (by omega) h3 h4 (by omega)
+
+/-- `FramedCValue α`: the `CValue α` instance reads and writes only its own bits. -/
+class FramedCValue (α : Type) [c : CValue α] : Prop where
+  framed : c.Framed
+
+/-- `LawfulCValue α`: besides, reading back gives the value written. -/
+class LawfulCValue (α : Type) [c : CValue α] : Prop extends FramedCValue α where
+  roundTrip : c.RoundTrip
+
+theorem bitsValue_framed (w : Nat) (enc : α → UInt64) (dec : UInt64 → α) (h0 : 0 < w)
+    (h : w ≤ 64) : (bitsValue w enc dec).Framed where
+  bits_pos := h0
+  read_congr st st' o hagree := by
+    show dec _ = dec _
+    rw [hagree o w (Nat.le_refl _) (Nat.le_refl _) h0 h]
+  write_frame st o v o' w' hb hb' hw0 hw hd :=
+    LawfulCStorage.readBits_writeBits_disjoint st o w (enc v) o' w' h0 hw0 h hw hb hb'
+      (hd.elim Or.inr Or.inl)
+  capacity_write st o v := LawfulCStorage.capacity_writeBits st o w (enc v)
+  write_overwrite st st' o v j h1 h2 hb hb' := by
+    show CStorage.readBits (CStorage.writeBits st o w (enc v)) j 1 =
+      CStorage.readBits (CStorage.writeBits st' o w (enc v)) j 1
+    rw [LawfulCStorage.readBits_writeBits_inner st o w (enc v) j 1 (by omega) h (by omega)
+        (by exact h2) hb,
+      LawfulCStorage.readBits_writeBits_inner st' o w (enc v) j 1 (by omega) h (by omega)
+        (by exact h2) hb']
+
+theorem bitsValue_read_write (w : Nat) (enc : α → UInt64) (dec : UInt64 → α) (h0 : 0 < w)
+    (h : w ≤ 64) {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o : Nat) (v : α)
+    (hb : o + w ≤ capacity st) :
+    (bitsValue w enc dec).read ((bitsValue w enc dec).write st o v) o =
+      dec (enc v &&& lowBits w.toUInt64) := by
+  show dec (CStorage.readBits (CStorage.writeBits st o w (enc v)) o w) = _
+  rw [LawfulCStorage.readBits_writeBits_same st o w (enc v) h0 h hb]
+
+/-! ## Scalars -/
+
+theorem roundTrip_of (c : CValue α) (w : Nat) (enc : α → UInt64) (dec : UInt64 → α)
+    (hc : c = bitsValue w enc dec) (h0 : 0 < w) (h : w ≤ 64)
+    (hrt : ∀ v, dec (enc v &&& lowBits w.toUInt64) = v) : c.RoundTrip := by
+  subst hc
+  intro σ _ _ st o v hb
+  rw [bitsValue_read_write w enc dec h0 h st o v hb, hrt]
+
+/-- The scalar types whose `CValue` reads back what it writes. -/
+macro "lawful_scalar" ty:ident w:num proof:tacticSeq : command =>
+  `(instance : LawfulCValue $ty where
+      framed := bitsValue_framed $w _ _ (by decide) (by decide)
+      roundTrip := roundTrip_of _ $w _ _ rfl (by decide) (by decide) fun v => by $proof)
+
+lawful_scalar UInt8 8
+  apply UInt8.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp [CBitField.toBits, CBitField.ofBits]; omega
+lawful_scalar UInt16 16
+  apply UInt16.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp [CBitField.toBits, CBitField.ofBits]; omega
+lawful_scalar UInt32 32
+  apply UInt32.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp [CBitField.toBits, CBitField.ofBits]; omega
+lawful_scalar UInt64 64
+  apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp [CBitField.toBits, CBitField.ofBits]; omega
+instance : LawfulCValue Bool where
+  framed := bitsValue_framed 8 _ _ (by decide) (by decide)
+  roundTrip := roundTrip_of _ 8 _ _ rfl (by decide) (by decide) fun v => by cases v <;> decide
+
+/-- Sign extension restores a signed value from its low bits. -/
+macro "lawful_signed" ty:ident w:num shift:num : command =>
+  `(lawful_scalar $ty $w
+      apply $(Lean.mkIdent (ty.getId ++ `toBitVec_inj)).mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+      simp [CBitField.toBits, CBitField.ofBits, signExtend, BitVec.getLsbD_signExtend,
+        BitVec.getLsbD_sshiftRight, BitVec.getLsbD_shiftLeft]
+      have : $shift + i < 64 := by omega
+      have : ¬ 64 ≤ i := by omega
+      have : ¬ $shift + i < $shift := by omega
+      have : i < 64 := by omega
+      simp [*])
+
+lawful_signed Int8 8 56
+lawful_signed Int16 16 48
+lawful_signed Int32 32 32
+lawful_signed Int64 64 0
+
+/- Values whose round trip Lean cannot state or prove (the platform-sized integers, floats) still
+read and write only their own bits. -/
+instance : FramedCValue USize := ⟨bitsValue_framed 64 _ _ (by decide) (by decide)⟩
+instance : FramedCValue ISize := ⟨bitsValue_framed 64 _ _ (by decide) (by decide)⟩
+instance : FramedCValue Float := ⟨bitsValue_framed 64 _ _ (by decide) (by decide)⟩
+instance : FramedCValue Float32 := ⟨bitsValue_framed 32 _ _ (by decide) (by decide)⟩
+
+/-! ## Arrays -/
+
+section Arrays
+
+variable {c : CValue α} {σ : Type} [CStorage σ] [LawfulCStorage σ]
+
+theorem elem_le (n b : Nat) (i : Nat) (hi : i < n) : i * b + b ≤ n * b := by
+  have := Nat.mul_le_mul_right b (Nat.succ_le_of_lt hi)
+  rwa [Nat.succ_mul] at this
+
+/-- Writing elements at indices below `n` keeps the capacity and every range outside the array. -/
+theorem foldl_write_frame (hc : c.Framed) (o n : Nat) (g : Nat → α) (l : List Nat)
+    (hl : ∀ i ∈ l, i < n) (st : σ) (hb : o + n * c.bits ≤ capacity st) :
+    capacity (l.foldl (fun st i => c.write st (o + i * c.bits) (g i)) st) = capacity st ∧
+    ∀ o' w', o' + w' ≤ capacity st → 0 < w' → w' ≤ 64 → (o' + w' ≤ o ∨ o + n * c.bits ≤ o') →
+      CStorage.readBits (l.foldl (fun st i => c.write st (o + i * c.bits) (g i)) st) o' w' =
+        CStorage.readBits st o' w' := by
+  induction l generalizing st with
+  | nil => exact ⟨rfl, fun _ _ _ _ _ _ => rfl⟩
+  | cons i l ih =>
+    have hi := hl i (List.mem_cons_self ..)
+    have hei := elem_le n c.bits i hi
+    have hcap := hc.capacity_write st (o + i * c.bits) (g i)
+    obtain ⟨ihcap, ihread⟩ :=
+      ih (fun j hj => hl j (List.mem_cons_of_mem _ hj)) (c.write st (o + i * c.bits) (g i))
+        (by rw [hcap]; exact hb)
+    refine ⟨by simp only [List.foldl_cons]; rw [ihcap, hcap], ?_⟩
+    intro o' w' hb' hw0 hw hd
+    simp only [List.foldl_cons]
+    rw [ihread o' w' (by rw [hcap]; exact hb') hw0 hw hd]
+    exact hc.write_frame st (o + i * c.bits) (g i) o' w' (by omega) hb' hw0 hw (by omega)
+
+theorem foldl_write_capacity (hc : c.Framed) (o : Nat) (g : Nat → α) (l : List Nat) (st : σ) :
+    capacity (l.foldl (fun st i => c.write st (o + i * c.bits) (g i)) st) = capacity st := by
+  induction l generalizing st with
+  | nil => rfl
+  | cons i l ih => simp only [List.foldl_cons]; rw [ih, hc.capacity_write]
+
+/-- Writing elements whose ranges avoid bit `j` leaves bit `j` unchanged. -/
+theorem foldl_write_frame_at (hc : c.Framed) (o : Nat) (g : Nat → α) (l : List Nat) (st : σ)
+    (j : Nat) (hl : ∀ i ∈ l, j + 1 ≤ o + i * c.bits ∨ o + i * c.bits + c.bits ≤ j)
+    (hb : ∀ i ∈ l, o + i * c.bits + c.bits ≤ capacity st) (hj : j + 1 ≤ capacity st) :
+    CStorage.readBits (l.foldl (fun st i => c.write st (o + i * c.bits) (g i)) st) j 1 =
+      CStorage.readBits st j 1 := by
+  induction l generalizing st with
+  | nil => rfl
+  | cons i l ih =>
+    have hcap := hc.capacity_write st (o + i * c.bits) (g i)
+    simp only [List.foldl_cons]
+    rw [ih _ (fun i' hi' => hl i' (List.mem_cons_of_mem _ hi'))
+      (fun i' hi' => by rw [hcap]; exact hb i' (List.mem_cons_of_mem _ hi')) (by rw [hcap]; exact hj)]
+    have := hl i (List.mem_cons_self ..)
+    exact hc.write_frame st (o + i * c.bits) (g i) j 1 (hb i (List.mem_cons_self ..)) hj
+      (by omega) (by omega) (by omega)
+
+/-- After writing elements `0..k-1`, element `j < k` reads what was written. -/
+theorem foldl_range_read (hc : c.Framed) (hrt : c.RoundTrip) (o n : Nat) (g : Nat → α) (st : σ)
+    (hb : o + n * c.bits ≤ capacity st) :
+    ∀ k, k ≤ n → ∀ j, j < k →
+      c.read ((List.range k).foldl (fun st i => c.write st (o + i * c.bits) (g i)) st)
+        (o + j * c.bits) = g j := by
+  intro k
+  induction k with
+  | zero => intro _ j hj; omega
+  | succ k ih =>
+    intro hk j hj
+    rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+    have hkn : k < n := by omega
+    have hek := elem_le n c.bits k hkn
+    have hcap := (foldl_write_frame hc o n g (List.range k)
+      (fun i hi => by simp at hi; omega) st hb).1
+    by_cases hjk : j = k
+    · subst hjk
+      exact hrt _ _ _ (by rw [hcap]; omega)
+    · have hjk' : j < k := by omega
+      have hej := elem_le k c.bits j hjk'
+      rw [read_write_disjoint hc hc _ _ _ _ (by omega) (by rw [hcap]; omega)
+        (by rw [hcap]; have := elem_le n c.bits j (by omega); omega)]
+      exact ih (by omega) j hjk'
+
+/-- Bit `j`, in element `k`, after writing all `n` elements is as after writing element `k`. -/
+theorem fold_bit_eq (hc : c.Framed) (o n : Nat) (g : Nat → α) (st : σ) (j k : Nat) (hk : k < n)
+    (_hlo : o + k * c.bits ≤ j) (hhi : j < o + k * c.bits + c.bits)
+    (hb : o + n * c.bits ≤ capacity st) :
+    CStorage.readBits ((List.range n).foldl (fun st i => c.write st (o + i * c.bits) (g i)) st) j 1 =
+      CStorage.readBits (c.write ((List.range k).foldl (fun st i => c.write st (o + i * c.bits) (g i)) st)
+        (o + k * c.bits) (g k)) j 1 := by
+  have hsplit : List.range n = List.range (k + 1) ++ (List.range (n - (k + 1))).map (k + 1 + ·) := by
+    rw [← List.range_add]; congr 1; omega
+  rw [hsplit, List.foldl_append, List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+  have hcap : capacity (c.write ((List.range k).foldl (fun st i => c.write st (o + i * c.bits) (g i)) st)
+      (o + k * c.bits) (g k)) = capacity st := by
+    rw [hc.capacity_write, foldl_write_capacity hc]
+  apply foldl_write_frame_at hc o g _ _ j
+  · intro i hi
+    simp only [List.mem_map, List.mem_range] at hi
+    obtain ⟨t, _, rfl⟩ := hi
+    left
+    have : (k + 1) * c.bits ≤ (k + 1 + t) * c.bits := Nat.mul_le_mul_right _ (by omega)
+    rw [Nat.succ_mul] at this; omega
+  · intro i hi
+    simp only [List.mem_map, List.mem_range] at hi
+    obtain ⟨t, _, rfl⟩ := hi
+    rw [hcap]; have := elem_le n c.bits (k + 1 + t) (by omega); omega
+  · rw [hcap]; have := elem_le n c.bits k hk; omega
+
+end Arrays
+
+theorem arrayValue_framed [Inhabited α] (c : CValue α) (hc : c.Framed) (n : Nat) (hn : 0 < n) :
+    (arrayValue c n).Framed where
+  bits_pos := Nat.mul_pos hn hc.bits_pos
+  read_congr st st' o hagree := by
+    show Array.ofFn _ = Array.ofFn _
+    congr 1
+    funext i
+    apply hc.read_congr
+    intro o' w' h1 h2 h3 h4
+    have := elem_le n c.bits i.val i.isLt
+    exact hagree o' w' (by omega) (by show _ ≤ o + n * c.bits; omega) h3 h4
+  write_frame st o v o' w' hb hb' hw0 hw hd :=
+    (foldl_write_frame hc o n _ (List.range n) (fun i hi => by simp at hi; omega) st hb).2
+      o' w' hb' hw0 hw hd
+  capacity_write st o v := foldl_write_capacity hc o _ (List.range n) st
+  write_overwrite st st' o v j h1 h2 hb hb' := by
+    have hb0 := hc.bits_pos
+    have hk : (j - o) / c.bits < n := by
+      have : j - o < n * c.bits := by change j < o + n * c.bits at h2; omega
+      exact (Nat.div_lt_iff_lt_mul hb0).mpr this
+    have hlo : (j - o) / c.bits * c.bits ≤ j - o := Nat.div_mul_le_self _ _
+    have hhi : j - o < (j - o) / c.bits * c.bits + c.bits := by
+      have := Nat.lt_div_mul_add (a := j - o) hb0; omega
+    show CStorage.readBits ((List.range n).foldl _ st) j 1 =
+      CStorage.readBits ((List.range n).foldl _ st') j 1
+    rw [fold_bit_eq hc o n _ st j _ hk (by omega) (by omega) hb,
+      fold_bit_eq hc o n _ st' j _ hk (by omega) (by omega) hb']
+    have hen := elem_le n c.bits _ hk
+    exact hc.write_overwrite _ _ _ _ j (by omega) (by omega)
+      (by rw [foldl_write_capacity hc]; change o + n * c.bits ≤ capacity st at hb; omega)
+      (by rw [foldl_write_capacity hc]; change o + n * c.bits ≤ capacity st' at hb'; omega)
+
+/-- An array of `n` elements reads back as written. -/
+theorem arrayValue_read_write [Inhabited α] (c : CValue α) (hc : c.Framed) (hrt : c.RoundTrip)
+    (n : Nat) {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o : Nat) (xs : Array α)
+    (hxs : xs.size = n) (hb : o + n * c.bits ≤ capacity st) :
+    (arrayValue c n).read ((arrayValue c n).write st o xs) o = xs := by
+  let g := fun (k : Nat) => xs[k]?.getD default
+  show (Array.ofFn (n := n) fun j =>
+    c.read ((List.range n).foldl (fun st k => c.write st (o + k * c.bits) (g k)) st)
+      (o + j.val * c.bits)) = xs
+  apply Array.ext
+  · simp [hxs]
+  · intro i h1 h2
+    rw [Array.getElem_ofFn]
+    rw [foldl_range_read hc hrt o n g st hb n (Nat.le_refl _) i (by simp at h1; omega)]
+    simp [g, h2]
+
+theorem arrayValue_size [Inhabited α] (c : CValue α) (n : Nat) {σ : Type} [CStorage σ] (st : σ)
+    (o : Nat) : ((arrayValue c n).read st o).size = n :=
+  Array.size_ofFn
+
+/-! ## Well-formed structs -/
+
+theorem mapValue_framed (c : CValue β) (hc : c.Framed) (to : α → β) (of : β → α) :
+    (mapValue c to of).Framed where
+  bits_pos := hc.bits_pos
+  read_congr st st' o h := by
+    show of (c.read st o) = of (c.read st' o)
+    rw [hc.read_congr st st' o h]
+  write_frame st o v o' w' := hc.write_frame st o (to v) o' w'
+  capacity_write st o v := hc.capacity_write st o (to v)
+  write_overwrite st st' o v j := hc.write_overwrite st st' o (to v) j
+
+/-- A struct's storage: `cap` bits, and every bit outside the members' ranges `members` (bit
+offset, width) zero. Padding stays zero so that structs with equal members are equal. -/
+structure WellFormed {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (cap : Nat)
+    (members : List (Nat × Nat)) : Prop where
+  capacity_eq : capacity st = cap
+  padding : ∀ j, j < cap → (∀ r ∈ members, ¬ (r.1 ≤ j ∧ j < r.1 + r.2)) →
+    CStorage.readBits st j 1 = 0
+
+/-- Writing within one member keeps a struct well formed. -/
+theorem WellFormed.write {σ : Type} [CStorage σ] [LawfulCStorage σ] {st : σ} {cap : Nat}
+    {members : List (Nat × Nat)} (hwf : WellFormed st cap members) {c : CValue α}
+    (hc : c.Framed) {mo mb : Nat} (hm : (mo, mb) ∈ members) (hmb : mo + mb ≤ cap) (o : Nat)
+    (v : α) (h : mo ≤ o ∧ o + c.bits ≤ mo + mb) : WellFormed (c.write st o v) cap members where
+  capacity_eq := by rw [hc.capacity_write, hwf.capacity_eq]
+  padding j hj hpad := by
+    have hout := hpad (mo, mb) hm
+    rw [hc.write_frame st o v j 1 (by rw [hwf.capacity_eq]; omega) (by rw [hwf.capacity_eq]; omega)
+      (by omega) (by omega) (by simp only at hout; omega)]
+    exact hwf.padding j hj hpad
+
+theorem WellFormed.zero_uint8 (members : List (Nat × Nat)) : WellFormed (0 : UInt8) 8 members :=
+  ⟨rfl, fun j _ _ => readBits_zero_uint j 1⟩
+theorem WellFormed.zero_uint16 (members : List (Nat × Nat)) : WellFormed (0 : UInt16) 16 members :=
+  ⟨rfl, fun j _ _ => readBits_zero_uint j 1⟩
+theorem WellFormed.zero_uint32 (members : List (Nat × Nat)) : WellFormed (0 : UInt32) 32 members :=
+  ⟨rfl, fun j _ _ => readBits_zero_uint j 1⟩
+theorem WellFormed.zero_uint64 (members : List (Nat × Nat)) : WellFormed (0 : UInt64) 64 members :=
+  ⟨rfl, fun j _ _ => readBits_zero_uint j 1⟩
+theorem WellFormed.zero_bytes (n : Nat) (members : List (Nat × Nat)) :
+    WellFormed (zeroBytes n) (8 * n) members :=
+  ⟨by show 8 * (zeroBytes n).size = 8 * n; simp [zeroBytes, ByteArray.size],
+   fun j _ _ => readBits_zeroBytes n j 1 (by omega)⟩
+
+/-! ## Canonical members
+
+A member is canonical when writing back what it reads changes nothing: a `bool` byte is 0 or 1,
+a bit field has no bits beyond its width, a nested struct has zero padding. Members of a
+well-formed struct are canonical, so members with equal values have equal bits. -/
+
+section Canon
+
+variable {σ : Type} [CStorage σ] [LawfulCStorage σ]
+
+def CValue.Canon (c : CValue α) (st : σ) (o : Nat) : Prop := c.write st o (c.read st o) = st
+
+/-- Re-encoding what was written writes the same bits. -/
+def CValue.Stable (c : CValue α) : Prop :=
+  ∀ {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o : Nat) (v : α),
+    o + c.bits ≤ capacity st → c.write st o (c.read (c.write st o v) o) = c.write st o v
+
+theorem stable_of_roundTrip {c : CValue α} (h : c.RoundTrip) : c.Stable :=
+  fun st o v hb => by rw [h st o v hb]
+
+/-- Storage is equal when its bits are, range by range. -/
+theorem storage_eq {st st' : σ} (hcap : capacity st = capacity st')
+    (h : ∀ j, j < capacity st → CStorage.readBits st j 1 = CStorage.readBits st' j 1) : st = st' :=
+  LawfulCStorage.ext st st' hcap h
+
+theorem write_write {c : CValue α} (hc : c.Framed) (st : σ) (o : Nat) (v v' : α)
+    (hb : o + c.bits ≤ capacity st) : c.write (c.write st o v) o v' = c.write st o v' := by
+  apply storage_eq (by rw [hc.capacity_write, hc.capacity_write, hc.capacity_write])
+  intro j hj
+  rw [hc.capacity_write, hc.capacity_write] at hj
+  by_cases hin : o ≤ j ∧ j < o + c.bits
+  · exact hc.write_overwrite _ _ o v' j hin.1 hin.2 (by rw [hc.capacity_write]; exact hb) hb
+  · rw [hc.write_frame _ o v' j 1 (by rw [hc.capacity_write]; exact hb)
+        (by rw [hc.capacity_write]; omega) (by omega) (by omega) (by omega),
+      hc.write_frame _ o v j 1 hb (by omega) (by omega) (by omega) (by omega),
+      hc.write_frame _ o v' j 1 hb (by omega) (by omega) (by omega) (by omega)]
+
+/-- A member is canonical after it is written, if its encoding is stable. -/
+theorem canon_write {c : CValue α} (hc : c.Framed) (hs : c.Stable) (st : σ) (o : Nat) (v : α)
+    (hb : o + c.bits ≤ capacity st) : c.Canon (c.write st o v) o := by
+  unfold CValue.Canon
+  rw [write_write hc st o v _ hb, hs st o v hb]
+
+/-- Writing elsewhere keeps a member canonical. -/
+theorem canon_write_disjoint {c : CValue α} {d : CValue β} (hc : c.Framed) (hd : d.Framed)
+    {st : σ} {o : Nat} (h : c.Canon st o) (o' : Nat) (v : β)
+    (hdisj : o + c.bits ≤ o' ∨ o' + d.bits ≤ o)
+    (hb : o + c.bits ≤ capacity st) (hb' : o' + d.bits ≤ capacity st) :
+    c.Canon (d.write st o' v) o := by
+  unfold CValue.Canon at *
+  rw [read_write_disjoint hd hc st o' o v (by omega) hb' hb]
+  have hcap : capacity (d.write st o' v) = capacity st := hd.capacity_write st o' v
+  apply storage_eq (by rw [hc.capacity_write])
+  intro j hj
+  rw [hc.capacity_write, hcap] at hj
+  by_cases hin : o ≤ j ∧ j < o + c.bits
+  · rw [hc.write_overwrite _ st o _ j hin.1 hin.2 (by rw [hcap]; exact hb) hb, h,
+      hd.write_frame st o' v j 1 hb' (by omega) (by omega) (by omega) (by omega)]
+  · exact hc.write_frame _ o _ j 1 (by rw [hcap]; exact hb) (by rw [hcap]; omega) (by omega)
+      (by omega) (by omega)
+
+/-- Canonical members with equal values have equal bits. -/
+theorem bits_eq_of_canon {c : CValue α} (hc : c.Framed) {st st' : σ} {o : Nat}
+    (h : c.Canon st o) (h' : c.Canon st' o) (hv : c.read st o = c.read st' o)
+    (hb : o + c.bits ≤ capacity st) (hb' : o + c.bits ≤ capacity st') (j : Nat) (hj1 : o ≤ j)
+    (hj2 : j < o + c.bits) : CStorage.readBits st j 1 = CStorage.readBits st' j 1 := by
+  unfold CValue.Canon at h h'
+  rw [← h, ← h', hv]
+  exact hc.write_overwrite _ _ o _ j hj1 hj2 hb hb'
+
+end Canon
+
+/-! ## Bit fields -/
+
+/-- Writing depends only on the low `w` bits of the value. -/
+theorem writeBits_low {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o w : Nat) (x y : UInt64)
+    (hw0 : 0 < w) (hw : w ≤ 64) (hb : o + w ≤ capacity st) (h : x &&& lowBits w.toUInt64 = y &&& lowBits w.toUInt64) :
+    CStorage.writeBits st o w x = CStorage.writeBits st o w y := by
+  apply LawfulCStorage.ext _ _ (by rw [LawfulCStorage.capacity_writeBits, LawfulCStorage.capacity_writeBits])
+  intro j hj
+  rw [LawfulCStorage.capacity_writeBits] at hj
+  by_cases hin : o ≤ j ∧ j < o + w
+  · rw [LawfulCStorage.readBits_writeBits_inner st o w x j 1 (by omega) hw hin.1 (by omega) hb,
+      LawfulCStorage.readBits_writeBits_inner st o w y j 1 (by omega) hw hin.1 (by omega) hb]
+    apply UInt64.toBitVec_inj.mp
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have hbit := congrArg (fun z : UInt64 => z.toBitVec.getLsbD (j - o + i)) h
+    simp [getLsbD_lowBits_ofNat w _ hw] at hbit
+    simp [UInt64.toBitVec_shiftRight, BitVec.getLsbD_ushiftRight,
+      Nat.mod_eq_of_lt (show j - o < 64 by omega)]
+    by_cases hi0 : i = 0
+    · subst hi0
+      have : j - o + 0 < w := by omega
+      have hjw : j - o < w := by omega
+      simp only [Nat.add_zero, hjw, decide_true, Bool.and_true] at hbit
+      simp only [decide_true, Bool.and_true, Nat.add_zero]
+      exact hbit
+    · simp [hi0]
+  · rw [LawfulCStorage.readBits_writeBits_disjoint st o w x j 1 hw0 (by omega) hw (by omega) hb
+        (by omega) (by omega),
+      LawfulCStorage.readBits_writeBits_disjoint st o w y j 1 hw0 (by omega) hw (by omega) hb
+        (by omega) (by omega)]
+
+/-- Bit fields of a type: decoding the low `w` bits and encoding them again restores them. -/
+class LawfulCBitField (α : Type) [CBitField α] where
+  width : Nat
+  dual : ∀ (w : Nat) (x : UInt64), 0 < w → w ≤ width →
+    CBitField.toBits (CBitField.ofBits w.toUInt64 (x &&& lowBits w.toUInt64) : α) &&& lowBits w.toUInt64 =
+      x &&& lowBits w.toUInt64
+
+theorem scalarValue_stable [CBitField α] [LawfulCBitField α] (w : Nat) (hw0 : 0 < w)
+    (hw : w ≤ LawfulCBitField.width α) (hw64 : w ≤ 64) : (scalarValue w : CValue α).Stable := by
+  intro σ _ _ st o v hb
+  show CStorage.writeBits st o w (CBitField.toBits (CBitField.ofBits w.toUInt64
+      (CStorage.readBits (CStorage.writeBits st o w (CBitField.toBits v)) o w) : α)) =
+    CStorage.writeBits st o w (CBitField.toBits v)
+  rw [LawfulCStorage.readBits_writeBits_same st o w _ hw0 hw64 hb]
+  exact writeBits_low st o w _ _ hw0 hw64 hb (LawfulCBitField.dual w _ hw0 hw)
+
+instance : LawfulCBitField UInt8 where
+  width := 8
+  dual w x hw0 hw := by
+    apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [CBitField.toBits, CBitField.ofBits, getLsbD_lowBits_ofNat w _ (by omega)]
+    rw [show (256#64 : BitVec 64) = BitVec.ofNat 64 (2 ^ 8) from rfl,
+      getLsbD_mod_pow _ 8 _ (by omega), getLsbD_mod_pow _ 8 _ (by omega),
+      getLsbD_lowBits_ofNat w _ (by omega)]
+    by_cases h : i < w
+    · have : i < 8 := by omega
+      simp [h, this]
+    · simp [h]
+
+instance : LawfulCBitField UInt16 where
+  width := 16
+  dual w x hw0 hw := by
+    apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [CBitField.toBits, CBitField.ofBits, getLsbD_lowBits_ofNat w _ (by omega)]
+    rw [show (65536#64 : BitVec 64) = BitVec.ofNat 64 (2 ^ 16) from rfl,
+      getLsbD_mod_pow _ 16 _ (by omega), getLsbD_mod_pow _ 16 _ (by omega),
+      getLsbD_lowBits_ofNat w _ (by omega)]
+    by_cases h : i < w
+    · have : i < 16 := by omega
+      simp [h, this]
+    · simp [h]
+
+instance : LawfulCBitField UInt32 where
+  width := 32
+  dual w x hw0 hw := by
+    apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [CBitField.toBits, CBitField.ofBits, getLsbD_lowBits_ofNat w _ (by omega)]
+    rw [show (4294967296#64 : BitVec 64) = BitVec.ofNat 64 (2 ^ 32) from rfl,
+      getLsbD_mod_pow _ 32 _ (by omega), getLsbD_mod_pow _ 32 _ (by omega),
+      getLsbD_lowBits_ofNat w _ (by omega)]
+    by_cases h : i < w
+    · have : i < 32 := by omega
+      simp [h, this]
+    · simp [h]
+
+instance : LawfulCBitField UInt64 where
+  width := 64
+  dual w x hw0 hw := by
+    apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [CBitField.toBits, CBitField.ofBits, getLsbD_lowBits_ofNat w _ (by omega)]
+
+theorem smod_shift (w : Nat) (h0 : 0 < w) (h : w ≤ 64) :
+    ((64#64 - BitVec.ofNat 64 w).smod 64#64).toNat = 64 - w := by
+  have : ∀ w, w < 65 → 0 < w → ((64#64 - BitVec.ofNat 64 w).smod 64#64).toNat = 64 - w := by
+    decide
+  exact this w (by omega) h0
+
+macro "lawful_signed_bits" ty:ident k:num : command =>
+  `(instance : LawfulCBitField $ty where
+      width := $k
+      dual w x hw0 hw := by
+        apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+        simp [CBitField.toBits, CBitField.ofBits, signExtend, getLsbD_lowBits_ofNat w _ (by omega),
+          BitVec.getLsbD_signExtend, BitVec.getLsbD_sshiftRight, BitVec.getLsbD_shiftLeft,
+          smod_shift w hw0 (by omega), Nat.mod_eq_of_lt (show w < 18446744073709551616 by omega)]
+        by_cases h : i < w
+        · have : i < $k := by omega
+          have : 64 - w + i < 64 := by omega
+          have : ¬ 64 - w + i < (18446744073709551616 - w) % 64 := by omega
+          have : 64 - w + i - (18446744073709551616 - w) % 64 = i := by omega
+          simp [*]
+        · simp [h])
+
+lawful_signed_bits Int8 8
+lawful_signed_bits Int16 16
+lawful_signed_bits Int32 32
+lawful_signed_bits Int64 64
+
+instance : LawfulCBitField Bool where
+  width := 1
+  dual w x hw0 hw := by
+    have hw1 : w = 1 := by omega
+    subst hw1
+    by_cases hx : x.toBitVec.getLsbD 0
+    · have : x &&& lowBits (Nat.toUInt64 1) = 1 := by
+        apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro j hj
+        simp
+        by_cases hj0 : j = 0 <;> simp [hj0, hx]
+      rw [this]; decide
+    · have : x &&& lowBits (Nat.toUInt64 1) = 0 := by
+        apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro j hj
+        simp
+        intro h hj0; subst hj0; exact hx h
+      rw [this]; decide
+
+/-! ## Zero storage and arrays are canonical -/
+
+section Canon2
+
+variable {σ : Type} [CStorage σ] [LawfulCStorage σ]
+
+/-- Bits `[o, o + n)` are zero. -/
+def AllZero (st : σ) (o n : Nat) : Prop := ∀ j, o ≤ j → j < o + n → CStorage.readBits st j 1 = 0
+
+theorem readBits_eq_zero (st : σ) (o w : Nat) (hw : w ≤ 64) (hb : o + w ≤ capacity st)
+    (h : AllZero st o w) : CStorage.readBits st o w = 0 := by
+  apply UInt64.toBitVec_inj.mp
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  rw [LawfulCStorage.readBits_bit st o w i hw hb]
+  by_cases hiw : i < w
+  · rw [h (o + i) (by omega) (by omega)]; simp
+  · simp [hiw]
+
+theorem writeBits_of_allZero (st : σ) (o w : Nat) (x : UInt64) (hw0 : 0 < w) (hw : w ≤ 64)
+    (hb : o + w ≤ capacity st) (hx : x &&& lowBits w.toUInt64 = 0) (h : AllZero st o w) :
+    CStorage.writeBits st o w x = st := by
+  rw [writeBits_low st o w x 0 hw0 hw hb (by rw [hx]; simp)]
+  apply LawfulCStorage.ext _ _ (LawfulCStorage.capacity_writeBits st o w 0)
+  intro j hj
+  rw [LawfulCStorage.capacity_writeBits] at hj
+  by_cases hin : o ≤ j ∧ j < o + w
+  · rw [LawfulCStorage.readBits_writeBits_inner st o w 0 j 1 (by omega) hw hin.1 (by omega) hb,
+      h j hin.1 hin.2]
+    simp
+  · exact LawfulCStorage.readBits_writeBits_disjoint st o w 0 j 1 hw0 (by omega) hw (by omega) hb
+      (by omega) (by omega)
+
+/-- `c` is canonical wherever its bits are zero. -/
+def CValue.ZeroCanon (c : CValue α) : Prop :=
+  ∀ {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o : Nat),
+    o + c.bits ≤ capacity st → AllZero st o c.bits → c.Canon st o
+
+theorem bitsValue_zeroCanon (w : Nat) (enc : α → UInt64) (dec : UInt64 → α) (h0 : 0 < w)
+    (h64 : w ≤ 64) (hz : enc (dec 0) &&& lowBits w.toUInt64 = 0) : (bitsValue w enc dec).ZeroCanon := by
+  intro σ _ _ st o hb h
+  show CStorage.writeBits st o w (enc (dec (CStorage.readBits st o w))) = st
+  rw [readBits_eq_zero st o w h64 hb h]
+  exact writeBits_of_allZero st o w _ h0 h64 hb hz h
+
+theorem scalarValue_zeroCanon [CBitField α] [LawfulCBitField α] (w : Nat) (h0 : 0 < w)
+    (hw : w ≤ LawfulCBitField.width α) (h64 : w ≤ 64) : (scalarValue w : CValue α).ZeroCanon :=
+  bitsValue_zeroCanon w _ _ h0 h64 (by
+    have := LawfulCBitField.dual (α := α) w 0 h0 hw
+    simpa using this)
+
+theorem bool_zeroCanon : (scalarValue 8 : CValue Bool).ZeroCanon :=
+  bitsValue_zeroCanon 8 _ _ (by decide) (by decide) (by decide)
+
+variable {c : CValue α}
+
+/-- Writes avoiding a member's bits keep it canonical. -/
+theorem foldl_canon_frame (hc : c.Framed) {d : CValue β} (hd : d.Framed) (o : Nat) (g : Nat → α)
+    (l : List Nat) (st : σ) (p : Nat) (h : d.Canon st p)
+    (hl : ∀ i ∈ l, p + d.bits ≤ o + i * c.bits ∨ o + i * c.bits + c.bits ≤ p)
+    (hb : ∀ i ∈ l, o + i * c.bits + c.bits ≤ capacity st) (hp : p + d.bits ≤ capacity st) :
+    d.Canon (l.foldl (fun st i => c.write st (o + i * c.bits) (g i)) st) p := by
+  induction l generalizing st with
+  | nil => exact h
+  | cons i l ih =>
+    have hcap := hc.capacity_write st (o + i * c.bits) (g i)
+    simp only [List.foldl_cons]
+    apply ih _ (canon_write_disjoint hd hc h _ _ (hl i (List.mem_cons_self ..)) hp
+      (hb i (List.mem_cons_self ..)))
+      (fun i' hi' => hl i' (List.mem_cons_of_mem _ hi'))
+      (fun i' hi' => by rw [hcap]; exact hb i' (List.mem_cons_of_mem _ hi'))
+      (by rw [hcap]; exact hp)
+
+/-- After writing a whole array of stable elements, each element is canonical. -/
+theorem array_write_canon [Inhabited α] (hc : c.Framed) (hs : c.Stable) (n : Nat) (st : σ)
+    (o : Nat) (xs : Array α) (hb : o + n * c.bits ≤ capacity st) (e : Nat) (he : e < n) :
+    c.Canon ((arrayValue c n).write st o xs) (o + e * c.bits) := by
+  show c.Canon ((List.range n).foldl _ st) _
+  have hsplit : List.range n = List.range (e + 1) ++ (List.range (n - (e + 1))).map (e + 1 + ·) := by
+    rw [← List.range_add]; congr 1; omega
+  rw [hsplit, List.foldl_append, List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+  have hee := elem_le n c.bits e he
+  have hcap0 := foldl_write_capacity hc o (fun i => xs[i]?.getD default) (List.range e) st
+  have hcap : capacity (c.write ((List.range e).foldl (fun st i => c.write st (o + i * c.bits)
+      (xs[i]?.getD default)) st) (o + e * c.bits) (xs[e]?.getD default)) = capacity st := by
+    rw [hc.capacity_write, hcap0]
+  apply foldl_canon_frame hc hc o _ _ _ _ (canon_write hc hs _ _ _ (by rw [hcap0]; omega))
+  · intro i hi
+    simp only [List.mem_map, List.mem_range] at hi
+    obtain ⟨t, _, rfl⟩ := hi
+    left
+    have : (e + 1) * c.bits ≤ (e + 1 + t) * c.bits := Nat.mul_le_mul_right _ (by omega)
+    rw [Nat.succ_mul] at this; omega
+  · intro i hi
+    simp only [List.mem_map, List.mem_range] at hi
+    obtain ⟨t, _, rfl⟩ := hi
+    rw [hcap]; have := elem_le n c.bits (e + 1 + t) (by omega); omega
+  · rw [hcap]; omega
+
+/-- An array whose elements are canonical is canonical. -/
+theorem array_canon [Inhabited α] (_hc : c.Framed) (n : Nat) (st : σ) (o : Nat)
+    (_hb : o + n * c.bits ≤ capacity st) (h : ∀ e, e < n → c.Canon st (o + e * c.bits)) :
+    (arrayValue c n).Canon st o := by
+  show (List.range n).foldl (fun st' i => c.write st' (o + i * c.bits)
+    ((Array.ofFn (n := n) fun j => c.read st (o + j.val * c.bits))[i]?.getD default)) st = st
+  have : ∀ k, k ≤ n → (List.range k).foldl (fun st' i => c.write st' (o + i * c.bits)
+      ((Array.ofFn (n := n) fun j => c.read st (o + j.val * c.bits))[i]?.getD default)) st = st := by
+    intro k
+    induction k with
+    | zero => intro _; rfl
+    | succ k ih =>
+      intro hk
+      rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil, ih (by omega)]
+      have : (Array.ofFn (n := n) fun j => c.read st (o + j.val * c.bits))[k]?.getD default =
+          c.read st (o + k * c.bits) := by simp [show k < n by omega]
+      rw [this]
+      exact h k (by omega)
+  exact this n (Nat.le_refl _)
+
+end Canon2
+
+/-! ## Faithful members -/
+
+/-- `FaithfulCValue α`: a `α` member reads back what was written and is canonical when its bits are
+zero. Structs whose members are all faithful get extensionality. -/
+class FaithfulCValue (α : Type) [c : CValue α] : Prop extends LawfulCValue α where
+  zeroCanon : c.ZeroCanon
+
+instance : FaithfulCValue Bool := { zeroCanon := bool_zeroCanon }
+instance : FaithfulCValue UInt8 := { zeroCanon := scalarValue_zeroCanon 8 (by decide) (by decide) (by decide) }
+instance : FaithfulCValue UInt16 := { zeroCanon := scalarValue_zeroCanon 16 (by decide) (by decide) (by decide) }
+instance : FaithfulCValue UInt32 := { zeroCanon := scalarValue_zeroCanon 32 (by decide) (by decide) (by decide) }
+instance : FaithfulCValue UInt64 := { zeroCanon := scalarValue_zeroCanon 64 (by decide) (by decide) (by decide) }
+instance : FaithfulCValue Int8 := { zeroCanon := scalarValue_zeroCanon 8 (by decide) (by decide) (by decide) }
+instance : FaithfulCValue Int16 := { zeroCanon := scalarValue_zeroCanon 16 (by decide) (by decide) (by decide) }
+instance : FaithfulCValue Int32 := { zeroCanon := scalarValue_zeroCanon 32 (by decide) (by decide) (by decide) }
+instance : FaithfulCValue Int64 := { zeroCanon := scalarValue_zeroCanon 64 (by decide) (by decide) (by decide) }
+
+/-- Bits read back are already masked to their width. -/
+theorem readBits_masked {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o w : Nat) (hw : w ≤ 64)
+    (hb : o + w ≤ capacity st) :
+    CStorage.readBits st o w &&& lowBits w.toUInt64 = CStorage.readBits st o w := by
+  apply UInt64.toBitVec_inj.mp
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [UInt64.toBitVec_and, BitVec.getLsbD_and, getLsbD_lowBits_ofNat w _ hw]
+  rw [LawfulCStorage.readBits_bit st o w i hw hb]
+  by_cases h : i < w <;> simp [h]
+
+/-- A bit field written with what another one read reads that back. -/
+theorem scalarValue_reread [CBitField α] [LawfulCBitField α] (w : Nat) (hw0 : 0 < w)
+    (hw : w ≤ LawfulCBitField.width α) (hw64 : w ≤ 64) {σ : Type} [CStorage σ] [LawfulCStorage σ]
+    (st st' : σ) (o : Nat) (hb : o + w ≤ capacity st) (hb' : o + w ≤ capacity st') :
+    (scalarValue w : CValue α).read ((scalarValue w : CValue α).write st o
+      ((scalarValue w : CValue α).read st' o)) o = (scalarValue w : CValue α).read st' o := by
+  show CBitField.ofBits w.toUInt64 (CStorage.readBits (CStorage.writeBits st o w
+      (CBitField.toBits (CBitField.ofBits w.toUInt64 (CStorage.readBits st' o w) : α))) o w) =
+    (CBitField.ofBits w.toUInt64 (CStorage.readBits st' o w) : α)
+  rw [LawfulCStorage.readBits_writeBits_same st o w _ hw0 hw64 hb]
+  have hm := readBits_masked st' o w hw64 hb'
+  have := LawfulCBitField.dual (α := α) w (CStorage.readBits st' o w) hw0 hw
+  rw [hm] at this
+  rw [this]
+
+/-- A faithful member written with what another one read reads that back. -/
+theorem reread_of_roundTrip {c : CValue α} (h : c.RoundTrip) {σ : Type} [CStorage σ]
+    [LawfulCStorage σ] (st st' : σ) (o : Nat) (hb : o + c.bits ≤ capacity st) :
+    c.read (c.write st o (c.read st' o)) o = c.read st' o := h st o _ hb
+
+/-- Zero storage. -/
+theorem allZero_uint8 (o n : Nat) : AllZero (0 : UInt8) o n := fun j _ _ => readBits_zero_uint j 1
+theorem allZero_uint16 (o n : Nat) : AllZero (0 : UInt16) o n := fun j _ _ => readBits_zero_uint j 1
+theorem allZero_uint32 (o n : Nat) : AllZero (0 : UInt32) o n := fun j _ _ => readBits_zero_uint j 1
+theorem allZero_uint64 (o n : Nat) : AllZero (0 : UInt64) o n := fun j _ _ => readBits_zero_uint j 1
+theorem allZero_bytes (k o n : Nat) : AllZero (zeroBytes k) o n :=
+  fun j _ _ => readBits_zeroBytes k j 1 (by omega)
+
+/-- Equal arrays have equal elements. -/
+theorem array_elem_eq [Inhabited α] (c : CValue α) (n : Nat) {σ : Type} [CStorage σ] {st st' : σ}
+    {o : Nat} (h : (arrayValue c n).read st o = (arrayValue c n).read st' o) (e : Nat) (he : e < n) :
+    c.read st (o + e * c.bits) = c.read st' (o + e * c.bits) := by
+  have := congrArg (fun a : Array α => a[e]?) h
+  change (Array.ofFn (n := n) fun i => c.read st (o + i.val * c.bits))[e]? =
+    (Array.ofFn (n := n) fun i => c.read st' (o + i.val * c.bits))[e]? at this
+  simpa [he] using this
+
+/-- A bit field's value, truncated to its width again, is unchanged. -/
+theorem scalarValue_trunc [CBitField α] [LawfulCBitField α] (w : Nat) (hw0 : 0 < w)
+    (hw : w ≤ LawfulCBitField.width α) (hw64 : w ≤ 64) {σ : Type} [CStorage σ] [LawfulCStorage σ]
+    (st : σ) (o : Nat) (hb : o + w ≤ capacity st) :
+    CBitField.ofBits w.toUInt64 (CBitField.toBits ((scalarValue w : CValue α).read st o) &&&
+      lowBits w.toUInt64) = (scalarValue w : CValue α).read st o := by
+  show CBitField.ofBits w.toUInt64 (CBitField.toBits (CBitField.ofBits w.toUInt64
+      (CStorage.readBits st o w) : α) &&& lowBits w.toUInt64) =
+    (CBitField.ofBits w.toUInt64 (CStorage.readBits st o w) : α)
+  have hm := readBits_masked st o w hw64 hb
+  have := LawfulCBitField.dual (α := α) w (CStorage.readBits st o w) hw0 hw
+  rw [hm] at this
+  rw [this]
+
+/-- The bits of a `uint8_t`..`uint64_t` storage above `b` are its padding. -/
+macro "uint_low" ty:ident k:num : command =>
+  `(theorem $(Lean.mkIdent (.mkSimple s!"{ty.getId}_low_of_padding")) (st : $ty) (b : Nat) (hb : b ≤ $k)
+      (hpad : ∀ j, b ≤ j → j < $k → CStorage.readBits st j 1 = 0) :
+      CBitField.toBits st &&& lowBits b.toUInt64 = CBitField.toBits st := by
+    apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [UInt64.toBitVec_and, BitVec.getLsbD_and, getLsbD_lowBits_ofNat b _ (by omega)]
+    by_cases h : i < b
+    · simp [h]
+    · simp only [h, decide_false, Bool.and_false]
+      by_cases hk : i < $k
+      · have := congrArg (fun x : UInt64 => x.toBitVec.getLsbD 0) (hpad i (by omega) hk)
+        change (getBits _ _ _).toBitVec.getLsbD 0 = _ at this
+        rw [getBits_one _ i (by omega)] at this
+        simpa [CBitField.toBits] using this.symm
+      · simp [CBitField.toBits, $(Lean.mkIdent (ty.getId ++ `toBitVec_toUInt64)):ident,
+          BitVec.getLsbD_setWidth, hk]
+        intro _
+        exact BitVec.getLsbD_of_ge _ _ (by omega))
+
+uint_low UInt8 8
+uint_low UInt16 16
+uint_low UInt32 32
+theorem UInt64_low_of_padding (st : UInt64) (b : Nat) (hb : b ≤ 64)
+    (hpad : ∀ j, b ≤ j → j < 64 → CStorage.readBits st j 1 = 0) :
+    CBitField.toBits st &&& lowBits b.toUInt64 = CBitField.toBits st := by
+  apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [UInt64.toBitVec_and, BitVec.getLsbD_and, getLsbD_lowBits_ofNat b _ (by omega)]
+  by_cases h : i < b
+  · simp [h]
+  · simp only [h, decide_false, Bool.and_false]
+    have := congrArg (fun x : UInt64 => x.toBitVec.getLsbD 0) (hpad i (by omega) hi)
+    change (getBits _ _ _).toBitVec.getLsbD 0 = _ at this
+    rw [getBits_one _ i (by omega)] at this
+    simpa [CBitField.toBits] using this.symm
+
+/-- An all-zero region reads as zero bytes. -/
+theorem bytes_read_zero {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o n : Nat)
+    (hb : o + n * 8 ≤ capacity st) (hz : AllZero st o (n * 8)) :
+    (arrayValue (inferInstance : CValue UInt8) n).read st o = (zeroBytes n).data := by
+  change (Array.ofFn (n := n) fun j => (scalarValue 8 : CValue UInt8).read st (o + j.val * 8)) = _
+  apply Array.ext
+  · simp [zeroBytes]
+  · intro i h1 h2
+    rw [Array.getElem_ofFn]
+    have hi : i < n := by simpa using h1
+    have := elem_le n 8 i hi
+    show CBitField.ofBits (8 : Nat).toUInt64 (CStorage.readBits st (o + i * 8) 8) = _
+    rw [readBits_eq_zero st (o + i * 8) 8 (by decide) (by omega)
+      (fun j h1 h2 => hz j (by omega) (by omega))]
+    simp [zeroBytes, CBitField.ofBits]
+
+end CStyle
+
+end

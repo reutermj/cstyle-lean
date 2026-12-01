@@ -1,0 +1,68 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_lean//lean:defs.bzl", "lean_module", "lean_test")
+load("//:defs.bzl", "cstyle_c_structs")
+
+lean_module(
+    name = "Basics",
+    src = "Basics.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Basics",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "LayoutFfi",
+    src = "LayoutFfi.lean",
+    cc_deps = [":layout_ffi"],
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.LayoutFfi",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = [":Basics"],
+)
+
+# The `#guard`s and theorems run while Lean compiles the module.
+build_test(
+    name = "basics_test",
+    targets = [":Basics"],
+)
+
+cstyle_c_structs(
+    name = "basics_structs",
+    module = ":Basics",
+    module_name = "CStyleTest.Basics",
+    # In dependency order: C needs a struct declared before it is a member.
+    structs = [
+        "Point",
+        "Polygon",
+        "Packet",
+        "Header",
+        "Word",
+        "Frame",
+        "Flags",
+        "Small",
+    ],
+)
+
+cc_library(
+    name = "layout_ffi",
+    srcs = ["layout_ffi.c"],
+    deps = [":basics_structs"],
+)
+
+# Lean passes structs to C, which changes one member through the C declaration.
+lean_test(
+    name = "layout_ffi_test",
+    main = ":LayoutFfi",
+)

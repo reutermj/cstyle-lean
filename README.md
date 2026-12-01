@@ -1,0 +1,227 @@
+# C-style Lean
+
+C syntax for Lean 4, for engineers who read C more easily than Lean. Declarations written in C
+syntax become ordinary Lean definitions, so the same code can be run, reviewed as C, and reasoned
+about with Lean's proof tools.
+
+```lean
+module
+
+public import CStyle
+meta import CStyle  -- only for running C-style code at compile time, as `#guard` does
+
+packed struct Header {
+  uint8_t version : 4;
+  uint8_t kind : 3;
+  bool urgent : 1;
+  uint16_t length;
+};
+
+uint32_t sum(uint32_t xs[], uint32_t n) {
+  uint32_t total = 0;
+  for (uint32_t i = 0; i < n; i++) {
+    total += xs[i];
+  }
+  return total;
+}
+
+#guard sum #[1, 2, 3] 3 == 6
+#guard let xs : Array uint32_t := #[1, 2, 3]; c!(sum(xs, 2)) == 3  -- c!(...): C inside Lean
+```
+
+More examples: [CStyleTest/Basics.lean](CStyleTest/Basics.lean).
+
+Declarations are `public` unless `static`, as C's linkage would have it, so a module declaring them
+needs `public import CStyle`.
+
+## Using it
+
+Requires Lean v4.36.0.
+
+**Lake** (`lakefile.toml`):
+
+```toml
+[[require]]
+name = "cstyle"
+git = "https://github.com/reutermj/cstyle-lean"
+rev = "main"
+```
+
+**Bazel**, with [rules_lean](https://github.com/reutermj/rules_lean) (`MODULE.bazel`):
+
+```starlark
+bazel_dep(name = "cstyle_lean")
+git_override(
+    module_name = "cstyle_lean",
+    commit = "<commit>",
+    remote = "https://github.com/reutermj/cstyle-lean",
+)
+```
+
+and depend on `@cstyle_lean//:CStyle`.
+
+## What is supported
+
+| C | Lean it becomes |
+|---|---|
+| `uint8_t` … `uint64_t`, `int8_t` … `int64_t`, `size_t`, `ssize_t`, `float`, `double`, `bool`, `void` | `UInt8` … `Int64`, `USize`, `ISize`, `Float32`, `Float`, `Bool`, `Unit`. Except `bool`, the C names are abbreviations, so they show up as `uint32_t` in signatures and proof goals. |
+| Functions | `def`, with the body in `Id.run do`. `static` makes the function `private`; `inline` adds `@[inline]`. |
+| Locals, assignment, `+=` and the other compound assignments, `x++`, `++x` | `let mut` and reassignment |
+| `if`/`else`, `while`, `do … while`, `for`, `break`, `continue`, `return` | Lean's `do` notation |
+| `switch` with `case`/`default` | An `if` chain. Each case must end in `break`, `return` or `continue`. Several labels may share a body. |
+| `struct`, `packed struct` | C's memory layout, so C code can share it; see [Structs](#structs). |
+| `lean struct` | A Lean `structure`; see [Structs](#structs). |
+| `enum` | An `int32_t` type plus one constant per enumerator |
+| `const T NAME = …;` at the top level | A `def` |
+| Arrays: `T a[N];`, `T a[N] = {…};`, parameters `T a[]` | `Array T`. Reading out of bounds logs a panic and yields `0`; writing out of bounds does nothing. |
+| `(T)x` casts | Truncation and extension follow C's rules for integers. Converting a float to an integer saturates. |
+| Expressions | C's operators and precedence. A condition can be an integer, which is true when nonzero. |
+
+## Structs
+
+### `struct`: C's layout
+
+A `struct` has the memory layout Clang and GCC give it under the System V ABI on little-endian
+targets: Linux and macOS on x86-64 and ARM64. `packed struct` is GCC's `__attribute__((packed))`.
+
+- Members are aligned to their type's alignment and the size is rounded up to the struct's
+  alignment.
+- Bit fields are allocated from the lowest bit up. In an ordinary struct, a bit field that would
+  cross a unit of its declared type starts the next one.
+- In a packed struct everything is byte aligned and bit fields pack back to back.
+
+Members can be integers, `bool`, `float`, `double`, `size_t`, enums, other `struct`s and
+fixed-size arrays of these. Every member is zero until set.
+
+Up to 8 bytes, a struct is a single `uint8_t`…`uint64_t` holding its bytes, a plain integer at run
+time: no heap allocation and no reference counting. A larger struct is one `ByteArray` of exactly
+`sizeof` bytes. Member access through nested structs and arrays, as in `poly.points[i].x += 1`,
+compiles to one offset into those bytes. The write happens in place when nothing else references
+the struct, and nothing around the member is copied. Reading a nested struct or array as a whole,
+as in `struct Point p = poly.points[i];`, copies it, as C does.
+
+Casts convert to and from the raw integer or bytes, e.g. `(uint32_t)h` or
+`(struct Frame)bytes`, and clear padding bits.
+
+Not supported yet: zero-width bit fields, and array lengths other than number literals.
+
+### `lean struct`: a Lean structure
+
+A `lean struct` is an ordinary Lean `structure`, for data that does not need to be shared with C:
+
+- Members can be growable arrays (`T xs[]`, a Lean `Array`) and other `lean struct`s, besides
+  everything a `struct` allows.
+- Reading a member shares it instead of copying it.
+- Writing a member updates it in place when nothing else references the struct.
+
+A `struct` cannot contain a `lean struct`, which has no fixed size, but a `lean struct` can contain
+`struct`s.
+
+### Sharing structs with C
+
+With Bazel, `cstyle_c_structs` in [defs.bzl](defs.bzl) generates the C side of a module's structs. List them in
+dependency order, since C needs a struct declared before it is used as a member.
+
+```starlark
+load("@cstyle_lean//:defs.bzl", "cstyle_c_structs")
+
+cstyle_c_structs(
+    name = "packets",
+    module = ":Packets",
+    module_name = "Packets",
+    structs = ["Header", "Frame"],
+)
+```
+
+- `:packets` is a `cc_library` whose `packets.h` declares the structs in C, plus
+  `Header_from_lean` and `Header_to_lean` to convert between a C struct and the value Lean passes
+  to and receives from `@[extern]` functions. That value is the `uint8_t`…`uint64_t` for small
+  structs and the `ByteArray` for larger ones.
+- `:packets_layout_test` is built by the registered C compiler for the target. It checks `sizeof`
+  and, member by member, that the compiler puts every bit where Lean does, so a layout difference
+  on some target fails the build or the test instead of corrupting data.
+  The header refuses to compile for Windows and big-endian targets, whose layouts differ.
+
+[CStyleTest/layout_ffi.c](CStyleTest/layout_ffi.c) and
+[CStyleTest/LayoutFfi.lean](CStyleTest/LayoutFfi.lean) pass structs both ways.
+
+## How it differs from C
+
+- **Values, not pointers.** Structs and arrays are values: a function that changes a parameter
+  changes its own copy and must return it. There are no pointers yet.
+- **Pure functions.** There is no I/O and no global mutable state.
+- **No implicit conversions.** Mixing `uint32_t` and `uint64_t` needs a cast.
+- **Defined overflow.** Every integer operation wraps, including signed ones, and division by
+  zero gives 0.
+- **Comments are Lean's** `--` and `/- -/`. As a result `x--` cannot be written; use `x -= 1`.
+- **Unsupported:** integer literal suffixes (`1u`), character and string literals, `sizeof`,
+  `typedef`, unions, and calls used as statements.
+
+## Proofs
+
+`c!(add(a, b))` is just `add a b`, so theorems state facts about C functions directly:
+
+```lean
+theorem add_comm' (a b : uint32_t) : c!(add(a, b)) = c!(add(b, a)) := by
+  simp [add, UInt32.add_comm]
+```
+
+Functions without loops unfold with `simp`. Small finite claims, such as one about every
+`uint8_t`, check with `decide`.
+
+Each `struct` comes with `@[simp]` lemmas, generated and proved when it is declared, that make
+its members behave like fields of a Lean structure:
+
+```lean
+theorem translate_x (p : Point) (dx dy : int32_t) : (translate p dx dy).x = p.x + dx := by
+  simp [translate]
+```
+
+For members `x` and `y` of a struct `s`:
+
+- `(s.modify_x f).y = s.y`: setting `x` leaves every other member unchanged.
+- `(s.modify_x f).x = f s.x`, for members that read back exactly what was written: `bool`,
+  integers, enums, nested structs, and arrays of these (given the new array has the declared
+  length). A bit field reads back `f s.x` truncated to its width, as in C.
+- `s.xs.size = N` for an array member `xs[N]`.
+- `S.ext` and `S.ext_iff`: structs with equal members are equal.
+
+```lean
+theorem translate_zero (p : Point) : translate p 0 0 = p :=
+  Point.ext _ _ (by simp [translate]) (by simp [translate])
+```
+
+They rest on [CStyle/Laws.lean](CStyle/Laws.lean), which proves once that struct storage behaves
+like a string of bits and that each kind of member reads and writes only its own bits. No
+`implemented_by`, axioms or other unchecked code is involved: the storage operations that run are
+the ones the proofs are about.
+
+Every struct carries a proof, with no run-time cost, that its storage has the right size, that
+padding bits are zero, and that members are stored canonically (a `bool` is 0 or 1, a nested
+struct's padding is zero). Each member write comes with the proof that it keeps this.
+
+`float`, `double`, `size_t` and `ssize_t` members get the lemmas about other members, but not
+read-back or extensionality: Lean cannot prove anything about floats' bit conversions, and the
+size types depend on the platform.
+
+## Memory
+
+- Scalars and structs of up to 8 bytes live in registers and on the stack, with no reference
+  counting.
+- A larger struct is one reference-counted `ByteArray`. Setting a member writes its bytes in place
+  when nothing else references the struct. An element of an array member is written in place;
+  writing into a nested struct reads it, updates it and writes it back. Accessing a member
+  currently costs `Nat` offset
+  arithmetic and one load or store per byte. Word-sized accesses, and avoiding reference counting
+  for these structs, are future work.
+- A `lean struct` is a heap object per struct, plus one per nested `lean struct` or array.
+- `Array uint32_t` stores each element in its own machine word. Tighter arrays (`ByteArray`) are
+  future work.
+
+## Development
+
+```sh
+lake build           # the library and the compile-time tests
+./bazel test //...   # also the C layout and FFI tests; ./bazel is a pinned bazelisk
+./bazel run //:gazelle  # after adding or changing imports
+```

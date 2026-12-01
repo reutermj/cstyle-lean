@@ -1,0 +1,8 @@
+build --incompatible_strict_action_env
+
+# Share Lean compile actions across configurations (see rules_lean's README).
+build --experimental_output_paths=strip
+build '--modify_execution_info=^(?!LeanCompile$).*=-supports-path-mapping'
+
+# Machine-local settings, e.g. `build --disk_cache=~/.cache/bazel-disk-cache`.
+try-import %workspace%/user.bazelrc

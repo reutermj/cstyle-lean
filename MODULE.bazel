@@ -1,0 +1,23 @@
+module(
+    name = "cstyle_lean",
+    version = "0.0.0",
+)
+
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "rules_lean")
+git_override(
+    module_name = "rules_lean",
+    commit = "80e5ac8b67663f14db3dd1fd069dd23aef66c964",
+    remote = "https://github.com/reutermj/rules_lean",
+)
+
+bazel_dep(name = "gazelle", version = "0.54.0", dev_dependency = True)
+
+# A C/C++ toolchain for the Lean compiler, the runtime and Lean's generated C.
+bazel_dep(name = "llvm", version = "0.8.27", dev_dependency = True)
+
+register_toolchains(
+    "@llvm//toolchain:all",
+    dev_dependency = True,
+)

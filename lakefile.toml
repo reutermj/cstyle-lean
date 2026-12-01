@@ -1,0 +1,11 @@
+name = "cstyle"
+defaultTargets = ["CStyle", "CStyleTest"]
+
+[[lean_lib]]
+name = "CStyle"
+
+# The Lake build checks the tests that run at compile time; the C layout and FFI tests need the C
+# toolchain and run under Bazel.
+[[lean_lib]]
+name = "CStyleTest"
+roots = ["CStyleTest.Basics"]

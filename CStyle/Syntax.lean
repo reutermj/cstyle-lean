@@ -1,0 +1,638 @@
+module
+
+public meta import Lean.Elab.Command
+public import CStyle.Runtime
+
+/-!
+C syntax for Lean.
+
+Top-level C declarations (functions, `struct`, `packed struct`, `enum`, `const`) are Lean commands,
+and `c!(e)` is a C expression in term position. Everything translates to ordinary Lean: functions
+become `def`s whose bodies are `Id.run do` blocks, so C's mutable locals, loops, `break`,
+`continue` and early `return` map onto Lean's `do` notation, and the result is pure Lean that
+proofs can unfold.
+
+Keywords Lean does not already reserve (`struct`, `switch`, `case`, `default`, `uint32_t`, ...)
+are matched as identifiers, so importing this module does not take those names away from Lean
+code.
+-/
+
+
+public section
+
+namespace CStyle
+
+open Lean
+
+declare_syntax_cat ctype (behavior := both)
+declare_syntax_cat cexpr (behavior := both)
+declare_syntax_cat csimple (behavior := both)
+declare_syntax_cat cstmt (behavior := both)
+declare_syntax_cat cdecl (behavior := both)
+
+/-! ## Types -/
+
+syntax (name := tyScalar) (&"void" <|> &"bool" <|> &"uint8_t" <|> &"uint16_t" <|> &"uint32_t" <|>
+  &"uint64_t" <|> &"int8_t" <|> &"int16_t" <|> &"int32_t" <|> &"int64_t" <|> &"size_t" <|>
+  &"ssize_t" <|> &"float" <|> &"double") : ctype
+syntax (name := tyStruct) &"struct" ident : ctype
+syntax (name := tyEnum) &"enum" ident : ctype
+
+/-! ## Expressions, with C's precedence -/
+
+syntax:max (name := eNum) num : cexpr
+syntax:max (name := eSci) scientific : cexpr
+syntax:max (name := eVar) ident : cexpr
+syntax:max (name := eParen) "(" cexpr ")" : cexpr
+syntax:max (name := eCall) ident "(" cexpr,* ")" : cexpr
+syntax:max (name := eIndex) cexpr:max "[" cexpr "]" : cexpr
+syntax:max (name := eMember) cexpr:max "." ident : cexpr
+syntax cfieldInit := "." ident " = " cexpr
+syntax:max (name := eCompound) "(" ctype ")" "{" cfieldInit,* "}" : cexpr
+syntax:100 (name := eCast) "(" ctype ")" cexpr:100 : cexpr
+syntax:100 (name := eNeg) "-" cexpr:100 : cexpr
+syntax:100 (name := eNot) "!" cexpr:100 : cexpr
+syntax:100 (name := eCompl) "~" cexpr:100 : cexpr
+syntax:70 cexpr:70 " * " cexpr:71 : cexpr
+syntax:70 cexpr:70 " / " cexpr:71 : cexpr
+syntax:70 cexpr:70 " % " cexpr:71 : cexpr
+syntax:65 cexpr:65 " + " cexpr:66 : cexpr
+syntax:65 cexpr:65 " - " cexpr:66 : cexpr
+syntax:60 cexpr:60 " << " cexpr:61 : cexpr
+syntax:60 cexpr:60 " >> " cexpr:61 : cexpr
+syntax:55 cexpr:55 " < " cexpr:56 : cexpr
+syntax:55 cexpr:55 " <= " cexpr:56 : cexpr
+syntax:55 cexpr:55 " > " cexpr:56 : cexpr
+syntax:55 cexpr:55 " >= " cexpr:56 : cexpr
+syntax:50 cexpr:50 " == " cexpr:51 : cexpr
+syntax:50 cexpr:50 " != " cexpr:51 : cexpr
+syntax:45 cexpr:45 " & " cexpr:46 : cexpr
+syntax:40 cexpr:40 " ^ " cexpr:41 : cexpr
+syntax:35 cexpr:35 " | " cexpr:36 : cexpr
+syntax:30 cexpr:30 " && " cexpr:31 : cexpr
+syntax:25 cexpr:25 " || " cexpr:26 : cexpr
+syntax:20 (name := eCond) cexpr:21 " ? " cexpr " : " cexpr:20 : cexpr
+
+
+/-! ## Statements -/
+
+syntax cinit := ("{" cexpr,* "}") <|> cexpr
+syntax cdeclarator := ident ("[" (cexpr)? "]")? (" = " cinit)?
+syntax cvardecl := (&"const")? ctype cdeclarator,+
+
+syntax (name := assign) cexpr " = " cexpr : csimple
+syntax (name := compoundAssign) cexpr (" += " <|> " -= " <|> " *= " <|> " /= " <|> " %= " <|>
+  " &= " <|> " |= " <|> " ^= " <|> " <<= " <|> " >>= ") cexpr : csimple
+syntax (name := postIncr) cexpr "++" : csimple
+syntax (name := preIncr) "++" cexpr : csimple
+
+syntax cblock := "{" cstmt* "}"
+syntax cforinit := cvardecl <|> csimple,+
+-- `!`: a case's statements end at the next label, which would otherwise parse as the start of
+-- an assignment to a variable named `case`.
+syntax ccaseStmt := !(&"case" <|> &"default") cstmt
+syntax ccaseLabel := (&"case" cexpr) <|> &"default"
+syntax ccase := ccaseLabel ":" ccaseStmt*
+
+syntax (name := sBlock) cblock : cstmt
+syntax (name := sDecl) cvardecl ";" : cstmt
+syntax (name := sSimple) csimple ";" : cstmt
+syntax (name := sReturn) "return" (cexpr)? ";" : cstmt
+syntax (name := sBreak) "break" ";" : cstmt
+syntax (name := sContinue) "continue" ";" : cstmt
+syntax (name := sIf) "if" "(" cexpr ")" cstmt (" else " cstmt)? : cstmt
+syntax (name := sWhile) "while" "(" cexpr ")" cstmt : cstmt
+syntax (name := sDoWhile) "do" cstmt "while" "(" cexpr ")" ";" : cstmt
+syntax (name := sFor) "for" "(" (cforinit)? ";" (cexpr)? ";" csimple,* ")" cstmt : cstmt
+syntax (name := sSwitch) &"switch" "(" cexpr ")" "{" ccase* "}" : cstmt
+
+/-! ## Declarations -/
+
+syntax cparam := ctype (ident ("[" "]")?)?
+syntax cfield := ctype (ident)? ("[" (cexpr)? "]")? (" : " num)? ";"
+syntax cenumItem := ident (" = " cexpr)?
+
+syntax (name := dFun) (&"static")? (&"inline")? ctype ident "(" cparam,* ")" cblock : cdecl
+syntax (name := dStruct) (&"packed" <|> &"lean")? &"struct" ident "{" cfield* "}" ";" : cdecl
+syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
+syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
+
+/-! ## Member access
+
+`p.points[i].x` becomes `c_path% p .points [i] .x`, and assigning to it
+`p := c_update% p .points [i] .x with (fun old => new)`. Their elaborators (CStyle.Struct) see the
+types along the path: inside a struct with C's layout the whole path becomes one offset into the
+struct's storage, so a nested member is read or written in place rather than by copying out the
+structs and arrays around it. -/
+
+syntax cpathStep := ("." ident) <|> ("[" term "]")
+syntax (name := cPath) "c_path%" term:max cpathStep* : term
+syntax (name := cUpdate) "c_update%" term:max cpathStep* " with " term : term
+
+/-! ## Translation -/
+
+/-- A scalar type's Lean name, and its size in bits on the supported targets. -/
+meta def scalarInfo : String → Option (Name × Option Nat)
+  | "void" => some (``void, none)
+  | "bool" => some (``Bool, some 8)
+  | "uint8_t" => some (``uint8_t, some 8)
+  | "uint16_t" => some (``uint16_t, some 16)
+  | "uint32_t" => some (``uint32_t, some 32)
+  | "uint64_t" => some (``uint64_t, some 64)
+  | "int8_t" => some (``int8_t, some 8)
+  | "int16_t" => some (``int16_t, some 16)
+  | "int32_t" => some (``int32_t, some 32)
+  | "int64_t" => some (``int64_t, some 64)
+  | "size_t" => some (``size_t, some 64)
+  | "ssize_t" => some (``ssize_t, some 64)
+  | "float" => some (``float, some 32)
+  | "double" => some (``double, some 64)
+  | _ => none
+
+meta def scalarName? (t : TSyntax `ctype) : Option String :=
+  if t.raw.isOfKind ``tyScalar then
+    some (if t.raw[0].isAtom then t.raw[0] else t.raw[0][0]).getAtomVal
+  else none
+
+meta def transType (t : TSyntax `ctype) : MacroM Term := do
+  if let some s := scalarName? t then
+    if let some (n, _) := scalarInfo s then
+      return mkCIdentFrom t n
+  if t.raw.isOfKind ``tyStruct || t.raw.isOfKind ``tyEnum then
+    return ⟨t.raw[1]⟩
+  Macro.throwErrorAt t "unsupported C type"
+
+/-- Whether `t` is `float` or `double`, which have no decidable equality. -/
+meta def isFloatType (t : TSyntax `ctype) : Bool :=
+  scalarName? t == some "float" || scalarName? t == some "double"
+
+/-- The operator of a binary C expression. -/
+meta def binaryOp? (e : TSyntax `cexpr) : Option String :=
+  if e.raw.getNumArgs == 3 && e.raw[1].isAtom && !e.raw.isOfKind ``eMember && !e.raw.isOfKind ``eParen then
+    some e.raw[1].getAtomVal
+  else
+    none
+
+/-- Operators whose result is already a `Bool`. -/
+meta def boolOps : List String := ["<", "<=", ">", ">=", "==", "!=", "&&", "||"]
+
+meta def transBinary (op : String) (a b : Term) : MacroM Term :=
+  match op with
+  | "*" => `($a * $b)
+  | "/" => `($a / $b)
+  | "%" => `($a % $b)
+  | "+" => `($a + $b)
+  | "-" => `($a - $b)
+  | "<<" => `($a <<< $b)
+  | ">>" => `($a >>> $b)
+  | "<" => `(decide ($a < $b))
+  | "<=" => `(decide ($a ≤ $b))
+  | ">" => `(decide ($a > $b))
+  | ">=" => `(decide ($a ≥ $b))
+  | "==" => `($a == $b)
+  | "!=" => `($a != $b)
+  | "&" => `($a &&& $b)
+  | "^" => `($a ^^^ $b)
+  | "|" => `($a ||| $b)
+  | _ => Macro.throwUnsupported
+
+meta def modifyName (field : Ident) : Ident :=
+  mkIdentFrom field (.mkSimple s!"modify_{field.getId}")
+
+mutual
+
+meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
+  let raw := e.raw
+  match raw.getKind with
+  | ``eNum | ``eSci | ``eVar => return ⟨raw[0]⟩
+  | ``eParen => `(($(← transExpr ⟨raw[1]⟩)))
+  | ``eCall =>
+    let f : Ident := ⟨raw[0]⟩
+    let args ← raw[2].getSepArgs.mapM (transExpr ⟨·⟩)
+    if args.isEmpty then return f else `($f $args*)
+  | ``eIndex | ``eMember =>
+    let (base, steps) ← transPath e
+    `(c_path% ($base) $steps*)
+  | ``eCompound =>
+    let mut acc ← `((default : $(← transType ⟨raw[1]⟩)))
+    for init in raw[4].getSepArgs do
+      let v ← transExpr ⟨init[3]⟩
+      acc ← `($acc |>.$(modifyName ⟨init[1]⟩):ident (fun _ => $v))
+    return acc
+  | ``eCast => `((CCast.cast $(← transExpr ⟨raw[3]⟩) : $(← transType ⟨raw[1]⟩)))
+  | ``eNeg => `(-$(← transExpr ⟨raw[1]⟩))
+  | ``eNot => `(!$(← transCond ⟨raw[1]⟩))
+  | ``eCompl => `(~~~$(← transExpr ⟨raw[1]⟩))
+  | ``eCond =>
+    let (c, a, b) := (← transCond ⟨raw[0]⟩, ← transExpr ⟨raw[2]⟩, ← transExpr ⟨raw[4]⟩)
+    `(if $c then $a else $b)
+  | _ =>
+    if let some op := binaryOp? e then
+      let (a, b) := (⟨raw[0]⟩, ⟨raw[2]⟩)
+      if op == "&&" || op == "||" then
+        let (a, b) := (← transCond a, ← transCond b)
+        return ← if op == "&&" then `($a && $b) else `($a || $b)
+      transBinary op (← transExpr a) (← transExpr b)
+    else
+      Macro.throwErrorAt e "unsupported C expression"
+
+/-- A chain of member accesses and subscripts: the expression it starts from, and the steps. -/
+meta partial def transPath (e : TSyntax `cexpr) :
+    MacroM (Term × Array (TSyntax ``cpathStep)) := do
+  let raw := e.raw
+  match raw.getKind with
+  | ``eMember =>
+    let (base, steps) ← transPath ⟨raw[0]⟩
+    return (base, steps.push (← `(cpathStep| . $(⟨raw[2]⟩):ident)))
+  | ``eIndex =>
+    let (base, steps) ← transPath ⟨raw[0]⟩
+    let i ← transExpr ⟨raw[2]⟩
+    return (base, steps.push (← `(cpathStep| [CIndex.toNat $i])))
+  | _ => return (← transExpr e, #[])
+
+/-- `e` as a `Bool`: comparisons and logical operators already are; anything else is true when
+nonzero, as in C. -/
+meta partial def transCond (e : TSyntax `cexpr) : MacroM Term := do
+  if e.raw.isOfKind ``eParen then transCond ⟨e.raw[1]⟩
+  else if e.raw.isOfKind ``eNot then transExpr e
+  else
+    if (binaryOp? e).any (boolOps.contains ·) then transExpr e
+    else `(CCond.isTrue $(← transExpr e))
+
+end
+
+-- Registered after the translation code: once `c!(` is a token, quotations in this file would
+-- start trying it too.
+/-- A C expression as a Lean term, e.g. `c!(add(1, 2))`. -/
+syntax "c!(" cexpr ")" : term
+
+macro_rules
+  | `(c!($e)) => transExpr e
+
+/-- `v := g v` for the variable at the root of the lvalue `lv`, where `g` rewrites the part of `v`
+that `lv` names (see `c_update%`). -/
+meta def transUpdate (lv : TSyntax `cexpr) (g : Term → MacroM Term) :
+    MacroM (TSyntax `doElem) := do
+  let (base, steps) ← transPath lv
+  unless base.raw.isIdent do Macro.throwErrorAt lv "expression is not assignable"
+  let root : Ident := ⟨base.raw⟩
+  -- `p.x.y` is one identifier token: the variable `p`, then members.
+  let (root, steps) ← match root.getId.components with
+    | [_] => pure (root, steps)
+    | r :: fields =>
+      let fieldSteps ← fields.toArray.mapM fun f => `(cpathStep| . $(mkIdentFrom root f):ident)
+      pure (mkIdentFrom root r, fieldSteps ++ steps)
+    | [] => Macro.throwUnsupported
+  if steps.isEmpty then
+    return ← `(doElem| $root:ident := $(← g root))
+  let old ← `(old)
+  `(doElem| $root:ident := c_update% $root $steps* with (fun $(⟨old⟩):ident => $(← g old)))
+
+meta def isPlainVar (lv : TSyntax `cexpr) : Bool :=
+  lv.raw.isOfKind ``eVar && lv.raw[0].getId.isAtomic
+
+/-- `a op= b` as `a op b`. -/
+meta def compoundOp (op : String) (a b : Term) : MacroM Term :=
+  transBinary (op.dropEnd 1).toString a b
+
+/-- An assignment `lv = g(lv)`. The right-hand side is computed first, so reading the array or
+struct being assigned does not keep a second reference to it while it is updated. -/
+meta def transAssign (lv rhs : TSyntax `cexpr) (g : Term → Term → MacroM Term) :
+    MacroM (Array (TSyntax `doElem)) := do
+  let rhs ← transExpr rhs
+  if isPlainVar lv then
+    return #[← transUpdate lv (g · rhs)]
+  let v ← `(rhs)
+  return #[← `(doElem| let $(⟨v⟩):ident := $rhs), ← transUpdate lv (g · v)]
+
+meta def transSimple (s : TSyntax `csimple) : MacroM (Array (TSyntax `doElem)) := do
+  let raw := s.raw
+  match raw.getKind with
+  | ``assign => transAssign ⟨raw[0]⟩ ⟨raw[2]⟩ fun _ v => pure v
+  | ``compoundAssign =>
+    let op := if raw[1].isAtom then raw[1].getAtomVal else raw[1][0].getAtomVal
+    transAssign ⟨raw[0]⟩ ⟨raw[2]⟩ (compoundOp op)
+  | ``postIncr => return #[← transUpdate ⟨raw[0]⟩ fun old => `($old + 1)]
+  | ``preIncr => return #[← transUpdate ⟨raw[1]⟩ fun old => `($old + 1)]
+  | _ => Macro.throwErrorAt s "unsupported C statement"
+
+meta def mkSeq (items : Array (TSyntax `doElem)) : MacroM (TSyntax ``Parser.Term.doSeq) :=
+  if items.isEmpty then `(Lean.Parser.Term.doSeq| pure ()) else `(Lean.Parser.Term.doSeq| $[$items:doElem]*)
+
+/-- The first token in `s`. -/
+meta partial def firstAtom? (s : Syntax) : Option String :=
+  if s.isAtom then some s.getAtomVal else s.getArgs.findSome? firstAtom?
+
+/-- `opt` is an optional syntax node; its first element, if present. -/
+meta def optional? (opt : Syntax) : Option Syntax :=
+  if opt.getNumArgs == 0 then none else some opt[0]
+
+meta def transDeclarators (d : Syntax) : MacroM (Array (TSyntax `doElem)) := do
+  let isConst := (optional? d[0]).isSome
+  let ty ← transType ⟨d[1]⟩
+  let mut out := #[]
+  for decl in d[2].getSepArgs do
+    let x : Ident := ⟨decl[0]⟩
+    -- `[N]` or `[]`: the size is the second of three arguments.
+    let arr := decl[1].getArgs
+    let size ← (if arr.size == 3 then optional? arr[1]! else none).mapM (transExpr ⟨·⟩)
+    let init := (if decl[2].getNumArgs == 2 then some decl[2][1] else none).map (·[0])
+    let brace := init.filter fun i => i.getNumArgs == 3 && i[0].isToken "{"
+    let elems ← brace.mapM fun b => b[1].getSepArgs.mapM (transExpr ⟨·⟩)
+    let (declTy, value) ← match arr.isEmpty, init, elems, size with
+      | false, _, some es, some n =>
+        pure (← `(Array $ty), ← `(arrayInit (CIndex.toNat $n) #[$es,*]))
+      | false, _, some es, none => pure (← `(Array $ty), ← `(#[$es,*]))
+      | false, none, _, some n =>
+        pure (← `(Array $ty), ← `(Array.replicate (CIndex.toNat $n) default))
+      | false, _, _, _ => Macro.throwErrorAt decl "an array needs a size or a `{...}` initializer"
+      | true, some _, some _, _ =>
+        Macro.throwErrorAt decl "brace initializers are supported only for arrays"
+      | true, some i, none, _ => pure (ty, ← transExpr ⟨i⟩)
+      | true, none, _, _ => pure (ty, ← `(default))
+    out := out.push <| ← if isConst then `(doElem| let $x:ident : $declTy := $value)
+      else `(doElem| let mut $x:ident : $declTy := $value)
+  return out
+
+/-- Whether `s` contains `kind` outside nested statements of the kinds in `stop`. -/
+meta partial def containsKind (kind : SyntaxNodeKind) (stop : List SyntaxNodeKind) (s : Syntax) :
+    Bool :=
+  s.isOfKind kind ||
+    (!stop.any s.isOfKind && s.getArgs.any (containsKind kind stop))
+
+meta def loopKinds : List SyntaxNodeKind := [``sWhile, ``sDoWhile, ``sFor]
+
+/-- Whether control never continues past `s`: it ends in `return` or `continue` on every path. -/
+meta partial def leavesSwitch (s : Syntax) : Bool :=
+  match s.getKind with
+  | ``sReturn | ``sContinue => true
+  | ``sBlock => s[0][1].getArgs.back?.any leavesSwitch
+  | ``sIf => (optional? s[5]).isSome && leavesSwitch s[4] && leavesSwitch s[5][1]
+  | _ => false
+
+mutual
+
+meta partial def transStmts (ss : Array Syntax) : MacroM (Array (TSyntax `doElem)) :=
+  ss.foldlM (fun acc s => return acc ++ (← transStmt ⟨s⟩)) #[]
+
+/-- The statements of a loop or branch body. -/
+meta partial def transBodyItems (s : Syntax) : MacroM (Array (TSyntax `doElem)) :=
+  if s.isOfKind ``sBlock then transStmts s[0][1].getArgs else transStmt ⟨s⟩
+
+meta partial def transBody (s : Syntax) : MacroM (TSyntax ``Parser.Term.doSeq) := do
+  mkSeq (← transBodyItems s)
+
+meta partial def transStmt (s : TSyntax `cstmt) : MacroM (Array (TSyntax `doElem)) := do
+  let raw := s.raw
+  match raw.getKind with
+  | ``sBlock =>
+    let items ← transStmts raw[0][1].getArgs
+    -- A nested `do` keeps the block's declarations local to it, as in C.
+    if items.isEmpty then return #[] else return #[← `(doElem| do $[$items:doElem]*)]
+  | ``sDecl => transDeclarators raw[0]
+  | ``sSimple => transSimple ⟨raw[0]⟩
+  | ``sReturn =>
+    match optional? raw[1] with
+    | some e => return #[← `(doElem| return $(← transExpr ⟨e⟩))]
+    | none => return #[← `(doElem| return ())]
+  | ``sBreak => return #[← `(doElem| break)]
+  | ``sContinue => return #[← `(doElem| continue)]
+  | ``sIf =>
+    let c ← transCond ⟨raw[2]⟩
+    let t ← transBody raw[4]
+    match optional? raw[5] with
+    | some _ => return #[← `(doElem| if $c then $t else $(← transBody raw[5][1]))]
+    | none => return #[← `(doElem| if $c then $t)]
+  | ``sWhile =>
+    return #[← `(doElem| while $(← transCond ⟨raw[2]⟩) do $(← transBody raw[4]))]
+  | ``sDoWhile =>
+    let body ← transBodyItems raw[1]
+    let c ← transCond ⟨raw[4]⟩
+    if containsKind ``sContinue loopKinds raw[1] then
+      -- `continue` jumps to the condition, so the condition is checked at the top of each
+      -- iteration after the first.
+      let check ← `(doElem| if !first && !$c then break)
+      let clear ← `(doElem| first := false)
+      let loop ← mkSeq (#[check, clear] ++ body)
+      return #[← `(doElem| do
+        let mut first := true
+        while true do $loop)]
+    let exit ← `(doElem| if !$c then break)
+    let loop ← mkSeq (body.push exit)
+    return #[← `(doElem| while true do $loop)]
+  | ``sFor =>
+    let init ← match optional? raw[2] with
+      | some i =>
+        let i := i[0]
+        if i.isOfKind ``cvardecl then transDeclarators i
+        else i.getSepArgs.foldlM (fun acc s => (acc ++ ·) <$> transSimple ⟨s⟩) #[]
+      | none => pure #[]
+    let c ← match optional? raw[4] with
+      | some c => transCond ⟨c⟩
+      | none => `(true)
+    let steps ← raw[6].getSepArgs.foldlM (fun acc s => (acc ++ ·) <$> transSimple ⟨s⟩) #[]
+    let body ← transBodyItems raw[8]
+    let loop ← if containsKind ``sContinue loopKinds raw[8] then
+        -- `continue` must still run the step, so the step runs at the top of each iteration
+        -- after the first.
+        let step ← `(doElem| if first then first := false else $(← mkSeq steps))
+        let exit ← `(doElem| if !$c then break)
+        let first ← `(doElem| let mut first := true)
+        let loop ← `(doElem| while true do $(← mkSeq (#[step, exit] ++ body)))
+        pure #[first, loop]
+      else
+        pure #[← `(doElem| while $c do $(← mkSeq (body ++ steps)))]
+    -- A nested `do` scopes the loop variable to the loop, as in C.
+    let items := init ++ loop
+    return #[← `(doElem| do $[$items:doElem]*)]
+  | ``sSwitch => transSwitch ⟨raw[2]⟩ raw[5].getArgs
+  | _ => Macro.throwErrorAt s "unsupported C statement"
+
+/-- A `switch` whose cases each end in `break`, `return` or `continue`, or share a body by
+listing several labels before it (`case 1: case 2: ...`). Other fallthrough is rejected. -/
+meta partial def transSwitch (e : TSyntax `cexpr) (cases : Array Syntax) :
+    MacroM (Array (TSyntax `doElem)) := do
+  let scrutinee ← `(scrutinee)
+  let mut labels : Array Term := #[]
+  let mut isDefault := false
+  let mut arms : Array (Term × TSyntax ``Parser.Term.doSeq) := #[]
+  let mut defaultArm : Option (TSyntax ``Parser.Term.doSeq) := none
+  let mut idx := 0
+  for c in cases do
+    idx := idx + 1
+    -- `case <expr>` has two parts, `default` one, possibly inside a group node.
+    let label := if c[0].getNumArgs == 1 then c[0][0] else c[0]
+    if label.getNumArgs == 2 then labels := labels.push (← transExpr ⟨label[1]⟩)
+    else isDefault := true
+    let stmts := c[2].getArgs.map (·[0])
+    if stmts.isEmpty then continue
+    let last := stmts.back!
+    let stmts ← if last.isOfKind ``sBreak then pure stmts.pop
+      else if leavesSwitch last || idx == cases.size then
+        pure stmts
+      else
+        Macro.throwErrorAt c "falling through to the next case is not supported; end the case with `break`"
+    for st in stmts do
+      if containsKind ``sBreak (``sSwitch :: loopKinds) st then
+        Macro.throwErrorAt st "`break` inside a case is supported only as its last statement"
+    let seq ← mkSeq (← transStmts stmts)
+    if isDefault then
+      defaultArm := some seq
+    else
+      let tests ← labels.mapM fun l => `($scrutinee == $l)
+      let cond ← tests[1:].foldlM (fun acc t => `($acc || $t)) tests[0]!
+      arms := arms.push (cond, seq)
+    labels := #[]
+    isDefault := false
+  let mut chain : Option (TSyntax `doElem) := none
+  for (cond, seq) in arms.reverse do
+    chain := some <| ← match chain, defaultArm with
+      | some rest, _ => `(doElem| if $cond then $seq else $(← mkSeq #[rest]))
+      | none, some d => `(doElem| if $cond then $seq else $d)
+      | none, none => `(doElem| if $cond then $seq)
+  let bind ← `(doElem| let $(⟨scrutinee⟩):ident := $(← transExpr e))
+  match chain, defaultArm with
+  | some c, _ => return #[bind, c]
+  | none, some d => return #[← `(doElem| do $d)]
+  | none, none => return #[]
+
+end
+
+/-! ## Declarations -/
+
+/-- Variables assigned anywhere in `s`. -/
+meta partial def assignedVars (s : Syntax) : Array Name :=
+  let here := if s.isOfKind ``assign || s.isOfKind ``compoundAssign || s.isOfKind ``postIncr then
+      rootVar s[0]
+    else if s.isOfKind ``preIncr then rootVar s[1]
+    else #[]
+  s.getArgs.foldl (fun acc a => acc ++ assignedVars a) here
+where
+  rootVar (lv : Syntax) : Array Name :=
+    if lv.isIdent then #[lv.getId.components.head!]
+    else if lv.getNumArgs > 0 then rootVar lv[0] else #[]
+
+meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
+  let isStatic := (optional? d[0]).isSome
+  let isInline := (optional? d[1]).isSome
+  let name : Ident := ⟨d[3]⟩
+  let params := d[5].getSepArgs
+  let body := d[7][1].getArgs
+  let assigned := assignedVars d[7]
+  let mut binders : Array (TSyntax ``Parser.Term.bracketedBinder) := #[]
+  let mut rebinds : Array (TSyntax `doElem) := #[]
+  for p in params do
+    let t : TSyntax `ctype := ⟨p[0]⟩
+    match optional? p[1] with
+    | some _ =>
+      let x : Ident := ⟨p[1][0]⟩
+      let ty ← transType t
+      let ty ← if p[1][1].getNumArgs > 0 then `(Array $ty) else pure ty
+      binders := binders.push (← `(Lean.Parser.Term.bracketedBinderF| ($x : $ty)))
+      if assigned.contains x.getId then
+        rebinds := rebinds.push (← `(doElem| let mut $x:ident := $x))
+    | none =>
+      unless scalarName? t == some "void" && params.size == 1 do
+        Macro.throwErrorAt p "parameter needs a name"
+  let retTy ← transType ⟨d[2]⟩
+  let seq ← mkSeq (rebinds ++ (← transStmts body))
+  let bodyTerm ← `(Id.run do $seq)
+  let cmd ← match isStatic, isInline with
+    | true, true => `(command| @[expose, inline] private def $name $binders* : $retTy := $bodyTerm)
+    | true, false => `(command| @[expose] private def $name $binders* : $retTy := $bodyTerm)
+    | false, true => `(command| @[expose, inline] public def $name $binders* : $retTy := $bodyTerm)
+    | false, false => `(command| @[expose] public def $name $binders* : $retTy := $bodyTerm)
+  return #[cmd]
+
+/-- A struct field: its type, name, array size and bit width. -/
+structure Field where
+  ref : Syntax
+  type : TSyntax `ctype
+  name : Option Ident
+  /-- `[N]`, or `[]` (`some none`). -/
+  size : Option (Option (TSyntax `cexpr))
+  width : Option NumLit
+
+meta def parseField (f : Syntax) : Field :=
+  { ref := f, type := ⟨f[0]⟩, name := (optional? f[1]).map (⟨·⟩),
+    size := (optional? f[2]).map fun _ => (optional? f[2][1]).map (⟨·⟩),
+    width := (optional? f[3]).map fun _ => ⟨f[3][1]⟩ }
+
+/-- A `lean struct` is a Lean `structure` rather than C memory: members may be growable arrays
+(`T xs[]`) or other `lean struct`s, reading a member shares it instead of copying it, and an
+assignment updates a member in place when nothing else refers to the struct. Members are zero
+(`default`) unless set; `modify_<member>` functions let assignments update them. -/
+meta def transStruct (name : Ident) (fields : Array Field) :
+    MacroM (Array (TSyntax `command)) := do
+  let mut binders := #[]
+  let mut modifies := #[]
+  let mut anyFloat := false
+  for f in fields do
+    let some x := f.name | Macro.throwErrorAt f.ref "a member needs a name"
+    if let some w := f.width then
+      Macro.throwErrorAt w "bit fields need C's layout: declare the struct without `lean`"
+    anyFloat := anyFloat || isFloatType f.type
+    let ty ← transType f.type
+    let (ty, dflt) ← match f.size with
+      | some (some n) =>
+        pure (← `(Array $ty), ← `(Array.replicate (CIndex.toNat $(← transExpr n)) default))
+      | some none => pure (← `(Array $ty), ← `(#[]))
+      | none => pure (ty, ← `(default))
+    binders := binders.push (← `(Lean.Parser.Command.structSimpleBinder| $x:ident : $ty := $dflt))
+    let modify := mkIdentFrom x (name.getId ++ (modifyName x).getId)
+    modifies := modifies.push (← `(command|
+      @[expose, inline] public def $modify (s : $name) (f : $ty → $ty) : $name := { s with $x:ident := f s.$x }))
+  let decl ← if anyFloat then
+      `(command| public structure $name where $[$binders]* deriving Inhabited, Repr, BEq)
+    else
+      `(command| public structure $name where $[$binders]* deriving Inhabited, Repr, DecidableEq)
+  return #[decl] ++ modifies
+
+/-- `{ .a = 1, .b = 2 }`, listing a struct's named members. -/
+meta def structRepr (name : Ident) (fields : Array Ident) : MacroM (TSyntax `command) := do
+  let parts ← fields.mapM fun x =>
+    `(Std.Format.text $(Syntax.mkStrLit s!".{x.getId} = ") ++ repr (s |>.$x:ident))
+  let body ← parts[1:].foldlM (fun acc p => `($acc ++ Std.Format.text ", " ++ $p))
+    (parts[0]?.getD (← `(Std.Format.nil)))
+  `(command| public instance : Repr $name := ⟨fun s _ => Std.Format.text "{ " ++ $body ++ Std.Format.text " }"⟩)
+
+/-- An `enum` is an `int32_t`, with each enumerator a constant. -/
+meta def transEnum (name : Ident) (items : Array Syntax) :
+    MacroM (Array (TSyntax `command)) := do
+  let mut cmds := #[← `(command| public abbrev $name := int32_t)]
+  let mut next ← `(0)
+  for item in items do
+    let x : Ident := ⟨item[0]⟩
+    let value ← match optional? item[1] with
+      | some _ => transExpr ⟨item[1][1]⟩
+      | none => pure next
+    cmds := cmds.push (← `(command| public abbrev $x : $name := $value))
+    next ← `($x + 1)
+  return cmds
+
+meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := do
+  let raw := d.raw
+  match raw.getKind with
+  | ``dStruct =>
+    let fields := raw[4].getArgs.map parseField
+    -- Structs with C's layout need the layouts of their members, so CStyle.Struct elaborates them.
+    unless firstAtom? raw[0] == some "lean" do
+      Macro.throwUnsupported
+    transStruct ⟨raw[2]⟩ fields
+  | ``dEnum => transEnum ⟨raw[1]⟩ raw[3].getSepArgs
+  | ``dConst =>
+    return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← transExpr ⟨raw[4]⟩))]
+  | ``dFun => transFun raw
+  | _ => Macro.throwErrorAt d "unsupported C declaration"
+
+-- Registered last: as a command alternative, `cdecl` would otherwise make the command quotations
+-- above ambiguous.
+syntax (name := cdeclCmd) cdecl : command
+
+@[macro cdeclCmd] meta def expandCDecl : Macro
+  | `(command| $d:cdecl) => return mkNullNode (← transDecl d)
+  | _ => Macro.throwUnsupported
+
+end CStyle
+
+end

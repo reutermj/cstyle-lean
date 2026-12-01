@@ -1,0 +1,28 @@
+load("@gazelle//:def.bzl", "gazelle", "gazelle_binary")
+load("@rules_lean//lean:defs.bzl", "lean_module")
+
+gazelle_binary(
+    name = "gazelle_bin",
+    languages = ["@rules_lean//gazelle:lean"],
+)
+
+# bazel run //:gazelle
+gazelle(
+    name = "gazelle",
+    gazelle = ":gazelle_bin",
+)
+
+lean_module(
+    name = "CStyle",
+    src = "CStyle.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyle",
+    public_deps = [
+        "//CStyle:Laws",
+        "//CStyle:Runtime",
+        "//CStyle:Struct",
+        "//CStyle:Syntax",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//visibility:public"],
+)
