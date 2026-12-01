@@ -1,6 +1,7 @@
 module
 
 public import CStyle.Runtime
+public meta import Lean.Elab.Command
 
 /-!
 Storage in words for structs of more than 8 bytes. Apart from `CStyle.Runtime`, so that only the
@@ -51,25 +52,39 @@ instance [Words σ] : CStorage σ :=
   { readBits := getWordBits,
     writeBits := setWordBits }
 
-/-- `words_storage n`: the structure `Words<n>` of `n` words and its `Words` instance. -/
-macro "words_storage" n:num : command => do
-  let k := n.getNat
-  let name := Lean.mkIdent (.mkSimple s!"Words{k}")
-  let fields := (List.range k).toArray.map fun i => Lean.mkIdent (.mkSimple s!"w{i}")
-  let i := Lean.mkIdent `i
-  let st := Lean.mkIdent `st
-  let v := Lean.mkIdent `v
-  let idx := (List.range k).toArray.map fun j => Lean.Syntax.mkNumLit (toString j)
-  let reads ← fields.mapM fun f => `($st.$f:ident)
-  let get ← (idx.zip reads).foldrM (fun (j, r) acc => `(if $i = $j then $r else $acc)) (← `(0))
-  let setFields ← (idx.zip fields).mapM fun (j, f) => `(if $i = $j then $v else $st.$f:ident)
-  `(/-- A struct's storage of $(Lean.quote (toString k)) words. -/
-    structure $name where $[$fields:ident : UInt64 := 0]* deriving DecidableEq
-    instance : Words $name where
-      size := $n
-      zero := {}
-      get := fun $st $i => $get
-      set := fun $st $i $v => ⟨$setFields,*⟩)
+/-- `words_storage n`: the structure `Words<n>` of `n` words and its `Words` instance. Under a
+compiler with `@[unboxed_struct]` the structure is a value, as a struct of the same bytes is in C,
+rather than a heap object. -/
+syntax (name := wordsStorage) "words_storage" num : command
+
+@[command_elab wordsStorage] meta def elabWordsStorage : Lean.Elab.Command.CommandElab := fun stx => do
+  let unboxed := Lean.isAttribute (← Lean.getEnv) `unboxed_struct
+  for cmd in ← Lean.Elab.liftMacroM (wordsStorageCmds ⟨stx[1]⟩ unboxed) do
+    Lean.Elab.Command.elabCommand cmd
+where
+  wordsStorageCmds (n : Lean.TSyntax `num) (unboxed : Bool) :
+      Lean.MacroM (Array (Lean.TSyntax `command)) := do
+    let k := n.getNat
+    let name := Lean.mkIdent (.mkSimple s!"Words{k}")
+    let fields := (List.range k).toArray.map fun i => Lean.mkIdent (.mkSimple s!"w{i}")
+    let i := Lean.mkIdent `i
+    let st := Lean.mkIdent `st
+    let v := Lean.mkIdent `v
+    let idx := (List.range k).toArray.map fun j => Lean.Syntax.mkNumLit (toString j)
+    let reads ← fields.mapM fun f => `($st.$f:ident)
+    let get ← (idx.zip reads).foldrM (fun (j, r) acc => `(if $i = $j then $r else $acc)) (← `(0))
+    let setFields ← (idx.zip fields).mapM fun (j, f) => `(if $i = $j then $v else $st.$f:ident)
+    let struct ← if unboxed then
+        `(/-- A struct's storage of $(Lean.quote (toString k)) words. -/
+          @[unboxed_struct] structure $name where $[$fields:ident : UInt64 := 0]* deriving DecidableEq)
+      else
+        `(/-- A struct's storage of $(Lean.quote (toString k)) words. -/
+          structure $name where $[$fields:ident : UInt64 := 0]* deriving DecidableEq)
+    return #[struct, ← `(instance : Words $name where
+        size := $n
+        zero := {}
+        get := fun $st $i => $get
+        set := fun $st $i $v => ⟨$setFields,*⟩)]
 
 words_storage 2
 words_storage 3
