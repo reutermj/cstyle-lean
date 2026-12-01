@@ -1870,6 +1870,105 @@ theorem scalar_read_write_bytes {σ S α : Type} [CStorage σ] [LawfulCStorage �
   intro i hi
   exact bit_write_bytes n get of st v (0 + i) (by omega) (by omega)
 
+/-! ## Structs stored as copied bytes
+
+A struct stored in words is a member of other structs as its `n` bytes: reading copies them out
+of its storage and converting copies them into zero storage. -/
+
+section Copied
+
+variable {S σ : Type} [CStorage σ] [LawfulCStorage σ]
+
+/-- How a struct stored in `σ` is a member: its `n` bytes. -/
+@[reducible] def copiedValue (n : Nat) (get : S → σ) (mk : σ → S) (z : σ) : CValue S :=
+  mapValue (arrayValue (inferInstance : CValue UInt8) n)
+    (fun s => (arrayValue (inferInstance : CValue UInt8) n).read (get s) 0)
+    (fun a => mk ((arrayValue (inferInstance : CValue UInt8) n).write z 0 a))
+
+omit [LawfulCStorage σ] in
+theorem copied_framed (n : Nat) (hn : Nat.ble 1 n = true) (get : S → σ) (mk : σ → S) (z : σ) :
+    (copiedValue n get mk z).Framed :=
+  bytes_framed n hn _ _
+
+/-- Copying a struct's bytes out and back gives it back, when its storage is zero past them. -/
+theorem copied_roundTrip (n : Nat) (hn : Nat.ble 1 n = true) (get : S → σ) (mk : σ → S) (z : σ)
+    {cap : Nat} {P : Nat → Prop} (hz : capacity z = cap) (hb : Nat.ble (n * 8) cap = true)
+    (hP : ∀ j, P j → j < n * 8)
+    (hzpad : ∀ j, j < cap → ¬ P j → CStorage.readBits z j 1 = 0)
+    (hcap : ∀ s, capacity (get s) = cap)
+    (hpad : ∀ s, ∀ j, j < cap → ¬ P j → CStorage.readBits (get s) j 1 = 0)
+    (hmk : ∀ s, mk (get s) = s) : (copiedValue n get mk z).RoundTrip :=
+  bytes_roundTrip n _ _ (fun s => arrayValue_size _ n (get s) 0) fun s => by
+    show mk ((arrayValue (inferInstance : CValue UInt8) n).write z 0
+      ((arrayValue (inferInstance : CValue UInt8) n).read (get s) 0)) = s
+    rw [bytes_copy_self n hn z (get s) hz (hcap s) hb hP hzpad (hpad s)]
+    exact hmk s
+
+/-- Copying zero bytes into zero storage leaves it zero. -/
+theorem copy_zero (n : Nat) (_hn : Nat.ble 1 n = true) (z : σ) (hb : n * 8 ≤ capacity z)
+    (hz : AllZero z 0 (n * 8)) :
+    (arrayValue (inferInstance : CValue UInt8) n).write z 0 (zeroBytes n).data = z := by
+  rw [← bytes_read_zero z 0 n (by omega) hz]
+  exact array_canon FramedCValue.framed n z 0 (by show 0 + n * 8 ≤ _; omega) fun e he =>
+    AlwaysCanonCValue.always z _ (by have := elem_le n 8 e he; show 0 + e * 8 + 8 ≤ _; omega)
+
+theorem copied_zeroCanon (n : Nat) (hn : Nat.ble 1 n = true) (get : S → σ) (mk : σ → S) (z : σ)
+    (hb : Nat.ble (n * 8) (capacity z) = true) (hz : AllZero z 0 (n * 8)) (hmk : get (mk z) = z) :
+    (copiedValue n get mk z).ZeroCanon :=
+  bytes_zeroCanon n _ _ (by
+    show (arrayValue (inferInstance : CValue UInt8) n).read (get (mk
+      ((arrayValue (inferInstance : CValue UInt8) n).write z 0 (zeroBytes n).data))) 0 = _
+    rw [copy_zero n hn z (Nat.le_of_ble_eq_true hb) hz, hmk]
+    exact bytes_read_zero z 0 n (by have := Nat.le_of_ble_eq_true hb; omega) hz)
+
+/-- A bit of bytes written into storage is that bit of the byte written. -/
+theorem bit_write_array {σ : Type} [CStorage σ] [LawfulCStorage σ] (n : Nat) (xs : Array UInt8)
+    (st : σ) (j : Nat) (hj : j < n * 8) (hb : n * 8 ≤ capacity st) :
+    CStorage.readBits ((arrayValue (inferInstance : CValue UInt8) n).write st 0 xs) j 1 =
+      (CBitField.toBits (xs[j / 8]?.getD default) >>> (j % 8).toUInt64) &&& lowBits (1 : Nat).toUInt64 := by
+  have hk : j / 8 < n := by omega
+  show CStorage.readBits ((List.range n).foldl (fun st i => (inferInstance : CValue UInt8).write st
+    (0 + i * (inferInstance : CValue UInt8).bits) (xs[i]?.getD default)) st) j 1 = _
+  rw [fold_bit_eq FramedCValue.framed 0 n _ st j (j / 8) hk (by show 0 + j / 8 * 8 ≤ j; omega)
+    (by show j < 0 + j / 8 * 8 + 8; omega) (by show 0 + n * 8 ≤ _; omega)]
+  have hcap := foldl_write_capacity (FramedCValue.framed (α := UInt8)) 0
+    (fun i => xs[i]?.getD default) (List.range (j / 8)) st
+  show CStorage.readBits (CStorage.writeBits _ (0 + j / 8 * 8) 8 _) j 1 = _
+  rw [LawfulCStorage.readBits_writeBits_inner _ _ 8 _ j 1 (by decide) (by decide) (by omega)
+    (by omega) (by rw [hcap]; omega)]
+  rw [show j - (0 + j / 8 * 8) = j % 8 by omega]
+
+/-- After writing a struct stored as copied bytes at bit 0, a scalar at bit 0 reads as it does
+in the struct. -/
+theorem scalar_read_write_copied {τ α : Type} [CStorage τ] [LawfulCStorage τ] [CBitField α]
+    (n tw cap : Nat) (hn : Nat.ble 1 n = true) (htw : Nat.ble tw (n * 8) = true)
+    (htw64 : Nat.ble tw 64 = true) (hb : Nat.ble (n * 8) cap = true) (get : S → τ)
+    (mk : τ → S) (z : τ) (st : σ) (hcap : capacity st = cap) (v : S)
+    (hv : Nat.ble (n * 8) (capacity (get v)) = true) :
+    (scalarValue tw : CValue α).read ((copiedValue n get mk z).write st 0 v) 0 =
+      (scalarValue tw : CValue α).read (get v) 0 := by
+  have htw := Nat.le_of_ble_eq_true htw
+  have htw64 := Nat.le_of_ble_eq_true htw64
+  have hb := Nat.le_of_ble_eq_true hb
+  have hv := Nat.le_of_ble_eq_true hv
+  have hc := arrayValue_framed (inferInstance : CValue UInt8) FramedCValue.framed n
+    (Nat.le_of_ble_eq_true hn)
+  have hcanon : (arrayValue (inferInstance : CValue UInt8) n).write (get v) 0
+      ((arrayValue (inferInstance : CValue UInt8) n).read (get v) 0) = get v :=
+    array_canon FramedCValue.framed n (get v) 0 (by show 0 + n * 8 ≤ _; omega) fun e he =>
+      AlwaysCanonCValue.always (get v) _ (by have := elem_le n 8 e he; show 0 + e * 8 + 8 ≤ _; omega)
+  show CBitField.ofBits tw.toUInt64 (CStorage.readBits ((arrayValue (inferInstance : CValue UInt8) n).write
+      st 0 ((arrayValue (inferInstance : CValue UInt8) n).read (get v) 0)) 0 tw) =
+    CBitField.ofBits tw.toUInt64 (CStorage.readBits (get v) 0 tw)
+  congr 1
+  apply readBits_congr _ _ 0 tw htw64 (by rw [hc.capacity_write]; omega) (by omega)
+  intro i hi
+  rw [bit_write_array n _ st (0 + i) (by omega) (by omega)]
+  conv => rhs; rw [← hcanon]
+  rw [bit_write_array n _ (get v) (0 + i) (by omega) (by omega)]
+
+end Copied
+
 end CStyle
 
 end

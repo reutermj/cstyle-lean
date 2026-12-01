@@ -174,3 +174,21 @@ static int8_t initial() {
 #guard initial == 98
 #guard c!("hi") == #[104, 105, 0]
 #guard (c!("é") : Array uint8_t) == #[0xc3, 0xa9, 0]
+
+-- Over 256 bytes a struct is stored in a `ByteArray`; up to 256, in words.
+struct Huge {
+  uint8_t head;
+  uint8_t buf[300];
+  uint32_t tail;
+};
+
+static uint32_t huge() {
+  struct Huge h = {};
+  h.buf[299] = 7;
+  h.tail = 5;
+  return (uint32_t)h.buf[299] + h.tail + (uint32_t)h.head;
+}
+
+#guard huge == 12
+
+theorem huge_tail (h : Huge) (x : uint32_t) : (h.modify_tail fun _ => x).tail = x := by simp

@@ -5,6 +5,7 @@ public meta import Lean.Meta.Tactic.Simp.Attr
 public import CStyle.Syntax
 public import CStyle.Laws
 public import CStyle.MemLaws
+public import CStyle.WordsLaws
 
 /-!
 Structs with C's memory layout, and member access into them.
@@ -12,7 +13,8 @@ Structs with C's memory layout, and member access into them.
 A `struct` (without `lean`) has the layout Clang and GCC give it under the System V ABI on
 little-endian targets (Linux and macOS on x86-64 and ARM64), so C code compiled for the target can
 share it. Up to 8 bytes it is stored in a single `uint8_t`..`uint64_t`, which Lean passes in
-registers and never reference counts; a larger one is a `ByteArray` of exactly `sizeof` bytes. See
+registers and never reference counts; a larger one is stored in `UInt64` words (`CStyle.Words`) up
+to 256 bytes and in a `ByteArray` of exactly `sizeof` bytes past that. See
 `CStorage` and `CValue` in CStyle.Runtime.
 
 Each struct records its layout in `<name>.cLayout`, which structs containing it and the member
@@ -333,7 +335,8 @@ meta def conjParts (h : Ident) (n : Nat) : CommandElabM (Array Term) := do
 
 /-- Extensionality, and the facts that make the struct a faithful member of other structs. -/
 meta def extDecls (name : Ident) (gs : Array GMember)
-    (wfZero : Ident) (small : Bool) (sizeLit bitsLit : NumLit) (backingLean : String) :
+    (wfZero : Ident) (small : Bool) (sizeLit bitsLit : NumLit) (backingLean : String)
+    (words : Option (Term × NumLit) := none) :
     CommandElabM (Array (TSyntax `command) × Array (TSyntax `command)) := do
   let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
   let storageExt := sub "storage_ext"
@@ -375,6 +378,18 @@ meta def extDecls (name : Ident) (gs : Array GMember)
           $ofBitsToBits fun (s : $name) => $castSelf s.storage s.wf
         zeroCanon := word_zeroCanon $bitsLit rfl rfl _ _
           (congrArg (fun s : $name => CBitField.toBits s.storage) ($castSelf 0 $wfZero))))
+  else if let some (wordsTy, capLit) := words then
+    let above := sub "above_not_inMember"
+    let capZero := sub "cap_zero"
+    let j := mkIdent `j
+    cmds := cmds.push (← `(public instance : FaithfulCValue $name where
+        framed := copied_framed $sizeLit rfl _ _ _
+        roundTrip := copied_roundTrip $sizeLit rfl _ _ _ $capZero rfl
+          (fun $j h => Nat.lt_of_not_le fun hle => $above $j hle h)
+          (fun $j hj _ => allZero_words (σ := $wordsTy) 0 $capLit $j (Nat.zero_le _) (by omega))
+          (fun s => s.wf.1) (fun ($v : $name) => $padOf) (fun s => $castSelf s.storage s.wf)
+        zeroCanon := copied_zeroCanon $sizeLit rfl _ _ _ rfl (allZero_words 0 _)
+          (congrArg (fun s : $name => s.storage) ($castSelf _ $wfZero))))
   else
     let dataSize := sub "storage_size"
     cmds := cmds ++ #[
@@ -455,17 +470,29 @@ meta partial def valueMask (env : Environment) (l : Layout) : Nat :=
     let elems := (List.range (m.count.getD 1)).foldl (init := 0) fun a i => a ||| (one <<< (i * m.bits))
     acc ||| (elems <<< m.offset)
 
+/-- The most words a struct is stored in (`CStyle.Words32`); a larger struct is a `ByteArray`. -/
+meta def maxWords : Nat := 32
+
+/-- The capacity in bits of the storage of a struct of `size` bytes. -/
+meta def capacityOf (size : Nat) : Nat :=
+  if size ≤ 1 then 8 else if size ≤ 2 then 16 else if size ≤ 4 then 32 else if size ≤ 8 then 64
+  else if size ≤ 8 * maxWords then 64 * ((size + 7) / 8)
+  else 8 * size
+
 /-- The C side: the declaration, conversions, and a check of each member's position. -/
 meta def cSide (name : Ident) (kw cName : String) (isTypedef : Bool) (small : Bool) (size : Nat)
     (backingC : String)
     (storage zero : Term) (layout : Layout) (members : Array (Member × String)) (packed : Bool)
-    (extraC : String := "") :
+    (extraC : String := "") (words := false) :
     CommandElabM (Array (TSyntax `command)) := do
   let sizeLit := numLit size
   let bytesOf := mkIdentFrom name (name.getId ++ `cBytes)
   let mut cmds := #[← if small then
       `(@[expose] public def $bytesOf (st : $storage) : List UInt8 :=
           littleEndianBytes (CBitField.toBits st) $sizeLit)
+    else if words then
+      `(@[expose] public def $bytesOf (st : $storage) : List UInt8 :=
+          (List.range $sizeLit).map fun i => (CStorage.readBits st (8 * i) 8).toUInt8)
     else
       `(@[expose] public def $bytesOf (st : $storage) : List UInt8 := st.toList)]
   let maskBits := valueMask (← getEnv) layout
@@ -484,6 +511,25 @@ static inline {backingC} {fn}_to_lean({kw} {cName} s) \{
   {backingC} raw = 0;
   memcpy(&raw, &s, sizeof s);
   return raw & ({backingC})UINT64_C({maskBits});
+}
+"
+    else if words then
+      -- Words are a constructor object holding only scalars, the struct's bytes in order.
+      let wordBytes := 8 * ((size + 7) / 8)
+      s!"static inline {kw} {cName} {fn}_from_lean(b_lean_obj_arg words) \{
+  {kw} {cName} s;
+  memcpy(&s, lean_ctor_scalar_cptr(words), sizeof s);
+  return s;
+}
+
+static inline lean_obj_res {fn}_to_lean({kw} {cName} s) \{
+  static const uint8_t mask[] = \{{maskC}};
+  lean_object *words = lean_alloc_ctor(0, 0, {wordBytes});
+  uint8_t *data = lean_ctor_scalar_cptr(words);
+  memset(data, 0, {wordBytes});
+  memcpy(data, &s, sizeof s);
+  for (size_t i = 0; i < sizeof s; i++) data[i] &= mask[i];
+  return words;
 }
 "
     else
@@ -1118,13 +1164,18 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     else if size ≤ 4 then "uint32_t" else "uint64_t"
   let backingLean := if size ≤ 1 then "UInt8" else if size ≤ 2 then "UInt16"
     else if size ≤ 4 then "UInt32" else "UInt64"
-  let cap := if small then (if size ≤ 1 then 8 else if size ≤ 2 then 16 else if size ≤ 4 then 32 else 64)
-    else 8 * size
+  -- Over 8 bytes, a struct is stored in words, and past `maxWords` of them in bytes.
+  let words := !small && size ≤ 8 * maxWords
+  let wordsTy := mkCIdent (.str `CStyle s!"Words{(size + 7) / 8}")
+  let cap := capacityOf size
   let capLit := numLit cap
-  let storage : Term ← if small then pure (mkCIdent (.mkSimple backingC)) else `(ByteArray)
-  let zero ← if small then `((0 : $storage)) else `(zeroBytes $sizeLit)
+  let storage : Term ← if small then pure (mkCIdent (.mkSimple backingC))
+    else if words then pure wordsTy else `(ByteArray)
+  let zero ← if small then `((0 : $storage)) else if words then `((Words.zero : $wordsTy))
+    else `(zeroBytes $sizeLit)
   let allZero (o n : Term) : CommandElabM Term :=
     if small then `($(mkCIdent (.str `CStyle s!"allZero_{backingC.dropEnd 2}")) $o $n)
+    else if words then `(allZero_words (σ := $wordsTy) $o $n)
     else `(allZero_bytes $sizeLit $o $n)
   let gs ← layout.members.mapM (mkGMember name union)
   let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
@@ -1153,7 +1204,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     @[expose] public def $wfName ($st : $storage) : Prop :=
       $(← mkAnd (#[← `(capacity $st = $capLit),
         ← `(∀ $j:ident, $j < $capLit → ¬ ($inMember) → CStorage.readBits $st $j 1 = 0)] ++ conjs))))
-  let capProof ← if small then `(rfl) else `(capacity_zeroBytes $sizeLit)
+  let capProof ← if small || words then `(rfl) else `(capacity_zeroBytes $sizeLit)
   cmds := cmds.push (← `(public theorem $capZero : capacity $zero = $capLit := $capProof))
   -- Zero storage is well formed.
   let zeroConjs ← cgs.mapM fun (g, _) => do
@@ -1231,6 +1282,16 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
             bitsValue $bitsLit (fun s => CBitField.toBits s.storage)
               (fun x => CCast.cast (CBitField.ofBits 64 x : $storage))),
       ← `(public instance : FramedCValue $name := ⟨bitsValue_framed $bitsLit _ _ (by decide) (by decide)⟩)]
+  else if words then
+    cmds := cmds ++ #[
+      ← `(public instance : CValue $name :=
+            copiedValue $sizeLit (fun s => s.storage) (fun x => CCast.cast x) $zero),
+      ← `(public instance : FramedCValue $name := ⟨copied_framed $sizeLit rfl _ _ _⟩),
+      -- Raw bytes convert as for structs stored in bytes.
+      ← `(public instance : CCast $name ByteArray :=
+            ⟨fun s => ⟨(arrayValue (inferInstance : CValue UInt8) $sizeLit).read s.storage 0⟩⟩),
+      ← `(public instance : CCast ByteArray $name :=
+            ⟨fun b => CCast.cast ((arrayValue (inferInstance : CValue UInt8) $sizeLit).write $zero 0 b.data)⟩)]
   else
     cmds := cmds ++ #[
       ← `(public instance : CValue $name :=
@@ -1244,6 +1305,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     -- A union's members overlap, so writing one changes the others.
     unless union do addDisjointLemmas self gs cap
   let (beforeCast, afterCast) ← extDecls name gs wfZero small sizeLit bitsLit backingLean
+    (if words then some (wordsTy, capLit) else none)
   if union then
     -- Members that overlap do not determine a union, so there is no extensionality; converting
     -- well-formed storage copies it unchanged.
@@ -1262,14 +1324,14 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     liftTermElabM <| addStorageExt self gs cap
     elabAll beforeCast
     liftTermElabM <| addCastSelf self gs
-  if small then liftTermElabM <| addAboveLemma self gs (8 * size)
+  if small || words then liftTermElabM <| addAboveLemma self gs (8 * size)
   cmds := afterCast
   let named := layout.members.map fun m => mkIdentFrom name (.mkSimple m.name)
   cmds := cmds.push (← liftMacroM <| structRepr name named)
   let layoutName := sub "cLayout"
   cmds := cmds.push (← `(@[expose] public def $layoutName : String := $(Syntax.mkStrLit layout.encode)))
   cmds := cmds ++ (← cSide name kw tag (typedef.isSome) small size backingC storage zero layout members
-    packed extraC)
+    packed extraC words)
   -- `T *` for this struct is a `Ptr` to its name.
   cmds := cmds.push (← `(public instance : Pointee $(quote self) $name := ⟨⟩))
   if let some (some t) := typedef then
@@ -1298,11 +1360,6 @@ where
   mkOr (ts : Array Term) : CommandElabM Term := do
     let some last := ts.back? | `(False)
     ts.pop.foldrM (fun t acc => `($t ∨ $acc)) last
-
-/-- The capacity in bits of the storage of a struct of `size` bytes. -/
-meta def capacityOf (size : Nat) : Nat :=
-  if size ≤ 1 then 8 else if size ≤ 2 then 16 else if size ≤ 4 then 32 else if size ≤ 8 then 64
-  else 8 * size
 
 /-- `tagged union T { [tag line] A { ... }; B; };`: each variant is a struct with C's layout,
 `T.A.Payload`, whose first member is the tag, and `T` is the union of the tag and those structs, as the
@@ -1373,6 +1430,9 @@ meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array 
         `(scalar_read_write_word $(numLit (8 * vl.size)) $tw $(numLit (capacityOf vl.size))
             $(numLit cap) rfl rfl rfl rfl (fun t : $vName => t.storage) _ (fun _ _ => rfl)
             (fun _ => rfl) s.storage s.wf.1 (f ($(sub x.getId.toString) s)))
+      else if vl.size ≤ 8 * maxWords then
+        `(scalar_read_write_copied $(numLit vl.size) $tw $(numLit cap) rfl rfl rfl rfl
+            (fun t : $vName => t.storage) _ _ s.storage s.wf.1 (f ($(sub x.getId.toString) s)) rfl)
       else
         `(scalar_read_write_bytes $(numLit vl.size) $tw $(numLit cap) rfl rfl rfl rfl
             (fun t : $vName => t.storage) _ s.storage s.wf.1 (f ($(sub x.getId.toString) s))

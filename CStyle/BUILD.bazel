@@ -37,6 +37,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Attr",
         ":MemLaws",
+        ":WordsLaws",
     ],
     visibility = ["//:__subpackages__"],
 )
@@ -77,6 +78,31 @@ lean_module(
     public_deps = [
         ":Laws",
         ":Mem",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "WordsLaws",
+    src = "WordsLaws.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyle.WordsLaws",
+    public_deps = [
+        ":Laws",
+        "@rules_lean//lean/stdlib:Init",
+        ":Words",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Words",
+    src = "Words.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyle.Words",
+    public_deps = [
+        ":Runtime",
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],

@@ -181,6 +181,7 @@ cstyle_c_structs(
         "Batch",
         "Grid",
         "Person",
+        "Huge",
     ],
 )
 

@@ -244,23 +244,23 @@ bool in_range(uint32_t x) {
 #guard (make_frame 0xFEDCBA9876543210 (-2)).offset == -2
 #guard (make_frame 0xFEDCBA9876543210 (-2)).crc == 0xABD
 -- The bytes C would have in memory: bit k of the struct is bit k % 8 of byte k / 8.
-#guard (c!((struct Frame){ .id = 1 }) |>.storage).toList == [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-#guard (c!((struct Frame){ .crc = 0xFFF }) |>.storage).toList == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0x0F]
+#guard (CStyle.CCast.cast c!((struct Frame){ .id = 1 }) : ByteArray).toList == [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+#guard (CStyle.CCast.cast c!((struct Frame){ .crc = 0xFFF }) : ByteArray).toList == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0x0F]
 #guard c!((struct Frame){ .tag = 7, .last = true }) == (CStyle.CCast.cast (ByteArray.mk #[0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 1]) : Frame)
 -- Casting raw bytes clears the padding bits, here the 5 after `tag`.
 
 -- `b` moves to byte 1 rather than cross into it; `c` moves to bit 32; `d` is at byte 8; 12 bytes.
-#guard (c!((struct Flags){ .b = 0x3F }) |>.storage).toList == [0, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-#guard (c!((struct Flags){ .c = 1 }) |>.storage).toList == [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
-#guard (c!((struct Flags){ .d = 0x1234 }) |>.storage).toList == [0, 0, 0, 0, 0, 0, 0, 0, 0x34, 0x12, 0, 0]
+#guard (CStyle.CCast.cast c!((struct Flags){ .b = 0x3F }) : ByteArray).toList == [0, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+#guard (CStyle.CCast.cast c!((struct Flags){ .c = 1 }) : ByteArray).toList == [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+#guard (CStyle.CCast.cast c!((struct Flags){ .d = 0x1234 }) : ByteArray).toList == [0, 0, 0, 0, 0, 0, 0, 0, 0x34, 0x12, 0, 0]
 -- 2 bytes, aligned like `uint16_t`: `y` is at byte 1.
 #guard Small.cBytes c!((struct Small){ .x = 7, .y = 9 }).storage == [7, 9]
 
 #guard (make_packet).kind == 7 && (make_packet).scale == 0.5 && (make_packet).weight == 2.25
 #guard (make_packet).samples == #[100, 200, 300]
 #guard (make_packet).origin == c!((struct Point){ .x = 5, .y = 5 })
-#guard (make_packet).storage.size == 32
-#guard ((make_packet).storage.toList.drop 8 |>.take 6) == [100, 0, 200, 0, 0x2C, 0x01]
+#guard (CStyle.CCast.cast make_packet : ByteArray).size == 32
+#guard ((CStyle.CCast.cast make_packet : ByteArray).toList.drop 8 |>.take 6) == [100, 0, 200, 0, 0x2C, 0x01]
 #guard (step { points := #[default, default, default], frame := 4 }).points.map (·.y) == #[5, 5, 0]
 
 /-! Proofs see ordinary Lean: `uint32_t` is `UInt32`, `c!(...)` is a plain application. -/

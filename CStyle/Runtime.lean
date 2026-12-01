@@ -384,6 +384,7 @@ instance : CStorage ByteArray :=
   { readBits := getByteBits,
     writeBits := setByteBits }
 
+
 /-- A type that can be a member of a struct with C's layout, `bits` wide. -/
 class CValue (α : Type) where
   bits : Nat
