@@ -77,7 +77,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `lean union` | A Lean inductive type, one constructor per variant; see [Tagged unions](#tagged-unions). |
 | `tagged union` | C's layout: a union of one struct per variant, each starting with the tag, which may be a bit field; see [Tagged unions](#tagged-unions). |
 | `enum` | An `int32_t` type plus one constant per enumerator |
-| `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `packed`, `lean`, `enum`) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
+| `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `packed`, `lean`, `enum`, `union`, `lean union`, `tagged union`) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
 | `const T NAME = …;` at the top level | A `def` |
 | `Point p = {1, 2};`, `Point p = { .y = 5 };`, `(Point){ .x = 1 }` | The struct with the members given, in order or by name, and the rest zero. |
 | Nested initializers: `{ .inner = { .b = 7 }, .n = 3 }` | A member's initializer may itself list members. |

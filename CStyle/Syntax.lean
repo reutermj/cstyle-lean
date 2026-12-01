@@ -139,9 +139,11 @@ syntax cvariant := ident ("{" cfield* "}")? ";"
 syntax ctagField := ctype &"tag" (" : " num)? ";"
 /-- `lean union`, a Lean inductive type, or `tagged union`, with C's layout. -/
 syntax (name := dTagged) (&"lean" <|> &"tagged") &"union" ident "{" (atomic(ctagField))? cvariant* "}" ";" : cdecl
+syntax (name := dTypedefTagged) &"typedef" (&"lean" <|> &"tagged") &"union" (ident)? "{" (atomic(ctagField))?
+  cvariant* "}" ident ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
 syntax (name := dTypedef) &"typedef" ctype ident ";" : cdecl
-syntax (name := dTypedefStruct) &"typedef" (&"packed" <|> &"lean")? (&"struct" <|> &"union") (ident)? "{" cfield* "}"
+syntax (name := dTypedefStruct) !(&"typedef" &"lean" &"union") &"typedef" (&"packed" <|> &"lean")? (&"struct" <|> &"union") (ident)? "{" cfield* "}"
   ident ";" : cdecl
 syntax (name := dTypedefEnum) &"typedef" &"enum" (ident)? "{" cenumItem,* "}" ident ";" : cdecl
 
@@ -1212,6 +1214,12 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     if (optional? raw[4]).isSome then
       Macro.throwErrorAt raw[4] "a `lean union` has no tag member to declare"
     transTagged ⟨raw[2]⟩ raw[5].getArgs
+  | ``dTypedefTagged =>
+    unless firstAtom? raw[1] == some "lean" do Macro.throwUnsupported
+    if (optional? raw[5]).isSome then
+      Macro.throwErrorAt raw[5] "a `lean union` has no tag member to declare"
+    let name : Ident := ⟨raw[8]⟩
+    return (← transTagged name raw[6].getArgs) ++ (← tagAlias raw[3] name)
   | ``dTypedef =>
     let name : Ident := ⟨raw[2]⟩
     return #[← `(command| public abbrev $name := $(← transType ⟨raw[1]⟩)),
@@ -1223,8 +1231,6 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
   | ``dTypedefStruct =>
     unless firstAtom? raw[1] == some "lean" do
       Macro.throwUnsupported
-    if firstAtom? raw[2] == some "union" then
-      Macro.throwErrorAt raw[2] "declare a `lean union` as `lean union Name { ... };`, without `typedef`"
     let name : Ident := ⟨raw[7]⟩
     return (← transStruct name (raw[5].getArgs.map parseField)) ++ (← tagAlias raw[3] name)
   | ``dConst =>

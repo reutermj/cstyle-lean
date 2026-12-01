@@ -265,5 +265,8 @@ cstyle_c_structs(
         "Item.Circle.Payload",
         "Item.Pair.Payload",
         "Item",
+        "Slot.Full.Payload",
+        "Slot.Empty.Payload",
+        "Slot",
     ],
 )

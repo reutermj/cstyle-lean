@@ -144,3 +144,37 @@ static int go(Light l) {
 }
 
 #guard go .ofGreen == 1 && go .ofRed == 0
+
+-- Both kinds of tagged union can be declared with `typedef`; a tag names the same type.
+typedef lean union {
+  Some { int32_t value; };
+  None;
+} Maybe;
+
+typedef tagged union Cell {
+  uint32_t tag : 1;
+  Full { uint32_t n : 31; };
+  Empty;
+} Slot;
+
+static int32_t unwrap(Maybe m) {
+  switch (m) {
+    case Some: return m.Some.value;
+    default: return -1;
+  }
+}
+
+static uint32_t count(Slot s) {
+  if (s.tag == Slot_Full_tag) return s.Full.n;
+  return 0;
+}
+
+static uint32_t slots() {
+  union Cell a = { .Full = { .n = 9 } };
+  Slot b = { .tag = Slot_Empty_tag };
+  return count(a) + count(b);
+}
+
+#guard unwrap (.ofSome { value := 4 }) == 4 && unwrap .ofNone == -1
+#guard slots == 9
+#guard CStyle.sizeOf Slot == 4

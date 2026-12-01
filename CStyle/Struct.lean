@@ -1293,8 +1293,8 @@ meta def capacityOf (size : Nat) : Nat :=
 /-- `tagged union T { [tag line] A { ... }; B; };`: each variant is a struct with C's layout,
 `T.A.Payload`, whose first member is the tag, and `T` is the union of the tag and those structs, as the
 C header declares it. A bit-field tag shares its word with the members after it. -/
-meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array Syntax) :
-    CommandElabM Unit := do
+meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array Syntax)
+    (cTag : Option Ident := none) : CommandElabM Unit := do
   if variants.isEmpty then throwErrorAt name "a tagged union needs a variant"
   let cName := name.getId.getString!
   let tagField : Field := match tagLine with
@@ -1328,7 +1328,8 @@ meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array 
     s!"{cName}_{v[0].getId}_tag = {k}") ++ " };\n"
   let members := #[tagField] ++ variants.map fun v =>
     mkField v ⟨Syntax.node .none ``tyName #[mkIdent (name.getId ++ v[0].getId ++ `Payload)]⟩ ⟨v[0]⟩
-  elabCStruct name false members (typedef := some none) (union := true) (extraC := enumC)
+  -- Always a typedef in C, so C code writes `Value` as Lean does; a tag also names it `union Tag`.
+  elabCStruct name false members (typedef := some cTag) (union := true) (extraC := enumC)
   let env ← getEnv
   let self := (← getCurrNamespace) ++ name.getId
   let some layout := getLayout? env self | throwError "no layout for {self}"
@@ -1370,6 +1371,8 @@ meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array 
       (union := firstAtom? d[2] == some "union")
   else if d.isOfKind ``dTagged then
     elabCTagged ⟨d[2]⟩ (optional? d[4]) d[5].getArgs
+  else if d.isOfKind ``dTypedefTagged then
+    elabCTagged ⟨d[8]⟩ (optional? d[5]) d[6].getArgs ((optional? d[3]).map (⟨·⟩))
   else throwUnsupportedSyntax
 
 /-! ## Member access -/
