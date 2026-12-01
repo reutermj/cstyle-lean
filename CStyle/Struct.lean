@@ -2010,12 +2010,14 @@ meta def fixedArrayOf? (e : Expr) : MetaM (Option Name) := do
       -- without `Nat`, which would box it.
       ← `(@[expose, inline] public def $(sub `getU) (a : $id) (i : USize) : $ty :=
             if h : i < $nLit then a.data.uget i (by rw [a.size_eq]; simpa [USize.lt_iff_toNat_lt] using h)
-            else a.get i.toNat),
+            -- What `get` reads out of bounds, without the `Nat` index and `Array` it would build.
+            else default),
       ← `(@[expose, inline] public def $(sub `setU) (a : $id) (i : USize) (v : $ty) : $id :=
             if h : i < $nLit then
               ⟨a.data.uset i v (by rw [a.size_eq]; simpa [USize.lt_iff_toNat_lt] using h),
                 by simp [a.size_eq]⟩
-            else a.set i.toNat v),
+            -- What `set` does out of bounds, without the `Nat` index.
+            else a),
       ← `(@[expose, inline] public def $(sub `modifyU) (a : $id) (i : USize) (f : $ty → $ty) : $id :=
             a.setU i (f (a.getU i))),
       ← `(@[simp] public theorem $(sub `getU_eq) (a : $id) (i : USize) : a.getU i = a.get i.toNat := by
@@ -2023,14 +2025,16 @@ meta def fixedArrayOf? (e : Expr) : MetaM (Option Name) := do
             by_cases h : i < $nLit
             · have h' : i.toNat < $nLit := by simpa [USize.lt_iff_toNat_lt] using h
               simp [h, h', Array.uget]
-            · simp [h]),
+            · have h' : ¬ i.toNat < $nLit := by simpa [USize.lt_iff_toNat_lt] using h
+              simp [h, h', a.size_eq]),
       ← `(@[simp] public theorem $(sub `setU_eq) (a : $id) (i : USize) (v : $ty) :
             a.setU i v = a.set i.toNat v := by
             unfold $(sub `setU):ident $(sub `set):ident
             by_cases h : i < $nLit
             · have h' : i.toNat < $nLit := by simpa [USize.lt_iff_toNat_lt] using h
               simp [h, h', Array.uset]
-            · simp [h]),
+            · have h' : ¬ i.toNat < $nLit := by simpa [USize.lt_iff_toNat_lt] using h
+              simp [h, h']),
       ← `(@[simp] public theorem $(sub `modifyU_eq) (a : $id) (i : USize) (f : $ty → $ty) :
             a.modifyU i f = a.modify i.toNat f := by
             simp [$(sub `modifyU):ident, $(sub `modify):ident]),
