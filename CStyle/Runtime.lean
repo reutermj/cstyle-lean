@@ -435,8 +435,9 @@ def fillOnes [CStorage σ] (st : σ) (offset width : Nat) : σ :=
 /-- The part of a struct's C test that sets each member's bits, and then all of them, in C and
 compares the bytes with Lean's `fillOnes` on zero storage. `members` are each member's name, the C
 statements that set its bits, and its bit offset and width. One generic function keeps the code
-generated per struct small. -/
-def cCheckStruct [CStorage σ] (cName : String) (zero : σ) (bytesOf : σ → List UInt8)
+generated per struct small. `nospecialize`: specializing it for each struct's storage cost more
+than the rest of the definition. -/
+@[nospecialize] def cCheckStruct [CStorage σ] (cName : String) (zero : σ) (bytesOf : σ → List UInt8)
     (members : List (String × String × Nat × Nat)) : String :=
   let block (what assign : String) (st : σ) : String :=
     s!"  \{

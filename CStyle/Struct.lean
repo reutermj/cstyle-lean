@@ -373,32 +373,13 @@ meta def extDecls (name : Ident) (gs : Array GMember) (storage : Term)
   else
     let dataSize := sub "storage_size"
     cmds := cmds ++ #[
-      ← `(public theorem $dataSize (s : $name) : s.storage.data.size = $sizeLit := by
-            have : 8 * s.storage.data.size = 8 * $sizeLit := s.wf.1
-            omega),
+      ← `(public theorem $dataSize (s : $name) : s.storage.data.size = $sizeLit :=
+            Nat.eq_of_mul_eq_mul_left (Nat.zero_lt_succ 7) s.wf.1),
       ← `(public instance : FaithfulCValue $name where
-        framed := mapValue_framed _ (arrayValue_framed _ FramedCValue.framed $sizeLit (by decide)) _ _
-        roundTrip := by
-          intro σ _ _ st o v hb
-          show (CCast.cast (ByteArray.mk ((arrayValue (inferInstance : CValue UInt8) $sizeLit).read
-            ((arrayValue (inferInstance : CValue UInt8) $sizeLit).write st o v.storage.data) o)) : $name) = v
-          rw [arrayValue_read_write _ FramedCValue.framed LawfulCValue.roundTrip $sizeLit st o _
-            ($dataSize v) hb]
-          exact $castSelf v.storage v.wf
-        zeroCanon := by
-          intro σ _ _ st o hb hz
-          have hread := bytes_read_zero st o $sizeLit hb hz
-          show (arrayValue (inferInstance : CValue UInt8) $sizeLit).write st o (CCast.cast (ByteArray.mk
-            ((arrayValue (inferInstance : CValue UInt8) $sizeLit).read st o)) : $name).storage.data = st
-          rw [hread, show ByteArray.mk (zeroBytes $sizeLit).data = zeroBytes $sizeLit from rfl,
-            $castSelf:ident _ $wfZero]
-          show (arrayValue (inferInstance : CValue UInt8) $sizeLit).write st o (zeroBytes $sizeLit).data = st
-          rw [← hread]
-          have hbits : CValue.bits $name = $sizeLit * 8 := rfl
-          exact array_canon FramedCValue.framed $sizeLit st o (by omega) fun e he =>
-            have := elem_le $sizeLit 8 e he
-            FaithfulCValue.zeroCanon st (o + e * 8) (by have : CValue.bits UInt8 = 8 := rfl; omega)
-              (fun j h1 h2 => hz j (by omega) (by have : CValue.bits UInt8 = 8 := rfl; omega)))]
+        framed := bytes_framed $sizeLit rfl _ _
+        roundTrip := bytes_roundTrip $sizeLit _ _ $dataSize fun s => $castSelf s.storage s.wf
+        zeroCanon := bytes_zeroCanon $sizeLit _ _
+          (congrArg (fun s : $name => s.storage.data) ($castSelf _ $wfZero)))]
   return (before, cmds)
 
 /-- `S.cast_self : (CCast.cast x : S) = ⟨x, h⟩`: converting well-formed storage gives it back.
@@ -414,6 +395,7 @@ meta def addCastSelf (self : Name) (gs : Array GMember) : TermElabM Unit := do
     -- Conversion is `default |>.modify_m0 (fun _ => ...) |>.modify_m1 ...`; collect the struct
     -- before each step and its function.
     let mut e ← whnfI cast
+    if let some unfolded ← unfoldDefinition? e then e := unfolded.headBeta
     let mut steps : Array (Expr × Expr) := #[]
     for g in gs.reverse do
       unless e.isAppOfArity (n s!"modify_{g.m.name}") 2 do
@@ -1082,7 +1064,8 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   let (layout, members) ← cLayout packed fields self selfNames
   -- A member's getter `S.x` would collide with these declarations of the struct's own.
   let reserved := ["storage", "wf", "mk", "WF", "InMember", "ext", "ext_iff", "cast_self",
-    "storage_ext", "storage_size", "cap_zero", "wf_zero", "cLayout", "cDecl", "cCheck", "cBytes"]
+    "storage_ext", "storage_size", "cap_zero", "wf_zero", "cLayout", "cDecl", "cCheck", "cBytes",
+    "ofRaw"]
   for m in layout.members do
     if reserved.contains m.name then
       throwErrorAt name "member `{m.name}` of `{name.getId}` has a name CStyle uses for the struct's own declarations; rename the member"
@@ -1193,7 +1176,12 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   let rawI := mkIdent `raw
   cmds := cmds ++ #[
     ← `(public instance : CCast $name $storage := ⟨fun s => s.storage⟩),
-    ← `(public instance : CCast $storage $name := ⟨fun $rawI:ident => $(← fromRaw rawI)⟩)]
+    -- `noinline`, so the conversion is compiled here once rather than again in every function
+    -- that inlines the instance, such as the `CValue` decoder.
+    ← `(/-- Raw storage as a `$name`: each member copied, which clears padding and makes members
+        canonical. -/
+        @[expose, noinline] public def $(sub "ofRaw") ($rawI : $storage) : $name := $(← fromRaw rawI)),
+    ← `(public instance : CCast $storage $name := ⟨$(sub "ofRaw")⟩)]
   if small then
     cmds := cmds ++ #[
       ← `(public instance : CValue $name :=

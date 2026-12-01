@@ -1508,6 +1508,39 @@ theorem canon_known_elem {c : CValue α} (h : c.AlwaysCanon) {st : σ} {cap w : 
 
 end Known
 
+
+/-! A struct over 8 bytes is a `ByteArray` of `n` bytes, stored as `mapValue` of its bytes. These
+prove its `FaithfulCValue` instance once, from the struct's own `storage_size` and `cast_self`. -/
+
+theorem bytes_framed {S : Type} (n : Nat) (hn : Nat.ble 1 n = true) (to : S → Array UInt8)
+    (of : Array UInt8 → S) : (mapValue (arrayValue (inferInstance : CValue UInt8) n) to of).Framed :=
+  mapValue_framed _ (arrayValue_framed _ FramedCValue.framed n (Nat.le_of_ble_eq_true hn)) _ _
+
+theorem bytes_roundTrip {S : Type} (n : Nat) (to : S → Array UInt8) (of : Array UInt8 → S)
+    (hsize : ∀ s, (to s).size = n) (hof : ∀ s, of (to s) = s) :
+    (mapValue (arrayValue (inferInstance : CValue UInt8) n) to of).RoundTrip := by
+  intro σ _ _ st o v hb
+  show of ((arrayValue (inferInstance : CValue UInt8) n).read
+    ((arrayValue (inferInstance : CValue UInt8) n).write st o (to v)) o) = v
+  rw [arrayValue_read_write _ FramedCValue.framed LawfulCValue.roundTrip n st o _ (hsize v) hb]
+  exact hof v
+
+theorem bytes_zeroCanon {S : Type} (n : Nat) (to : S → Array UInt8) (of : Array UInt8 → S)
+    (hzero : to (of (zeroBytes n).data) = (zeroBytes n).data) :
+    (mapValue (arrayValue (inferInstance : CValue UInt8) n) to of).ZeroCanon := by
+  intro σ _ _ st o hb hz
+  have hb' : o + n * 8 ≤ capacity st := hb
+  have hz' : AllZero st o (n * 8) := hz
+  have hread := bytes_read_zero st o n hb' hz'
+  show (arrayValue (inferInstance : CValue UInt8) n).write st o
+    (to (of ((arrayValue (inferInstance : CValue UInt8) n).read st o))) = st
+  rw [hread, hzero, ← hread]
+  exact array_canon FramedCValue.framed n st o (by have : CValue.bits UInt8 = 8 := rfl; omega)
+    fun e he =>
+      have := elem_le n 8 e he
+      FaithfulCValue.zeroCanon st (o + e * 8) (by have : CValue.bits UInt8 = 8 := rfl; omega)
+        (fun j h1 h2 => hz' j (by omega) (by have : CValue.bits UInt8 = 8 := rfl; omega))
+
 end CStyle
 
 end
