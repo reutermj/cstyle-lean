@@ -148,8 +148,13 @@ cstyle_c_structs(
 
 ## How it differs from C
 
-- **Values, not pointers.** Structs and arrays are values: a function that changes a parameter
-  changes its own copy and must return it. There are no pointers yet.
+- **Pointers are references.** A `T *p` or `T a[]` parameter that the function writes through
+  (`p->x = …`, `*p = …`, `a[i] = …`) is returned along with the function's result, as
+  `(result, (p, …))`, and a call passing `&v`, `&s.points[i]` or an array writes the new value
+  back, in place when nothing else holds it. Pointers cannot be stored, returned or compared, there
+  is no `NULL` or pointer arithmetic, and a call passing references must be a statement, an
+  assignment, an initializer or a `return`. Arrays are passed by reference, as in C; one passed on
+  to another call counts as written.
 - **Pure functions.** There is no I/O and no global mutable state.
 - **No implicit conversions.** Mixing `uint32_t` and `uint64_t` needs a cast.
 - **Defined overflow.** Every integer operation wraps, including signed ones, and division by
@@ -158,7 +163,7 @@ cstyle_c_structs(
 - **`(x) - y`** is a subtraction when `x` is a variable and a cast of `-y` when `x` names a type,
   as in C; elaboration decides, since the parser cannot.
 - **Unsupported:** integer literal suffixes (`1u`), character and string literals, `sizeof`,
-  unions, and calls used as statements.
+  unions.
 
 ## Proofs
 

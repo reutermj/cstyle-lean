@@ -37,6 +37,7 @@ build_test(
     name = "basics_test",
     targets = [
         ":Basics",
+        ":Pointers",
         ":Typedefs",
     ],
 )
@@ -95,4 +96,19 @@ cstyle_c_structs(
         "Ctrl",
         "Shape",
     ],
+)
+
+lean_module(
+    name = "Pointers",
+    src = "Pointers.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Pointers",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
 )
