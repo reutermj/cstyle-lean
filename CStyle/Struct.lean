@@ -1451,7 +1451,7 @@ meta partial def writeThrough (p : Expr) (α : Expr) (steps : List Step) (g : Te
     let inner ← elabTerm (← `((($val).read ($mem).bytes $off))) none
     let some w ← memoryWrite? inner rest g | throwError "cannot assign through a scalar member"
     return w
-  let write ← `(fun m => Mem.mk (($val).write m.bytes $off ($g (($val).read m.bytes $off))))
+  let write ← `(fun m => { m with bytes := ($val).write m.bytes $off ($g (($val).read m.bytes $off)) })
   match ← place.guard? with
   | some gd => `(fun m => if $gd then $write m else m)
   | none => return write

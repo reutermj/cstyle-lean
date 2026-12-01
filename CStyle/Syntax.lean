@@ -219,7 +219,10 @@ syntax (name := cHCall) "c_hcall%" ident term:max* : term
   let call ← if args.isEmpty then pure (f : Term) else `($f $args*)
   let term ← match f.getId with
     | `malloc => `(Mem.alloc (CIndex.toNat $(args[0]!)))
-    | `free => `((pure () : StateM Mem Unit))
+    | `free =>
+      -- `free(NULL)` does nothing, and `NULL` alone does not say what it points to.
+      if args[0]!.raw.isIdent && args[0]!.raw.getId.eraseMacroScopes == `NULL then `((pure () : StateM Mem Unit))
+      else `(Mem.free $(args[0]!))
     | _ =>
       let isHeap ← try
           let n ← Lean.Elab.realizeGlobalConstNoOverloadWithInfo f

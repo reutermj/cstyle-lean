@@ -58,3 +58,43 @@ open CStyle
 theorem load_store (m : Mem) (p : Ptr `u32) (v : u32) (h : 8 * p.addr.toNat + 32 ≤ 8 * m.bytes.size) :
     (m.store p v).load p = v :=
   Mem.read_write m _ v h
+
+/-! `free` returns a block for `malloc` to reuse, zeroed. -/
+
+heap bool reuses() {
+  u32 *a = malloc(sizeof(u32) * 4);
+  a[1] = 9;
+  free(a);
+  u32 *b = malloc(sizeof(u32) * 2);
+  return a == b && b[1] == 0;
+}
+
+heap u32 churn() {
+  u32 sum = 0;
+  for (u32 i = 0; i < 100; i++) {
+    u32 *p = malloc(sizeof(u32) * 16);
+    p[15] = i;
+    sum += p[15];
+    free(p);
+  }
+  return sum;
+}
+
+-- Freed neighbours merge, so a block as large as both fits where they were.
+heap bool merges() {
+  u32 *a = malloc(16);
+  u32 *b = malloc(16);
+  u32 *c = malloc(16);
+  free(a);
+  free(b);
+  u32 *d = malloc(40);
+  free(c);
+  free(NULL);
+  return a == d;
+}
+
+#guard Mem.run reuses
+#guard Mem.run churn == 4950
+#guard Mem.run merges
+-- 100 rounds of `malloc` and `free` use one block.
+#guard ((churn.run Mem.empty).2.bytes.size) ≤ 8 + 8 + 64

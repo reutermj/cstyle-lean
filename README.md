@@ -205,9 +205,15 @@ heap Node *push(Node *head, int32_t v) {
 
 `CStyle.Mem.run f` runs a `heap` function on empty memory. Values are stored with the same
 `CValue` encodings as struct members, so `Mem.read_write` and `Mem.read_write_disjoint` (what is
-stored is loaded back; stores elsewhere leave it) follow from the storage laws. `free` does not
-reclaim memory, address 0 is never allocated, and reading or writing past the end of memory reads
-zero or does nothing rather than corrupting it.
+stored is loaded back; stores elsewhere leave it) follow from the storage laws. Address 0 is never
+allocated, and reading or writing past the end of memory reads zero or does nothing rather than
+corrupting it.
+
+`malloc` returns zeroed, 8-byte aligned memory after an 8-byte header holding the block's size.
+`free` puts the block on a free list, merged with free neighbours, and `malloc` reuses the first
+free block that fits before growing memory, so a loop that allocates and frees stays in one block.
+`free(NULL)` does nothing; freeing a pointer that is not an allocated block, or freeing twice, is
+ignored rather than corrupting the free list.
 
 ## How it differs from C
 
