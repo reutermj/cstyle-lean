@@ -26,7 +26,14 @@ abbrev double := Float
 
 /-- `strlen(s)`: the number of elements of `s` before its first zero, or all of them. -/
 def strlen [BEq α] [OfNat α 0] (s : Array α) : size_t :=
-  ((s.findIdx? (· == 0)).getD s.size).toUSize
+  go 0
+where
+  -- A loop over the elements, which compiles to one; `findIdx?` would allocate its `Option`.
+  go (i : Nat) : size_t :=
+    if h : i < s.size then
+      if s[i] == 0 then i.toUSize else go (i + 1)
+    else s.size.toUSize
+  termination_by s.size - i
 
 namespace CStyle
 
