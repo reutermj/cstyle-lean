@@ -144,6 +144,24 @@ meta def pointerType (t : TSyntax `ctype) (self : Name) (selfNames : List Name) 
   return { name := ptrToPrefix ++ target, bits := 64, align := if packed then 1 else 8,
            cType := s!"{cTarget} *", isInteger := false }
 
+/-- An array member's length: a number, or an expression over `const`s such as `N * 2`. Lean
+computes it by reduction, so it cannot involve `size_t`, whose width depends on the platform. -/
+meta def arrayLength (n : TSyntax `cexpr) : CommandElabM Nat := do
+  let k ← match n.raw[0].isNatLit? with
+    | some k => pure k
+    | none =>
+      let t ← liftMacroM <| transExpr n
+      liftTermElabM do
+        let e ← elabTermEnsuringType (← `((CIndex.toNat $t : Nat))) (some (mkConst ``Nat))
+        synthesizeSyntheticMVarsNoPostponing
+        let r ← withTransparency .all <| whnf (← instantiateMVars e)
+        let some k := r.rawNatLit? <|> r.nat?
+          | throwErrorAt n "an array member's length must be a constant Lean can compute: a \
+              number, or an expression over fixed-width integer `const`s"
+        pure k
+  if k == 0 then throwErrorAt n "an array member's length must be positive"
+  return k
+
 /-- Places members as Clang and GCC do on System V targets: members are aligned to their type's
 alignment, a bit field moves to the next unit of its declared type rather than cross it, a named
 bit field aligns the struct like its type does, and the size is rounded up to the alignment. In a
@@ -181,9 +199,7 @@ meta def cLayout (packed : Bool) (fields : Array Field) (self : Name := .anonymo
     | none =>
       let some x := f.name | throwErrorAt f.ref "a member needs a name"
       let count ← f.size.mapM fun
-        | some n => match n.raw[0].isNatLit? with
-          | some n => pure n
-          | none => throwErrorAt n "an array member's length must be a number"
+        | some n => arrayLength n
         | none => throwErrorAt f.ref
             "a struct with C's layout has a fixed size; use a `lean struct` for a growable array"
       offset := alignUp offset (8 * unitAlign)

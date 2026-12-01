@@ -114,3 +114,23 @@ theorem sample_eq_iff (a b : Sample) :
 theorem load_store_double (m : Mem) (p : Ptr `double) (v : double)
     (h : 8 * p.addr.toNat + 64 ≤ 8 * m.bytes.size) : (m.store p v).load p = v :=
   Mem.read_write m _ v h
+
+-- Array lengths can be expressions over constants.
+const int32_t ROWS = 2;
+const uint32_t COLS = 3;
+
+struct Grid {
+  uint8_t cells[ROWS * 3];
+  uint16_t tags[COLS + 1];
+};
+
+static int grid_sum() {
+  struct Grid g = {};
+  g.cells[5] = 7;
+  g.tags[3] = 9;
+  return (int)g.cells[5] + (int)g.tags[3];
+}
+
+#guard grid_sum == 16
+
+theorem grid_cells_size (g : Grid) : g.cells.size = 6 := by simp

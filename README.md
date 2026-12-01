@@ -95,7 +95,8 @@ targets: Linux and macOS on x86-64 and ARM64. `packed struct` is GCC's `__attrib
 - In a packed struct everything is byte aligned and bit fields pack back to back.
 
 Members can be integers, `bool`, `float`, `double`, `size_t`, enums, other `struct`s and
-fixed-size arrays of these. Every member is zero until set.
+fixed-size arrays of these. An array's length is a number or an expression over fixed-width
+integer `const`s, such as `uint8_t cells[ROWS * COLS];`. Every member is zero until set.
 
 Up to 8 bytes, a struct is a single `uint8_t`…`uint64_t` holding its bytes, a plain integer at run
 time: no heap allocation and no reference counting. A larger struct is one `ByteArray` of exactly
@@ -107,7 +108,7 @@ as in `struct Point p = poly.points[i];`, copies it, as C does.
 Casts convert to and from the raw integer or bytes, e.g. `(uint32_t)h` or
 `(struct Frame)bytes`, and clear padding bits.
 
-Not supported yet: zero-width bit fields, and array lengths other than number literals.
+Not supported yet: zero-width bit fields.
 
 ### `lean struct`: a Lean structure
 

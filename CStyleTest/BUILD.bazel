@@ -177,6 +177,7 @@ cstyle_c_structs(
         "Buffer",
         "Sample",
         "Batch",
+        "Grid",
     ],
 )
 
