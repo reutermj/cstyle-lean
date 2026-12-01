@@ -16,9 +16,10 @@ published). A ratio is the fork's after the change unless noted.
 | 4 | Contification: a local function whose calls all continue with the same join point becomes a join point | code after an `if` in a loop is a lifted function returning an allocated `ForInStep` | collatz 33 → 1.0, bool_logic 47 → 1.3 | 7328bde603 |
 | 5 | Fold `IntN.ofNat`/`IntN.neg` of literals in the mono phase | signed and enum constants are lazily initialized globals, invisible to the C compiler | enum_state 146 → 3.0 | cc858ea466 |
 | 6 | Hoist loop-invariant calls: a call at the top of each iteration whose arguments never change runs once | `i < strlen(s)` recomputed per iteration (C hoists it) | strings 362 → 12.9 | 91d0aaa3e1 |
-| 7 | Return tuples of scalars unboxed (`Lean.Compiler.UnboxedWords2..8`) | a loop's exit state, or a function's out-parameters, returned as a heap tuple of boxed scalars | out_params 38 → 1.2 | 91d0aaa3e1 |
+| 7 | Return tuples of scalars unboxed (first as words, `UnboxedWords2..8`; now 15's typed tuples) | a loop's exit state, or a function's out-parameters, returned as a heap tuple of boxed scalars | out_params 38 → 1.2 | 91d0aaa3e1 |
 | 8 | Build `Float.ofBits` of a literal in place instead of extracting it as a closed term | each use of a float constant loads a global through a once-check | float_poly 18 → 1.0 | d7d92695b5 |
 | 9 | `@[unboxed_array]`: fixed-size arrays of scalars as values of their elements' bytes, written in place (see below) | a C array is a heap array of boxed elements | array_u64 33 → 4.2, array_u32 20 → 8.5, array_double 4.6 → 2.3 | ef56102ac0 |
+| 15 | Return tuples of scalars and unboxed values in `Lean.Compiler.UnboxedTuple2..8`, laid out from their fields' types; extract struct-typed closed terms other than constructors (see below) | a loop carrying an unboxed array or struct exits through a heap tuple, boxing the value | matmul4 35 → 27, sort 5.8 → 3.5, struct_mixed 2.8 → 1.5, struct_arraymember 9.2 → 7.0 (fork before → after) | 25c719d0d2 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
 `compiler.flattenResult`. The fork builds stage2 and passes Lean's test suite (except
@@ -77,7 +78,8 @@ on every write (they cost three copies each at first, 26× slower than an `Array
   parameter.
 
 A 2 KB `uint64_t` array updated in a loop: 2190 ms as an `Array`, 316 ms unboxed, 75 ms in C. The
-rest is mostly the loop's exit (see 15) and `Nat` index conversions.
+rest is not the loop's exit, which 15 made unboxed without changing the array kernels, but the
+index: see 16.
 
 CStyle uses them for local arrays of scalars, declaring a structure per element type and length a
 module uses, and indexes them with `USize` when the C index is `uint8_t` … `uint32_t` or `size_t`
@@ -131,17 +133,41 @@ square roots at once).
 (`static`) instead of `LEAN_EXPORT`, so Clang inlines them, or compile a recursive function called
 once into its caller as a local loop.
 
-### 15. Unboxed tuples of values
+### 15. Unboxed tuples of values (done for results, 25c719d0d2)
 
-**Gap.** Change 7 returns a tuple of scalars unboxed, but a loop whose state includes an unboxed
-struct or array, such as `(a, i)` for a loop over an array, still exits by building a heap tuple
-with the struct boxed into it: for the 2 KB array loop above, two 2 KB copies and three allocations
-each time the loop runs.
+**Gap.** Change 7 returned a tuple of scalars unboxed, as words, but a loop whose state included an
+unboxed struct or array, such as `(a, i)` for a loop over an array, still exited by building a heap
+tuple with the value boxed into it.
 
-**Change.** Represent `Prod`/`MProd` of scalars and unboxed values as an unboxed struct of their
-fields wherever they appear, not only as results. The fork's types are lowered by name, one
-representation per type; this needs a representation per instantiation (`Prod UInt32 S` and
-`Prod Nat Nat` differ), computed from the type arguments in the mono phase.
+**Change made.** `Lean.Compiler.UnboxedTuple2..8 (α β …)` are structures declared in `Init` (the
+compiler cannot declare types while compiling). Their representation is computed per instantiation
+from the type arguments: a C struct of the fields at their alignments when every field is a scalar
+or unboxed value, else an object. A function whose result is nested `Prod`/`MProd` of such values
+returns them in one, of any of their types, with no conversion to words. What it took:
+- Tuples over 1023 bytes stay boxed: a tuple is boxed, and kept by the interpreter, as a constructor
+  object, whose scalars the runtime limits to `LEAN_MAX_CTOR_SCALARS_SIZE`.
+- The interpreter keeps an unboxed array as a byte array object, not constructor scalars, so it
+  copies arrays in and out of tuples with two runtime functions (`lean_uarr_of_scalars`,
+  `lean_uarr_write_scalars`).
+- Struct-typed closed terms were never extracted, on the theory that a struct is cheaper to build
+  than to read. Once a loop returned its arrays unboxed, specialization copied matmul4's whole
+  initialization loop into its innermost loop (339× C). Now only constructors and projections stay
+  in place; other struct constants are globals read through `lean_struct_once`.
+
+**Still missing.** Tuples are unboxed only as results. A `Prod` passed as an argument or stored is
+flattened (3) or stays an object; unboxing it wherever it appears needs the same per-instantiation
+representation for `Prod` itself, which every pattern match and projection on it would follow.
+
+### 16. Index checks without a `Nat` fallback
+
+**Gap.** Reading `a[i]` with a `USize` index compiles to the in-place read when `i < n` and,
+otherwise, to `Array`'s out-of-bounds path: the index converted to a `Nat`, the whole array rebuilt
+as an `Array` (`lean_uarr_to_array`), and `lean_array_get` returning the default. The path never
+runs in a correct program, but it sits in every loop body, keeps the array's bytes escaping, and
+stops Clang from keeping elements in registers. The array kernels stay 4–9× C.
+
+**Change.** Give `[unboxed_array]` element access its own out-of-bounds path, the element type's
+default read without converting anything, or none when the index is proved in bounds.
 
 ## Structural limits
 
@@ -153,15 +179,15 @@ semantics that only proofs can remove.
 a structure, tuple, array, `Option` or inductive is a reference-counted heap object, and every
 scalar inside one is boxed (a separate heap object for `UInt64`, `Float`, `USize`). CStyle can
 choose which Lean type a C type becomes, but every choice other than a single scalar allocates.
-Only the compiler can keep a value on the stack (1, 7, 9; still missing: tuples holding values
-(15), sum types (10, 11)).
+Only the compiler can keep a value on the stack (1, 7, 9, 15 for results; still missing: tuples
+anywhere else (15), sum types (10, 11)).
 
 **Types are lowered by name, not by instantiation.** The compiler gives each type name one
 representation, so `Prod UInt32 UInt32` cannot be a value while `Prod Nat Nat` stays an object, and
 the mono phase erases numeric type arguments, so `FixedArray UInt32 256` cannot carry its length.
-CStyle works around the second by declaring a type per array length; the first needs
-per-instantiation representations (15). Compilation also cannot declare new types, which is why
-unboxed results use the fixed `UnboxedWords2..8`.
+CStyle works around the second by declaring a type per array length; 15 gives `UnboxedTuple2..8`
+a representation per instantiation, which `Prod` itself would need too. Compilation also cannot
+declare new types, which is why unboxed results use the fixed `UnboxedTuple2..8`.
 
 **Purity: no mutation, so values are copied unless the compiler proves otherwise.** C mutates in
 place and passes pointers; Lean returns new values. In-place update then depends on the compiler:
