@@ -193,6 +193,46 @@ syntax (name := cFloatLit) "c_flit%" scientific : term
       return mkApp (mkConst ``Float32.ofBits) (toExpr bits)
   Lean.Elab.Term.elabTermEnsuringType stx[1] expected?
 
+/-- `c_ilit% n`, `c_ilit% -n`: an integer literal. Where the context expects a signed type it is the
+literal's two's complement bits as that type's unsigned one, `Int32.ofUInt32 (n : UInt32)`, which
+the compiler represents as the unsigned type: a constant, where `(n : Int32)` would be a call to
+`Int32.ofNat` computed once at startup and read through a check at each use. -/
+syntax (name := cIntLit) "c_ilit%" ("-")? num : term
+
+@[term_elab cIntLit] meta def elabCIntLit : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let neg := stx[1].getNumArgs > 0
+  let n := stx[2].isNatLit?.getD 0
+  if let some ty ← Lean.Elab.Term.tryPostponeIfHasMVars? expected? then
+    let ty ← Lean.Meta.whnfR ty
+    let signed : List (Name × Name × Name × Nat) := [
+      (``Int8, ``Int8.ofUInt8, ``UInt8, 8), (``Int16, ``Int16.ofUInt16, ``UInt16, 16),
+      (``Int32, ``Int32.ofUInt32, ``UInt32, 32), (``Int64, ``Int64.ofUInt64, ``UInt64, 64)]
+    if let some (_, ctor, unsigned, bits) := signed.find? (ty.isConstOf ·.1) then
+      let bits := if neg then (2 ^ bits - n % 2 ^ bits) % 2 ^ bits else n % 2 ^ bits
+      let lit ← Lean.Elab.Term.elabTermEnsuringType (Lean.Syntax.mkNumLit (toString bits))
+        (some (mkConst unsigned))
+      return mkApp (mkConst ctor) lit
+  let lit := Lean.Syntax.mkNumLit (toString n)
+  if neg then Lean.Elab.Term.elabTermEnsuringType (← `(-$lit)) expected?
+  else Lean.Elab.Term.elabTermEnsuringType lit expected?
+
+/-- `c_enumval% e`: the value of an enumerator, `e : int32_t`, computed when elaborating, as a
+literal (see `c_ilit%`): `RUNNING = IDLE + 1` would otherwise be computed at startup and read
+through a check at each use. -/
+syntax (name := cEnumVal) "c_enumval%" term:max : term
+
+@[term_elab cEnumVal] meta def elabCEnumVal : Lean.Elab.Term.TermElab := fun stx _ => do
+  let e ← Lean.Elab.Term.elabTermEnsuringType stx[1] (some (mkConst ``Int32))
+  Lean.Elab.Term.synthesizeSyntheticMVarsNoPostponing
+  let bits ← Lean.Meta.withTransparency .all <|
+    Lean.Meta.whnf (mkApp (mkConst ``UInt32.toNat) (mkApp (mkConst ``Int32.toUInt32) (← instantiateMVars e)))
+  match bits.rawNatLit? <|> bits.nat? with
+  | some k =>
+    let lit ← Lean.Elab.Term.elabTermEnsuringType (Lean.Syntax.mkNumLit (toString k))
+      (some (mkConst ``UInt32))
+    return mkApp (mkConst ``Int32.ofUInt32) lit
+  | none => return e
+
 /-- `c_dinit% [x := v, ...]`: the value of the type the context expects, zero but for the members
 given, as in a nested designated initializer. -/
 syntax (name := cDInit) "c_dinit%" "[" (ident " := " term),* "]" : term
@@ -564,7 +604,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     -- `s.a.b` is one identifier; as a path it reads `b` where it is, not through a copy of `a`.
     else if raw[0].getId.components.length > 1 then `(c_path% $(⟨raw[0]⟩))
     else return ⟨raw[0]⟩
-  | ``eNum => return ⟨raw[0]⟩
+  | ``eNum => `(c_ilit% $(⟨raw[0]⟩):num)
   | ``eSci => `(c_flit% $(⟨raw[0]⟩))
   | ``eSuffixed =>
     let ty := match raw[1].getId.toString.toLower with
@@ -615,7 +655,9 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
       `(c_first% $cast $difference)
     else
       return cast
-  | ``eNeg => `(-$(← transExpr ⟨raw[1]⟩))
+  | ``eNeg =>
+    if raw[1].isOfKind ``eNum then `(c_ilit% - $(⟨raw[1][0]⟩):num)
+    else `(-$(← transExpr ⟨raw[1]⟩))
   | ``eNot => `(!$(← transCond ⟨raw[1]⟩))
   | ``eCompl => `(~~~$(← transExpr ⟨raw[1]⟩))
   | ``eCond =>
@@ -1323,7 +1365,7 @@ meta def transEnum (name : Ident) (items : Array Syntax) :
     let value ← match optional? item[1] with
       | some _ => transExpr ⟨item[1][1]⟩
       | none => pure next
-    cmds := cmds.push (← `(command| public abbrev $x : $name := $value))
+    cmds := cmds.push (← `(command| public abbrev $x : $name := c_enumval% ($value)))
     next ← `($x + 1)
   return cmds
 
