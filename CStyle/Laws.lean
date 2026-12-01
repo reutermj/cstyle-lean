@@ -1541,6 +1541,48 @@ theorem bytes_zeroCanon {S : Type} (n : Nat) (to : S → Array UInt8) (of : Arra
       FaithfulCValue.zeroCanon st (o + e * 8) (by have : CValue.bits UInt8 = 8 := rfl; omega)
         (fun j h1 h2 => hz' j (by omega) (by have : CValue.bits UInt8 = 8 := rfl; omega))
 
+
+/-! A struct of up to 8 bytes is a `uint8_t`..`uint64_t` `τ`, stored as `bitsValue` of its bits.
+These prove its `FaithfulCValue` instance once. -/
+
+theorem ofBits_toBits_UInt8 (x : UInt8) : (CBitField.ofBits 64 (CBitField.toBits x) : UInt8) = x := by
+  simp [CBitField.toBits, CBitField.ofBits]
+theorem ofBits_toBits_UInt16 (x : UInt16) : (CBitField.ofBits 64 (CBitField.toBits x) : UInt16) = x := by
+  simp [CBitField.toBits, CBitField.ofBits]
+theorem ofBits_toBits_UInt32 (x : UInt32) : (CBitField.ofBits 64 (CBitField.toBits x) : UInt32) = x := by
+  simp [CBitField.toBits, CBitField.ofBits]
+theorem ofBits_toBits_UInt64 (x : UInt64) : (CBitField.ofBits 64 (CBitField.toBits x) : UInt64) = x := by
+  simp [CBitField.toBits, CBitField.ofBits]
+
+/-- Bit `j` at or past `b` is outside a member that ends by `b`. -/
+theorem not_in_of_ge {b j o w : Nat} (hj : b ≤ j) (h : Nat.ble (o + w) b = true)
+    (hm : o ≤ j ∧ j < o + w) : False := by
+  have := Nat.le_of_ble_eq_true h; omega
+
+theorem word_roundTrip {S τ : Type} [CBitField τ] (b : Nat) (h0 : Nat.ble 1 b = true)
+    (h64 : Nat.ble b 64 = true) (get : S → τ) (of : τ → S)
+    (hlow : ∀ s, CBitField.toBits (get s) &&& lowBits b.toUInt64 = CBitField.toBits (get s))
+    (hbits : ∀ x : τ, (CBitField.ofBits 64 (CBitField.toBits x) : τ) = x)
+    (hof : ∀ s, of (get s) = s) :
+    (bitsValue b (fun s => CBitField.toBits (get s)) (fun x => of (CBitField.ofBits 64 x))).RoundTrip := by
+  intro σ _ _ st o v hb
+  show of (CBitField.ofBits 64 (CStorage.readBits (CStorage.writeBits st o b
+    (CBitField.toBits (get v))) o b)) = v
+  rw [LawfulCStorage.readBits_writeBits_same st o b _ (Nat.le_of_ble_eq_true h0)
+    (Nat.le_of_ble_eq_true h64) hb, hlow v, hbits]
+  exact hof v
+
+theorem word_zeroCanon {S τ : Type} [CBitField τ] (b : Nat) (h0 : Nat.ble 1 b = true)
+    (h64 : Nat.ble b 64 = true) (get : S → τ) (of : τ → S)
+    (hzero : CBitField.toBits (get (of (CBitField.ofBits 64 0))) = 0) :
+    (bitsValue b (fun s => CBitField.toBits (get s)) (fun x => of (CBitField.ofBits 64 x))).ZeroCanon := by
+  intro σ _ _ st o hb hz
+  show CStorage.writeBits st o b (CBitField.toBits (get (of (CBitField.ofBits 64
+    (CStorage.readBits st o b))))) = st
+  rw [readBits_eq_zero st o b (Nat.le_of_ble_eq_true h64) hb hz, hzero]
+  exact writeBits_of_allZero st o b 0 (Nat.le_of_ble_eq_true h0) (Nat.le_of_ble_eq_true h64) hb
+    (by simp) hz
+
 end CStyle
 
 end

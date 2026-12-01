@@ -319,9 +319,8 @@ meta def conjParts (h : Ident) (n : Nat) : CommandElabM (Array Term) := do
   return out
 
 /-- Extensionality, and the facts that make the struct a faithful member of other structs. -/
-meta def extDecls (name : Ident) (gs : Array GMember) (storage : Term)
-    (wfZero : Ident) (small : Bool) (sizeLit bitsLit : NumLit)
-    (backingLean : String) (inMemberName : Ident) :
+meta def extDecls (name : Ident) (gs : Array GMember)
+    (wfZero : Ident) (small : Bool) (sizeLit bitsLit : NumLit) (backingLean : String) :
     CommandElabM (Array (TSyntax `command) × Array (TSyntax `command)) := do
   let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
   let storageExt := sub "storage_ext"
@@ -349,27 +348,20 @@ meta def extDecls (name : Ident) (gs : Array GMember) (storage : Term)
   cmds := #[]
   -- A faithful member of other structs.
   -- The invariant's padding part: its second conjunct, or the rest when there are no others.
-  let padOf ← if cgs.isEmpty then `(fun v => v.wf.2) else `(fun v => v.wf.2.1)
+  let v := mkIdent `v
+  let padOf ← if cgs.isEmpty then `(($v).wf.2) else `(($v).wf.2.1)
   if small then
     let low := mkCIdent (.str `CStyle s!"{backingLean}_low_of_padding")
+    let ofBitsToBits := mkCIdent (.str `CStyle s!"ofBits_toBits_{backingLean}")
+    let above := sub "above_not_inMember"
+    let le ← `(Nat.le_of_ble_eq_true rfl)
     cmds := cmds.push (← `(public instance : FaithfulCValue $name where
-        framed := bitsValue_framed $bitsLit _ _ (by decide) (by decide)
-        roundTrip := by
-          intro σ _ _ st o v hb
-          show (CCast.cast (CBitField.ofBits 64 (CStorage.readBits (CStorage.writeBits st o $bitsLit
-            (CBitField.toBits v.storage)) o $bitsLit) : $storage) : $name) = v
-          rw [LawfulCStorage.readBits_writeBits_same st o $bitsLit _ (by decide) (by decide) hb,
-            $low:ident v.storage $bitsLit (by decide) (fun j h1 h2 => $padOf v j h2 (by unfold $inMemberName:ident; omega)),
-            show (CBitField.ofBits 64 (CBitField.toBits v.storage) : $storage) = v.storage by
-              simp [CBitField.toBits, CBitField.ofBits]]
-          exact $castSelf v.storage v.wf
-        zeroCanon := by
-          intro σ _ _ st o hb hz
-          show CStorage.writeBits st o $bitsLit (CBitField.toBits (CCast.cast (CBitField.ofBits 64
-            (CStorage.readBits st o $bitsLit) : $storage) : $name).storage) = st
-          rw [readBits_eq_zero st o $bitsLit (by decide) hb hz,
-            show (CBitField.ofBits 64 (0 : UInt64) : $storage) = 0 from rfl, $castSelf:ident 0 $wfZero]
-          exact writeBits_of_allZero st o $bitsLit _ (by decide) (by decide) hb (by decide) hz))
+        framed := bitsValue_framed $bitsLit _ _ $le $le
+        roundTrip := word_roundTrip $bitsLit rfl rfl _ _
+          (fun ($v : $name) => $low:ident ($v).storage $bitsLit $le fun j h1 h2 => $padOf j h2 ($above j h1))
+          $ofBitsToBits fun (s : $name) => $castSelf s.storage s.wf
+        zeroCanon := word_zeroCanon $bitsLit rfl rfl _ _
+          (congrArg (fun s : $name => CBitField.toBits s.storage) ($castSelf 0 $wfZero))))
   else
     let dataSize := sub "storage_size"
     cmds := cmds ++ #[
@@ -1056,6 +1048,32 @@ meta def addStorageExt (self : Name) (gs : Array GMember) (cap : Nat) : TermElab
       let value ← mkLambdaFVars xs proof
       addDecl (.thmDecl { name := n "storage_ext", levelParams := [], type, value })
 
+/-- `S.above_not_inMember : ∀ j, b ≤ j → ¬ S.InMember j`: the bits of a struct of up to 8 bytes
+from its width `b` on lie in no member. Built as a term. -/
+meta def addAboveLemma (self : Name) (gs : Array GMember) (b : Nat) : TermElabM Unit := do
+  let n (suffix : String) : Name := self ++ .mkSimple suffix
+  let lit (k : Nat) : Expr := mkNatLit k
+  let refl := mkApp2 (Lean.mkConst ``Eq.refl [1]) (Lean.mkConst ``Bool) (Lean.mkConst ``Bool.true)
+  withLocalDeclD `j (Lean.mkConst ``Nat) fun j => do
+  withLocalDeclD `hj (← mkLe (lit b) j) fun hj => do
+    let inMemberJ := mkApp (Lean.mkConst (n "InMember")) j
+    let (disjuncts, lastDisjunct) ← inMemberDisjuncts inMemberJ
+    let outside (g : GMember) (hm : Expr) : MetaM Expr :=
+      appNamed ``not_in_of_ge [("b", ex (lit b)), ("j", ex j), ("o", ex (lit g.m.offset)),
+        ("w", ex (lit (memberBits g.m))), ("hj", ex hj), ("h", ex refl), ("hm", ex hm)]
+    let falseE := Lean.mkConst ``False
+    let some lastMember := gs.back? | throwError "a struct needs a member"
+    let mut proof ← withLocalDeclD `hm lastDisjunct fun hm => do
+      mkLambdaFVars #[hm] (← outside lastMember hm)
+    for ((a, b'), g) in disjuncts.reverse.zip gs.pop.reverse do
+      let rest := proof
+      proof ← withLocalDeclD `hm (mkApp2 (Lean.mkConst ``Or) a b') fun hm => do
+        let left ← withLocalDeclD `ha a fun ha => do mkLambdaFVars #[ha] (← outside g ha)
+        mkLambdaFVars #[hm] (mkApp6 (Lean.mkConst ``Or.elim) a b' falseE hm left rest)
+    let type ← mkForallFVars #[j, hj] (mkNot inMemberJ)
+    let value ← mkLambdaFVars #[j, hj] proof
+    addDecl (.thmDecl { name := n "above_not_inMember", levelParams := [], type, value })
+
 /-- The struct's definitions and proofs. -/
 meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     (typedef : Option (Option Ident) := none) : CommandElabM Unit := do
@@ -1065,7 +1083,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   -- A member's getter `S.x` would collide with these declarations of the struct's own.
   let reserved := ["storage", "wf", "mk", "WF", "InMember", "ext", "ext_iff", "cast_self",
     "storage_ext", "storage_size", "cap_zero", "wf_zero", "cLayout", "cDecl", "cCheck", "cBytes",
-    "ofRaw"]
+    "ofRaw", "above_not_inMember"]
   for m in layout.members do
     if reserved.contains m.name then
       throwErrorAt name "member `{m.name}` of `{name.getId}` has a name CStyle uses for the struct's own declarations; rename the member"
@@ -1201,11 +1219,13 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     addDisjointLemmas self gs cap
   cmds := #[]
   if allFaithful then
-    let (beforeCast, afterCast) ← extDecls name gs storage wfZero small sizeLit
-      bitsLit backingLean inMemberName
+    let (beforeCast, afterCast) ← extDecls name gs wfZero small sizeLit
+      bitsLit backingLean
     liftTermElabM <| addStorageExt self gs cap
     elabAll beforeCast
-    liftTermElabM <| addCastSelf self gs
+    liftTermElabM do
+      addCastSelf self gs
+      if small then addAboveLemma self gs (8 * size)
     cmds := cmds ++ afterCast
   let named := layout.members.map fun m => mkIdentFrom name (.mkSimple m.name)
   cmds := cmds.push (← liftMacroM <| structRepr name named)
