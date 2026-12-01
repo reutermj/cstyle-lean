@@ -389,8 +389,8 @@ Floats are proved about through Lean's model of them, which is their IEEE 754 bi
   `ByteArray`. Setting a member writes it in place when nothing else references the struct. An
   element of an array member is written in place; writing into a nested struct reads it, updates
   it and writes it back. In words, a member is read or written with a shift and a mask on the one
-  or two words it spans; a loop updating a 32-byte struct runs about 3.4 times as fast as in a
-  `ByteArray`.
+  or two words it spans, which at a constant offset compiles to a direct load or store of the
+  word; a loop updating a 32-byte struct runs about 15 times as fast as in a `ByteArray`.
 - A `lean struct` is a heap object per struct, plus one per nested `lean struct` or array.
 - `Array uint32_t` stores each element in its own machine word. Tighter arrays (`ByteArray`) are
   future work.
