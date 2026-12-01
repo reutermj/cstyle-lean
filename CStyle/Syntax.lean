@@ -129,10 +129,6 @@ syntax (name := dFun) (&"static")? (&"inline")? (&"heap")? ctype ("*")? ident "(
 syntax (name := dStruct) (&"packed" <|> &"lean")? &"struct" ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
-/-- `#define NAME value`: a constant. -/
--- `#define` as one token would not reach modules importing this one: tokens new in a module stay
--- private to it.
-syntax (name := dDefine) "#" noWs &"define" ident cexpr : cdecl
 syntax (name := dTypedef) &"typedef" ctype ident ";" : cdecl
 syntax (name := dTypedefStruct) &"typedef" (&"packed" <|> &"lean")? &"struct" (ident)? "{" cfield* "}"
   ident ";" : cdecl
@@ -1002,21 +998,6 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
       Macro.throwUnsupported
     let name : Ident := ⟨raw[7]⟩
     return (← transStruct name (raw[5].getArgs.map parseField)) ++ (← tagAlias raw[3] name)
-  | ``dDefine =>
-    let name : Ident := ⟨raw[2]⟩
-    -- An unsuffixed literal takes its type from where it is used, so the constant is a numeral of
-    -- any type.
-    let lit := raw[3]
-    let negated := lit.isOfKind ``eNeg && lit[1].isOfKind ``eNum
-    if lit.isOfKind ``eNum || lit.isOfKind ``eChar || negated then
-      let n : NumLit := ⟨(← transExpr ⟨if negated then lit[1] else lit⟩).raw⟩
-      if negated then
-        return #[← `(command| @[expose] public abbrev $name {α : Type} [OfNat α $n] [Neg α] : α := -$n)]
-      return #[← `(command| @[expose] public abbrev $name {α : Type} [OfNat α $n] : α := $n)]
-    if lit.isOfKind ``eSci then
-      let n : Term := ⟨lit[0]⟩
-      return #[← `(command| @[expose] public abbrev $name {α : Type} [OfScientific α] : α := $n)]
-    return #[← `(command| @[expose] public abbrev $name := $(← transExpr ⟨raw[3]⟩))]
   | ``dConst =>
     return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← transExpr ⟨raw[4]⟩))]
   | ``dFun => transFun raw

@@ -4,14 +4,11 @@ public import CStyle
 -- The `#guard`s run CStyle's runtime functions while this module compiles.
 meta import CStyle
 
-/-! Everyday C: integer type names, literal suffixes, character literals, `#define` and brace
-initializers. -/
+/-! Everyday C: integer type names, literal suffixes, character literals and brace initializers. -/
 
-#define WIDTH 640
-#define NEG -3
-#define HALF 0.5
-#define LETTER 'A'
-#define MASK (WIDTH - 1)
+const int32_t WIDTH = 640;
+const int32_t NEG = -3;
+const int32_t LETTER = 'A';
 
 struct Pixel {
   unsigned char r;
@@ -59,11 +56,9 @@ static float scale(float x) {
   return x * 1.5f;
 }
 
-static int defines() {
-  uint32_t w = WIDTH;
-  int n = NEG;
-  int l = LETTER;
-  return (int)w + n + l;
+static int constants() {
+  uint32_t w = (uint32_t)WIDTH;
+  return (int)w + NEG + LETTER;
 }
 
 #guard widen 21 == 42
@@ -71,6 +66,4 @@ static int defines() {
 #guard sum_mixed == 10 + 97 - 2 + 1
 #guard points == 1 + 2 + 0 + 5 + 30 + 4095 + 7 + 100
 #guard scale 2 == 3
-#guard defines == 640 - 3 + 65
-#guard (MASK : Nat) == 639
-#guard (HALF : Float) == 0.5
+#guard constants == 640 - 3 + 65
