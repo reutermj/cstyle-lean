@@ -18,6 +18,7 @@ published). A ratio is the fork's after the change unless noted.
 | 6 | Hoist loop-invariant calls: a call at the top of each iteration whose arguments never change runs once | `i < strlen(s)` recomputed per iteration (C hoists it) | strings 362 → 12.9 | 91d0aaa3e1 |
 | 7 | Return tuples of scalars unboxed (`Lean.Compiler.UnboxedWords2..8`) | a loop's exit state, or a function's out-parameters, returned as a heap tuple of boxed scalars | out_params 38 → 1.2 | 91d0aaa3e1 |
 | 8 | Build `Float.ofBits` of a literal in place instead of extracting it as a closed term | each use of a float constant loads a global through a once-check | float_poly 18 → 1.0 | d7d92695b5 |
+| 9 | `@[unboxed_array]`: fixed-size arrays of scalars as values of their elements' bytes, written in place (see below) | a C array is a heap array of boxed elements | a 2 KB `uint64_t` array loop: 29 → 4.2 (hand-written Lean; CStyle does not use it yet) | ef56102ac0 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
 `compiler.flattenResult`. The fork builds stage2 and passes Lean's test suite (except
@@ -44,7 +45,7 @@ Toolchain findings:
 
 ## Proposed
 
-### 9. Fixed-size arrays of scalars stored inline
+### 9. Fixed-size arrays of scalars stored inline (done, ef56102ac0)
 
 **Gap.** A C array `uint32_t a[256]` is a Lean `Array`: a heap object of boxed elements (a
 separate heap object each for `uint64_t` and `double`), with a conversion of each index to `Nat`,
@@ -61,21 +62,25 @@ proof that its size is a literal `n`, is a value of `n * sizeof(α)` bytes with 
 ```
 Its meaning is the `Array`, so proofs about it are proofs about arrays. The compiler:
 - lowers its type to a struct of `n * sizeof(α)` bytes, like `[unboxed_struct]`;
-- rewrites element reads and writes through the field, `a.data[i]!` and
-  `⟨a.data.set! i v, _⟩`, into intrinsics that load or store at `i * sizeof(α)`, with one bounds
-  check;
-- converts, where the field itself is used (passing `a.data` to a function taking an `Array`),
-  by copying the elements into a fresh `Array`, and the constructor by copying back, so every
-  program stays correct and only element access is fast;
-- in the interpreter, keeps the value as the constructor object of its bytes, as for
-  `[unboxed_struct]`, with runtime functions for the intrinsics.
+- rewrites element reads and writes through the field (`Array.getInternal`/`uget`/`set`/`uset` of
+  `a.data`, and `a.data.size`) into a load or store at `i * sizeof(α)`;
+- converts, where the field itself is used, by copying the elements into a fresh `Array`, and
+  the constructor by copying back, so every program keeps its meaning;
+- boxes it, in polymorphic code and the interpreter, to a byte array object, since a constructor
+  object holds at most 1023 bytes of scalars.
 
-CStyle then declares such a structure for each array type it uses (`uint32_t a[256]`), as it
-declares structs.
+Values are copied when passed, so writes needed two more things to avoid copying the whole array
+on every write (they cost three copies each at first, 26× slower than an `Array`):
+- a write whose source is dead afterwards, in the code after it and in the join points it may jump
+  to, writes the source itself;
+- a join point's array parameter that every jump passes the same function parameter is that
+  parameter.
 
-**Open question.** A value is copied when passed, as C copies a struct. C passes an array by
-pointer, and a 1 KB array passed to a helper on every iteration would be copied each time. Arrays
-up to a few cache lines are cheap to copy. For larger ones see 13.
+A 2 KB `uint64_t` array updated in a loop: 2190 ms as an `Array`, 316 ms unboxed, 75 ms in C. The
+rest is mostly the loop's exit (see 15) and `Nat` index conversions.
+
+**Still to do.** CStyle declaring such a structure per array type it uses (`uint32_t a[256]`) and
+indexing it with `uint32_t`/`size_t` directly; arrays as struct members.
 
 ### 10. Sum types of scalars stored inline
 
@@ -112,6 +117,18 @@ callee and back out. C passes a pointer and updates in place.
 reads it, and as a destination when it is returned updated (the callee writes the result where the
 argument was when the caller's copy is dead, which the compiler knows, since values have no
 references to count). This is what makes 9 pay off for large arrays.
+
+### 15. Unboxed tuples of values
+
+**Gap.** Change 7 returns a tuple of scalars unboxed, but a loop whose state includes an unboxed
+struct or array, such as `(a, i)` for a loop over an array, still exits by building a heap tuple
+with the struct boxed into it: for the 2 KB array loop above, two 2 KB copies and three allocations
+each time the loop runs.
+
+**Change.** Represent `Prod`/`MProd` of scalars and unboxed values as an unboxed struct of their
+fields wherever they appear, not only as results. The fork's types are lowered by name, one
+representation per type; this needs a representation per instantiation (`Prod UInt32 S` and
+`Prod Nat Nat` differ), computed from the type arguments in the mono phase.
 
 ### 14. Loops without a call per execution
 
