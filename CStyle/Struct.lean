@@ -2029,7 +2029,13 @@ meta def boundProof? (fn : Ident) (s u : Term) : TermElabM (Option (Term × Term
   -- Local definitions, such as `uint32_t i = y * 32 + x;`, as what they are: the bounds are on
   -- their parts. The loop's variables become projections of its state, the same in the goal and
   -- the conditions.
+  -- A local's value may hold literals whose type waits on default instances (`uint32_t j = i &
+  -- 7;`), unassigned until elaboration ends; settled here, as they would be then.
   let premised ← zetaReduce premised
+  let premised ← if premised.hasExprMVar then
+      (do synthesizeSyntheticMVarsUsingDefault; instantiateMVars premised) <|> pure premised
+    else pure premised
+  if premised.hasExprMVar then return none
   -- Proved closed, over the variables it mentions as plain ones: in the function's context they
   -- are `let`s of the loop's state, which the tactics would otherwise unfold.
   let fvs := (collectFVars {} premised).fvarIds
