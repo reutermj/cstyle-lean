@@ -223,8 +223,9 @@ int main(void) \{
 
 instance : CBitField Bool := ⟨fun b => if b then 1 else 0, fun _ x => x != 0⟩
 
-/-- C's `T a[N] = {...}`: the listed elements, then zeros up to `N`. -/
-def arrayInit [Inhabited α] (n : Nat) (xs : Array α) : Array α :=
+/-- C's `T a[N] = {...}`: the listed elements, then zeros up to `N`. Inlined, so that a constant
+table is computed by its own module, where the compiler can run it to emit the table as data. -/
+@[inline] def arrayInit [Inhabited α] (n : Nat) (xs : Array α) : Array α :=
   (xs ++ Array.replicate (n - xs.size) default).extract 0 n
 
 instance : CCond UInt8 := ⟨(· != 0)⟩
