@@ -46,6 +46,40 @@ where
     rw [USize.toNat_add, USize.toNat_one, Nat.mod_eq_of_lt (by omega)]
     omega
 
+/-- An element C's byte functions (`memcmp`, `strncmp`) compare, as the `unsigned char` it is. -/
+class CByte (α : Type) where
+  toByte : α → UInt8
+
+instance : CByte UInt8 := ⟨id⟩
+instance : CByte Int8 := ⟨Int8.toUInt8⟩
+
+/--
+C's `memcmp` (`stopAtZero` false) or `strncmp` (true) over the elements `getU a i` and `getU b i`
+of two arrays: comparing them as unsigned bytes, at most `n` and at most either array's size, and
+for `strncmp` up to a zero both have, the sign of the first difference: -1, 0 or 1. Where C reads
+past the end of an array, this stops at it.
+-/
+@[specialize] def bytesCmpBy [CByte α] (stopAtZero : Bool) (getU : σ → USize → α)
+    (size : σ → Nat) (a b : σ) (n : USize) : int32_t :=
+  go 0
+where
+  go (i : USize) : int32_t :=
+    if h : i < min n (min (size a) (size b)).toUSize then
+      let x := CByte.toByte (getU a i)
+      let y := CByte.toByte (getU b i)
+      if x < y then -1
+      else if y < x then 1
+      else if stopAtZero && x == 0 then 0
+      else go (i + 1)
+    else 0
+  termination_by (min n (min (size a) (size b)).toUSize).toNat - i.toNat
+  decreasing_by
+    have hlt : i.toNat < (min n (min (size a) (size b)).toUSize).toNat := USize.lt_iff_toNat_lt.mp h
+    have hsz : (min n (min (size a) (size b)).toUSize).toNat < 2 ^ System.Platform.numBits :=
+      (min n (min (size a) (size b)).toUSize).toNat_lt_two_pow_numBits
+    rw [USize.toNat_add, USize.toNat_one, Nat.mod_eq_of_lt (by omega)]
+    omega
+
 /--
 What a C array parameter `T x[]` is: an `Array`, or a fixed array a caller declared (see
 `cstyle_fixed_array%`), which a call then passes as it is. Lean specializes the function for each
@@ -60,6 +94,10 @@ class CArray (σ : Type) (α : outParam Type) where
   size : σ → Nat
   /-- `strnlenBy getU size`, which a fixed array of bytes computes with C's `strnlen`. -/
   strnlen [BEq α] [OfNat α 0] : σ → USize → size_t := strnlenBy getU size
+  /-- `bytesCmpBy false getU size`, which a fixed array of bytes computes with C's `memcmp`. -/
+  memcmp [CByte α] : σ → σ → USize → int32_t := bytesCmpBy false getU size
+  /-- `bytesCmpBy true getU size`, which a fixed array of bytes computes with C's `strncmp`. -/
+  strncmp [CByte α] : σ → σ → USize → int32_t := bytesCmpBy true getU size
 
 instance [Inhabited α] : CArray (Array α) α where
   get a i := a[i]!
@@ -83,6 +121,15 @@ instance [Inhabited α] : CArray (Array α) α where
 place, so that a fixed array is not converted to an `Array` for it. -/
 @[inline] def strnlen [CArray σ α] [BEq α] [OfNat α 0] (s : σ) (n : size_t) : size_t :=
   CArray.strnlen s n
+
+/-- `memcmp(a, b, n)`: the sign of the first difference in the first `n` bytes of `a` and `b`, as
+unsigned bytes, and at most their sizes: -1, 0 or 1. -/
+@[inline] def memcmp [CArray σ α] [CByte α] (a b : σ) (n : size_t) : int32_t :=
+  CArray.memcmp a b n
+
+/-- `strncmp(a, b, n)`: as `memcmp`, stopping at a zero both strings have. -/
+@[inline] def strncmp [CArray σ α] [CByte α] (a b : σ) (n : size_t) : int32_t :=
+  CArray.strncmp a b n
 
 /-- `strlen(s)`: the number of elements of `s` before its first zero, or all of them. -/
 @[inline] def strlen [CArray σ α] [BEq α] [OfNat α 0] (s : σ) : size_t :=

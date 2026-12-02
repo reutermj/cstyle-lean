@@ -2159,9 +2159,25 @@ meta def isCArrayParam (e : Expr) : MetaM Bool := do
           `(@[expose, inline] public def $(sub `strnlen) [BEq $ty] [OfNat $ty 0] (a : $id) (n : USize) :
               USize :=
               strnlenBy $(sub `getU) (fun _ => $nLit) a n),
+      -- Comparisons of byte arrays, by C's `memcmp` and `strncmp` likewise.
+      ← if bytes && isAttribute (← getEnv) `c_call then
+          `(@[noinline, c_call $(mkIdent `memcmp)] public def $(sub `memcmp) (a b : $id) (n : USize) :
+              int32_t :=
+              bytesCmpBy false $(sub `getU) (fun _ => $nLit) a b n)
+        else
+          `(@[expose, inline] public def $(sub `memcmp) [CByte $ty] (a b : $id) (n : USize) : int32_t :=
+              bytesCmpBy false $(sub `getU) (fun _ => $nLit) a b n),
+      ← if bytes && isAttribute (← getEnv) `c_call then
+          `(@[noinline, c_call $(mkIdent `strncmp)] public def $(sub `strncmp) (a b : $id) (n : USize) :
+              int32_t :=
+              bytesCmpBy true $(sub `getU) (fun _ => $nLit) a b n)
+        else
+          `(@[expose, inline] public def $(sub `strncmp) [CByte $ty] (a b : $id) (n : USize) : int32_t :=
+              bytesCmpBy true $(sub `getU) (fun _ => $nLit) a b n),
       ← `(public instance : CArray $id $ty :=
             ⟨$(sub `get), $(sub `modify), $(sub `getU), $(sub `modifyU), (·.data), fun _ => $nLit,
-              fun s n => $(sub `strnlen) s n⟩),
+              fun s n => $(sub `strnlen) s n, fun a b n => $(sub `memcmp) a b n,
+              fun a b n => $(sub `strncmp) a b n⟩),
       -- As a member of a typed struct: its elements, stored as an array member is.
       ← `(public theorem $(sub `data_ofArray) (xs : Array $ty) (h : xs.size = $nLit) :
             ($(sub `ofArray) xs).data = xs := by
