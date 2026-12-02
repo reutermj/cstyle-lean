@@ -1877,7 +1877,7 @@ of its storage and converting copies them into zero storage. -/
 
 /-- `dst` with its `bits` bits from bit `o'` replaced by those of `src` from bit `o`, 64 at a
 time; `chunks` bounds the steps. -/
-@[specialize] def copyBits {σ τ : Type} [CStorage σ] [CStorage τ] (dst : τ) (o' : Nat) (src : σ) (o : Nat)
+@[inline_if_reduce] def copyBits {σ τ : Type} [CStorage σ] [CStorage τ] (dst : τ) (o' : Nat) (src : σ) (o : Nat)
     (bits : Nat) : (chunks : Nat) → τ
   | 0 => dst
   | c + 1 =>
@@ -2025,27 +2025,28 @@ section Copied
 
 variable {S σ : Type} [CStorage σ] [LawfulCStorage σ]
 
-/-- How a struct stored in `σ` is a member: its `n` bytes, copied 64 bits at a time. -/
+/-- How a struct stored in `σ` is a member: its `n` bytes, copied 64 bits at a time, in as many
+steps as it has words (which the compiler unrolls for a literal `n`). -/
 @[reducible, inline] def copiedValue (n : Nat) (get : S → σ) (mk : σ → S) (z : σ) : CValue S :=
   { bits := n * 8,
-    read := fun st o => mk (copyBits z 0 st o (n * 8) n),
-    write := fun st o s => copyBits st o (get s) 0 (n * 8) n }
+    read := fun st o => mk (copyBits z 0 st o (n * 8) ((n + 7) / 8)),
+    write := fun st o s => copyBits st o (get s) 0 (n * 8) ((n + 7) / 8) }
 
 omit [LawfulCStorage σ] in
 theorem copied_framed (n : Nat) (hn : Nat.ble 1 n = true) (get : S → σ) (mk : σ → S) (z : σ) :
     (copiedValue n get mk z).Framed where
   bits_pos := by have := Nat.le_of_ble_eq_true hn; show 0 < n * 8; omega
-  read_congr st st' o h := congrArg mk (copyBits_congr z 0 st st' o (n * 8) n h)
+  read_congr st st' o h := congrArg mk (copyBits_congr z 0 st st' o (n * 8) ((n + 7) / 8) h)
   write_frame st o v o' w' hb hb' hw0 hw64 hdisj := by
     change o + n * 8 ≤ capacity st at hb
     change o' + w' ≤ o ∨ o + n * 8 ≤ o' at hdisj
-    show CStorage.readBits (copyBits st o (get v) 0 (n * 8) n) o' w' = _
+    show CStorage.readBits (copyBits st o (get v) 0 (n * 8) ((n + 7) / 8)) o' w' = _
     apply readBits_congr _ _ o' w' hw64 (by rw [capacity_copyBits]; exact hb') hb'
     intro i hi
-    exact copyBits_bit_outside st o (get v) 0 (n * 8) n (o' + i) hb (by omega) (by omega)
-  capacity_write st o v := capacity_copyBits st o (get v) 0 (n * 8) n
+    exact copyBits_bit_outside st o (get v) 0 (n * 8) ((n + 7) / 8) (o' + i) hb (by omega) (by omega)
+  capacity_write st o v := capacity_copyBits st o (get v) 0 (n * 8) ((n + 7) / 8)
   write_overwrite st st' o v j hlo hhi hb hb' :=
-    copyBits_bit_inside st st' o (get v) 0 (n * 8) n j (by omega) hb hb' hlo hhi
+    copyBits_bit_inside st st' o (get v) 0 (n * 8) ((n + 7) / 8) j (by omega) hb hb' hlo hhi
 
 /-- Copying a struct's bytes out and back gives it back, when its storage is zero past them. -/
 theorem copied_roundTrip (n : Nat) (_hn : Nat.ble 1 n = true) (get : S → σ) (mk : σ → S) (z : σ)
@@ -2058,16 +2059,16 @@ theorem copied_roundTrip (n : Nat) (_hn : Nat.ble 1 n = true) (get : S → σ) (
   intro τ _ _ st o v hst
   have hb' := Nat.le_of_ble_eq_true hb
   change o + n * 8 ≤ capacity st at hst
-  show mk (copyBits z 0 (copyBits st o (get v) 0 (n * 8) n) o (n * 8) n) = v
-  have hc : n * 8 ≤ 64 * n := by omega
-  suffices h : copyBits z 0 (copyBits st o (get v) 0 (n * 8) n) o (n * 8) n = get v by
+  show mk (copyBits z 0 (copyBits st o (get v) 0 (n * 8) ((n + 7) / 8)) o (n * 8) ((n + 7) / 8)) = v
+  have hc : n * 8 ≤ 64 * ((n + 7) / 8) := by omega
+  suffices h : copyBits z 0 (copyBits st o (get v) 0 (n * 8) ((n + 7) / 8)) o (n * 8) ((n + 7) / 8) = get v by
     rw [h]; exact hmk v
   apply LawfulCStorage.ext _ _ (by rw [capacity_copyBits, hz, hcap])
   intro j hj
   rw [capacity_copyBits, hz] at hj
-  rw [copyBits_bit z 0 _ o (n * 8) n j hc (by omega) (by rw [capacity_copyBits]; omega) (by omega)]
+  rw [copyBits_bit z 0 _ o (n * 8) ((n + 7) / 8) j hc (by omega) (by rw [capacity_copyBits]; omega) (by omega)]
   by_cases hin : 0 ≤ j ∧ j < 0 + n * 8
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true hin), copyBits_bit st o (get v) 0 (n * 8) n (o + (j - 0)) hc hst (by rw [hcap]; omega)
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true hin), copyBits_bit st o (get v) 0 (n * 8) ((n + 7) / 8) (o + (j - 0)) hc hst (by rw [hcap]; omega)
       (by omega), ite_eq_left_of_eq_true _ _ (eq_true ⟨by omega, by omega⟩)]
     congr 1; omega
   · rw [ite_eq_right_of_eq_false _ _ (eq_false hin)]
@@ -2089,13 +2090,13 @@ theorem copied_zeroCanon (n : Nat) (_hn : Nat.ble 1 n = true) (get : S → σ) (
   have hb := Nat.le_of_ble_eq_true hb
   change o + n * 8 ≤ capacity st at hst
   change AllZero st o (n * 8) at hzero
-  have hc : n * 8 ≤ 64 * n := by omega
-  show copyBits st o (get (mk (copyBits z 0 st o (n * 8) n))) 0 (n * 8) n = st
-  have hread : copyBits z 0 st o (n * 8) n = z := by
+  have hc : n * 8 ≤ 64 * ((n + 7) / 8) := by omega
+  show copyBits st o (get (mk (copyBits z 0 st o (n * 8) ((n + 7) / 8)))) 0 (n * 8) ((n + 7) / 8) = st
+  have hread : copyBits z 0 st o (n * 8) ((n + 7) / 8) = z := by
     apply LawfulCStorage.ext _ _ (capacity_copyBits ..)
     intro j hj
     rw [capacity_copyBits] at hj
-    rw [copyBits_bit z 0 st o (n * 8) n j hc (by omega) hst hj]
+    rw [copyBits_bit z 0 st o (n * 8) ((n + 7) / 8) j hc (by omega) hst hj]
     by_cases hin : 0 ≤ j ∧ j < 0 + n * 8
     · rw [ite_eq_left_of_eq_true _ _ (eq_true hin), hzero (o + (j - 0)) (by omega) (by omega), hz j (by omega) (by omega)]
     · rw [ite_eq_right_of_eq_false _ _ (eq_false hin)]
@@ -2103,7 +2104,7 @@ theorem copied_zeroCanon (n : Nat) (_hn : Nat.ble 1 n = true) (get : S → σ) (
   apply LawfulCStorage.ext _ _ (capacity_copyBits ..)
   intro j hj
   rw [capacity_copyBits] at hj
-  rw [copyBits_bit st o z 0 (n * 8) n j hc hst (by omega) hj]
+  rw [copyBits_bit st o z 0 (n * 8) ((n + 7) / 8) j hc hst (by omega) hj]
   by_cases hin : o ≤ j ∧ j < o + n * 8
   · rw [ite_eq_left_of_eq_true _ _ (eq_true hin), hz (0 + (j - o)) (by omega) (by omega), hzero j hin.1 hin.2]
   · rw [ite_eq_right_of_eq_false _ _ (eq_false hin)]
@@ -2139,12 +2140,12 @@ theorem scalar_read_write_copied {τ α : Type} [CStorage τ] [LawfulCStorage τ
   have hb := Nat.le_of_ble_eq_true hb
   have hv := Nat.le_of_ble_eq_true hv
   have hn := Nat.le_of_ble_eq_true hn
-  show CBitField.ofBits tw.toUInt64 (CStorage.readBits (copyBits st 0 (get v) 0 (n * 8) n) 0 tw) =
+  show CBitField.ofBits tw.toUInt64 (CStorage.readBits (copyBits st 0 (get v) 0 (n * 8) ((n + 7) / 8)) 0 tw) =
     CBitField.ofBits tw.toUInt64 (CStorage.readBits (get v) 0 tw)
   congr 1
   apply readBits_congr _ _ 0 tw htw64 (by rw [capacity_copyBits]; omega) (by omega)
   intro i hi
-  rw [copyBits_bit st 0 (get v) 0 (n * 8) n (0 + i) (by omega) (by omega) (by omega) (by omega),
+  rw [copyBits_bit st 0 (get v) 0 (n * 8) ((n + 7) / 8) (0 + i) (by omega) (by omega) (by omega) (by omega),
     ite_eq_left_of_eq_true _ _ (eq_true ⟨by omega, by omega⟩)]
   congr 1; omega
 
