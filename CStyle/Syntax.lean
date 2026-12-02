@@ -509,6 +509,10 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
   let v ← Lean.Elab.Term.ensureHasType pty v
   Lean.Elab.Term.ensureHasType expected? v
 
+/-- `cstyle_unboxed% structure ...`: the structure, marked `[unboxed_struct]` when the compiler has
+that attribute, which keeps it as a value with C's layout. -/
+syntax (name := cUnboxed) "cstyle_unboxed%" command : command
+
 /-- `cstyle_fixed_array% (T) (n)`: declares the fixed array of `n : Nat` elements of `T` that local
 arrays `T a[n]` use, when the compiler keeps such arrays as their elements' bytes
 (`@[unboxed_array]`); otherwise nothing, and they are `Array`s. -/
@@ -1624,8 +1628,8 @@ meta def ownsHeap (fields : Array Field) : Bool :=
 (`T xs[]`) or other `lean struct`s, reading a member shares it instead of copying it, and an
 assignment updates a member in place when nothing else refers to the struct. Members are zero
 (`default`) unless set; `modify_<member>` functions let assignments update them. -/
-meta def transStruct (name : Ident) (fields : Array Field) (selfNames : List Name := []) :
-    MacroM (Array (TSyntax `command)) := do
+meta def transStruct (name : Ident) (fields : Array Field) (selfNames : List Name := [])
+    (unboxed := false) : MacroM (Array (TSyntax `command)) := do
   let mut binders := #[]
   let mut modifies := #[]
   let mut members : Array (Ident × Term) := #[]
@@ -1656,6 +1660,8 @@ meta def transStruct (name : Ident) (fields : Array Field) (selfNames : List Nam
       `(command| public structure $name where $[$binders]* deriving Inhabited, Repr, BEq)
     else
       `(command| public structure $name where $[$binders]* deriving Inhabited, Repr, DecidableEq)
+  -- A C struct holding pointers is a value with C's layout where the compiler keeps structs so.
+  let decl ← if unboxed then `(command| cstyle_unboxed% $decl) else pure decl
   return (← ptrDecls name ptr members) ++ #[decl] ++ modifies ++ (← ptrOps name ptr members)
 
 /-- `lean union T { A { ... }; B; };`: an inductive type with one constructor per variant,
@@ -1782,9 +1788,10 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     let fields := raw[4].getArgs.map parseField
     -- Structs with C's layout need the layouts of their members, so CStyle.Struct elaborates them.
     -- One with pointers, or a heap array (`T xs[]`), is a Lean structure, for now.
-    unless firstAtom? raw[0] == some "lean" || ownsHeap fields do
+    let isLean := firstAtom? raw[0] == some "lean"
+    unless isLean || ownsHeap fields do
       Macro.throwUnsupported
-    return (← transStruct ⟨raw[2]⟩ fields).push (← spellingCmd ⟨raw[2]⟩ ["struct"])
+    return (← transStruct ⟨raw[2]⟩ fields (unboxed := !isLean)).push (← spellingCmd ⟨raw[2]⟩ ["struct"])
   | ``dEnum => return (← transEnum ⟨raw[1]⟩ raw[3].getSepArgs).push (← spellingCmd ⟨raw[1]⟩ ["enum"])
   | ``dTagged =>
     -- A `tagged union` with C's layout needs its members' layouts: CStyle.Struct elaborates it.
@@ -1807,11 +1814,12 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     return cmds ++ (← tagAlias raw[2] name "enum")
   | ``dTypedefStruct =>
     let fields := raw[5].getArgs.map parseField
-    unless firstAtom? raw[1] == some "lean" || ownsHeap fields do
+    let isLean := firstAtom? raw[1] == some "lean"
+    unless isLean || ownsHeap fields do
       Macro.throwUnsupported
     let name : Ident := ⟨raw[7]⟩
     let tag := (optional? raw[3]).map (·.getId) |>.toList
-    return (← transStruct name fields tag) ++ (← tagAlias raw[3] name "struct")
+    return (← transStruct name fields tag (unboxed := !isLean)) ++ (← tagAlias raw[3] name "struct")
   | ``dConst =>
     return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← transExpr ⟨raw[4]⟩))]
   | ``dFun => transFun raw
@@ -1820,6 +1828,21 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
 -- Registered last: as a command alternative, `cdecl` would otherwise make the command quotations
 -- above ambiguous.
 syntax (name := cdeclCmd) cdecl : command
+
+@[command_elab cUnboxed] meta def elabCUnboxed : Lean.Elab.Command.CommandElab := fun stx => do
+  let cmd := stx[1]
+  unless isAttribute (← getEnv) `unboxed_struct do return ← Lean.Elab.Command.elabCommand cmd
+  -- `declModifiers` is the declaration's first part; its attributes are its second.
+  let attr ← `(Lean.Parser.Term.attrInstance| unboxed_struct)
+  let mods := cmd[0]
+  let attrs := mods[1]
+  let attrs ← if attrs.getNumArgs == 0 then do
+      let a ← `(Lean.Parser.Term.attributes| @[$attr:attrInstance])
+      pure (Lean.mkNullNode #[a])
+    else
+      let inner := attrs[0]
+      pure (Lean.mkNullNode #[inner.setArg 1 (Lean.mkNullNode (Lean.mkSepArray (inner[1].getSepArgs.push attr.raw) (Lean.mkAtom ",")))])
+  Lean.Elab.Command.elabCommand (cmd.setArg 0 (mods.setArg 1 attrs))
 
 /-- `cstyle_moves% f`: checks the function `f`'s moves (CStyle.Moves). -/
 syntax (name := cMoves) "cstyle_moves%" cdecl : command

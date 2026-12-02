@@ -1,8 +1,11 @@
 # Pointers: design
 
-Status: agreed 2026-12-02. Steps 1 and 2 of the plan are done: `T *`, `malloc`/`calloc`, `NULL`,
-moves and `const` views, with `heap` functions and the byte-array `CStyle.Mem` removed, and
-recursion. Structs with pointers are still Lean structures (step 3).
+Status: agreed and implemented 2026-12-02. CStyle has `T *`, `malloc`/`calloc`, `NULL`, moves,
+`const` views and recursion, and gives each struct its own pointer type `T.«*»` (one allocation per
+object). The fork (`unboxed-struct/v4.36.0`, 807ab85363 and 80a196e894) keeps a struct holding
+pointers as a value with C's layout, and returns a scalar with objects as an unboxed tuple. Still
+open: a heap object (`T.«*»`) has Lean's object layout, not C's (see "Layout"), and the
+questions below.
 
 ## Goals
 
@@ -140,8 +143,10 @@ A struct keeps C's layout whether or not it has pointer members. A pointer membe
 its C offset, holding a reference to a Lean object. Such a struct can live on the stack, inline in
 an array or another struct, or behind a `T *`, like a struct of scalars.
 
-This needs the fork (`docs/compiler-changes.md`). Its unboxed structs are plain bytes today,
-copied with `memcpy`, so they can hold no references. The change:
+Done in the fork for values: a struct holding pointers is an unboxed value with C's layout,
+on the stack, passed by value or by pointer. A heap object, `T.«*»`, is still a Lean constructor
+object, whose pointers come before its other members; giving it C's layout is the runtime change
+in the last item below. The change, as planned:
 
 - an unboxed struct type records the offsets of its pointer members;
 - copying such a struct increments each pointer member's count, and dropping it decrements them,

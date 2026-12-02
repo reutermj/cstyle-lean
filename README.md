@@ -290,7 +290,7 @@ int32_t total(const Node *list) {
 | `p->x`, `(*p).x`, `*p` | the object's member or value; through `NULL`, zero |
 | `p->x = v`, `*p = v` | a write to the object, in place while `p` is its only reference; through `NULL`, nothing |
 | `p == NULL`, `p != NULL`, `if (p)` | whether there is an object |
-| A struct with a pointer, or a heap array member `T xs[]` | a Lean structure, for now (`docs/pointers.md`, "Layout") |
+| A struct with a pointer, or a heap array member `T xs[]` | a Lean structure; under a compiler with `[unboxed_struct]` holding objects (the fork), a value with C's layout whose pointer members it owns. Its heap objects, `T.«*»`, are Lean constructor objects. |
 | `free`, `realloc`, `malloc(16)` | errors |
 
 **Moves.** Assigning a pointer, passing it to a function that keeps it, or returning it moves it:
