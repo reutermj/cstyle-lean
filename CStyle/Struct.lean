@@ -2025,6 +2025,10 @@ meta def boundProof? (fn : Ident) (s u : Term) : TermElabM (Option (Term × Term
       hyps := hyps.push d.toExpr
   let premised ← instantiateMVars (← hyps.foldrM (init := goal) fun h acc => do
     mkArrow (← instantiateMVars (← inferType h)) acc)
+  -- Local definitions, such as `uint32_t i = y * 32 + x;`, as what they are: the bounds are on
+  -- their parts. The loop's variables become projections of its state, the same in the goal and
+  -- the conditions.
+  let premised ← zetaReduce premised
   -- Proved closed, over the variables it mentions as plain ones: in the function's context they
   -- are `let`s of the loop's state, which the tactics would otherwise unfold.
   let fvs := (collectFVars {} premised).fvarIds

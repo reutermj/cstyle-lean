@@ -945,6 +945,57 @@ meta def returnWith (ctx : Ctx) (v : Term) : MacroM (TSyntax `doElem) := do
   if ctx.refs.isEmpty then `(doElem| return $v)
   else `(doElem| return ($v, $(← mkPair (ctx.refs.map (⟨·.raw⟩)))))
 
+/-- Variables assigned anywhere in `s`, including through `&` and as arguments of calls, which
+may write them back. -/
+meta partial def assignedVars (s : Syntax) : Array Name :=
+  let here :=
+    if s.isOfKind ``assign || s.isOfKind ``compoundAssign || s.isOfKind ``postIncr then
+      rootVar s[0]
+    else if s.isOfKind ``preIncr || s.isOfKind ``eAddr then rootVar s[1]
+    else if s.isOfKind ``eCall then
+      s[2].getSepArgs.foldl (fun acc a => if a.isOfKind ``eVar then acc ++ rootVar a else acc) #[]
+    else #[]
+  s.getArgs.foldl (fun acc a => acc ++ assignedVars a) here
+where
+  rootVar (lv : Syntax) : Array Name :=
+    if lv.isIdent then #[lv.getId.components.head!]
+    else if lv.getNumArgs > 0 then rootVar lv[if lv.isOfKind ``eDeref || lv.isOfKind ``eParen then 1 else 0]
+    else #[]
+
+/--
+The lower bound `c ≤ v` a `for` loop keeps for its variable `v`: `v` starts at the literal `c` (in
+the initializer, declared or assigned), steps by one (`v++`, `++v`, `v += 1`, which the condition
+`v < n` keeps from wrapping), and the body never assigns it. Its body then tests the bound, which
+always holds, so that an array access may prove an index like `v - 1` in bounds.
+-/
+meta def forLowerBound? (init : Option Syntax) (cond : Option Syntax) (steps : Array Syntax)
+    (body : Syntax) : Option (Ident × Syntax) := do
+  let init ← init
+  let (v, lit) ← if init[0].isOfKind ``cvardecl then
+      let decls := init[0][2].getSepArgs
+      let [d] := decls.toList | none
+      guard (d[2].getNumArgs == 0)
+      let some e := (if d[3].getNumArgs == 2 then some d[3][1][0] else none) | none
+      pure ((⟨d[1]⟩ : Ident), e)
+    else
+      let [a] := init[0].getSepArgs.toList | none
+      guard (a.isOfKind ``assign && a[0].isOfKind ``eVar)
+      pure (⟨a[0][0]⟩, a[2])
+  guard (lit.isOfKind ``eNum)
+  let [st] := steps.toList | none
+  let stepVar? : Option Name :=
+    if st.isOfKind ``postIncr && st[0].isOfKind ``eVar then some st[0][0].getId
+    else if st.isOfKind ``preIncr && st[1].isOfKind ``eVar then some st[1][0].getId
+    else if st.isOfKind ``compoundAssign && st[1].isToken "+=" && st[0].isOfKind ``eVar &&
+        st[2].isOfKind ``eNum && st[2][0].isNatLit? == some 1 then some st[0][0].getId
+    else none
+  guard (stepVar? == some v.getId)
+  -- `v < n` keeps the step from wrapping around.
+  let c ← cond
+  guard (binaryOp? ⟨c⟩ == some "<" && c[0].isOfKind ``eVar && c[0][0].getId == v.getId)
+  guard (!(assignedVars body).contains v.getId)
+  return (v, lit[0])
+
 mutual
 
 meta partial def transStmts (ctx : Ctx) (ss : Array Syntax) : MacroM (Array (TSyntax `doElem)) :=
@@ -1038,6 +1089,12 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
         pure #[first, loop]
       else
         let seq ← mkSeq (body ++ steps)
+        let seq ← match forLowerBound? (optional? raw[2]) (optional? raw[4]) raw[6].getSepArgs raw[8] with
+          | some (v, lit) =>
+            -- Always true (`forLowerBound?`); a hypothesis for the body's array accesses.
+            let lo : Term := ⟨lit⟩
+            `(Lean.Parser.Term.doSeq| if h : decide ($lo ≤ $v) then $seq else break)
+          | none => pure seq
         pure #[← `(doElem| while $c do if h : $c then $seq)]
     -- A nested `do` scopes the loop variable to the loop, as in C.
     let items := init ++ loop
@@ -1096,23 +1153,6 @@ meta partial def transSwitch (ctx : Ctx) (e : TSyntax `cexpr) (cases : Array Syn
 end
 
 /-! ## Declarations -/
-
-/-- Variables assigned anywhere in `s`, including through `&` and as arguments of calls, which
-may write them back. -/
-meta partial def assignedVars (s : Syntax) : Array Name :=
-  let here :=
-    if s.isOfKind ``assign || s.isOfKind ``compoundAssign || s.isOfKind ``postIncr then
-      rootVar s[0]
-    else if s.isOfKind ``preIncr || s.isOfKind ``eAddr then rootVar s[1]
-    else if s.isOfKind ``eCall then
-      s[2].getSepArgs.foldl (fun acc a => if a.isOfKind ``eVar then acc ++ rootVar a else acc) #[]
-    else #[]
-  s.getArgs.foldl (fun acc a => acc ++ assignedVars a) here
-where
-  rootVar (lv : Syntax) : Array Name :=
-    if lv.isIdent then #[lv.getId.components.head!]
-    else if lv.getNumArgs > 0 then rootVar lv[if lv.isOfKind ``eDeref || lv.isOfKind ``eParen then 1 else 0]
-    else #[]
 
 /-- The element types and lengths of the local arrays in `s` that `transDeclarators` makes fixed:
 those with a length and no initializer or a list of elements, and those a string initializes. -/
