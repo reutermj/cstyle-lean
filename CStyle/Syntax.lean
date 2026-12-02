@@ -1458,6 +1458,17 @@ meta partial def memberArgRoots (s : Syntax) : Array Name :=
     else #[]
   s.getArgs.foldl (fun acc a => acc ++ memberArgRoots a) here
 
+/-- Variables `s` evidently keeps: returned, or assigned as a whole to a variable or member. -/
+meta partial def keptVars (s : Syntax) : Array Name :=
+  let plain (e : Syntax) : Array Name :=
+    let e := unparen e
+    if e.isOfKind ``eVar && e[0].getId.isAtomic then #[e[0].getId] else #[]
+  let here :=
+    if s.isOfKind ``sReturn then (optional? s[1]).map plain |>.getD #[]
+    else if s.isOfKind ``assign then plain s[2]
+    else #[]
+  s.getArgs.foldl (fun acc a => acc ++ keptVars a) here
+
 /-- Whether `s` calls the function `f`. -/
 meta partial def callsItself (f : Name) (s : Syntax) : Bool :=
   (s.isOfKind ``eCall && s[0].getId == f) || s.getArgs.any (callsItself f)
@@ -1504,10 +1515,10 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
       if isPtr || isArray then arrays := arrays.push x.getId
       if assigned.contains x.getId then
         rebinds := rebinds.push (← `(doElem| let mut $x:ident := $x))
-      -- A pointer the function also assigns, as `reverse(list)` walks its list, is the
-      -- function's own: the move check counts it as kept, so the caller has no object to see
-      -- the writes in.
-      let owned := pointer && (assignedPlain d[8]).contains x.getId
+      -- A pointer the function also assigns, as `reverse(list)` walks its list, or returns or
+      -- stores, is the function's own: the move check counts it as kept, so the caller has no
+      -- object to see the writes in.
+      let owned := pointer && ((assignedPlain d[8]).contains x.getId || (keptVars d[8]).contains x.getId)
       if (isPtr || isArray) && through.contains x.getId && !owned then
         if isConst then Macro.throwErrorAt p[3] s!"`{x.getId}` points to `const` data: it cannot be written through"
         refs := refs.push x
