@@ -987,14 +987,20 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
       return #[← `(doElem| let _ := $(← transExpr ⟨raw[0]⟩))]
   | ``sBreak => return #[← `(doElem| break)]
   | ``sContinue => return #[← `(doElem| continue)]
+  -- Each condition is a hypothesis `h` where it holds, from which an array access may prove its
+  -- index in bounds (`c_bounds`) and skip the check.
   | ``sIf =>
     let c ← transCond ⟨raw[2]⟩
     let t ← transBody ctx raw[4]
     match optional? raw[5] with
-    | some _ => return #[← `(doElem| if $c then $t else $(← transBody ctx raw[5][1]))]
-    | none => return #[← `(doElem| if $c then $t)]
+    | some _ => return #[← `(doElem| if h : $c then $t else $(← transBody ctx raw[5][1]))]
+    | none => return #[← `(doElem| if h : $c then $t)]
   | ``sWhile =>
-    return #[← `(doElem| while $(← transCond ⟨raw[2]⟩) do $(← transBody ctx raw[4]))]
+    -- The loop stays `while c`, whose exit loop proofs rely on; the body tests `c` again for
+    -- the hypothesis, which the C compiler sees is already known.
+    let c ← transCond ⟨raw[2]⟩
+    let body ← transBody ctx raw[4]
+    return #[← `(doElem| while $c do if h : $c then $body)]
   | ``sDoWhile =>
     let body ← transBodyItems ctx raw[1]
     let c ← transCond ⟨raw[4]⟩
@@ -1031,7 +1037,8 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
         let loop ← `(doElem| while true do $(← mkSeq (#[step, exit] ++ body)))
         pure #[first, loop]
       else
-        pure #[← `(doElem| while $c do $(← mkSeq (body ++ steps)))]
+        let seq ← mkSeq (body ++ steps)
+        pure #[← `(doElem| while $c do if h : $c then $seq)]
     -- A nested `do` scopes the loop variable to the loop, as in C.
     let items := init ++ loop
     return #[← `(doElem| do $[$items:doElem]*)]

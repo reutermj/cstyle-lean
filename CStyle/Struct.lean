@@ -2004,6 +2004,53 @@ meta def fixedArrayOf? (e : Expr) : MetaM (Option Name) := do
       (← getEnv).contains (c ++ `get) then return some c
   return none
 
+/-- A proof of the `i.toNat < n` that `fn`'s argument after `s` and `u` takes, by `c_bounds`
+from the hypotheses in scope, with the index as elaborated for it (the access uses that one,
+since elaborating `u` again would leave its literals to unify with the proof's); `none` when it
+fails, and the access checks the index instead. -/
+meta def boundProof? (fn : Ident) (s u : Term) : TermElabM (Option (Term × Term)) := do
+  -- The index's literals and casts settled first, so that the goal has no metavariables.
+  let ue ← withSynthesize (elabTermEnsuringType u (some (mkConst ``USize)))
+  let u ← exprToSyntax (← instantiateMVars ue)
+  let partial_ ← elabTerm (← `($fn $s $u)) none
+  let .forallE _ goal _ _ ← whnfR (← instantiateMVars (← inferType partial_)) | return none
+  if goal.hasExprMVar then return none
+  -- The conditions in scope (`h : c = true`), as premises of their own: later code may depend on
+  -- a hypothesis (through a proof an earlier access used), and `simp` does not rewrite those.
+  let mut hyps := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    if ty.isAppOfArity ``Eq 3 && ty.appArg!.isConstOf ``Bool.true && !ty.hasExprMVar then
+      hyps := hyps.push d.toExpr
+  let premised ← instantiateMVars (← hyps.foldrM (init := goal) fun h acc => do
+    mkArrow (← instantiateMVars (← inferType h)) acc)
+  -- Proved closed, over the variables it mentions as plain ones: in the function's context they
+  -- are `let`s of the loop's state, which the tactics would otherwise unfold.
+  let fvs := (collectFVars {} premised).fvarIds
+  let lctx ← getLCtx
+  let fvs := fvs.qsort fun a b => (lctx.get! a).index < (lctx.get! b).index
+  let closed ← fvs.foldrM (init := premised) fun fv acc => do
+    let d := lctx.get! fv
+    return .forallE d.userName d.type (acc.abstract #[.fvar fv]) .default
+  if closed.hasFVar then return none
+  let saved ← saveState
+  try
+    let pf ← withLCtx {} {} do
+      let mvar ← mkFreshExprMVar closed
+      let goals ← Lean.Elab.Tactic.run mvar.mvarId!
+        (Lean.Elab.Tactic.evalTactic (← `(tactic| (intros; c_bounds))))
+      unless goals.isEmpty do throwError "unproved"
+      instantiateMVars mvar
+    if pf.hasExprMVar then saved.restore; return none
+    -- A theorem of its own, which elaboration does not unfold: `omega`'s proofs of the wrapping
+    -- arithmetic reduce slowly.
+    let thm ← mkAuxTheorem closed pf
+    return some (u, ← exprToSyntax (mkAppN thm (fvs.map Expr.fvar ++ hyps)))
+  catch _ =>
+    saved.restore
+    return none
+
 /-- Whether `e` is a C array parameter, of a type the function takes as a `CArray`. -/
 meta def isCArrayParam (e : Expr) : MetaM Bool := do
   return (← whnfR (← instantiateMVars (← inferType e))).isFVar
@@ -2065,6 +2112,24 @@ meta def isCArrayParam (e : Expr) : MetaM Bool := do
       ← `(@[simp] public theorem $(sub `modifyU_eq) (a : $id) (i : USize) (f : $ty → $ty) :
             a.modifyU i f = a.modify i.toNat f := by
             simp [$(sub `modifyU):ident, $(sub `modify):ident]),
+      -- With the index proved in bounds (`c_bounds`): no check, as C has none.
+      ← `(@[expose, inline] public def $(sub `getUP) (a : $id) (i : USize) (h : i.toNat < $nLit) : $ty :=
+            a.data.uget i (by rw [a.size_eq]; exact h)),
+      ← `(@[expose, inline] public def $(sub `setUP) (a : $id) (i : USize) (v : $ty)
+            (h : i.toNat < $nLit) : $id :=
+            ⟨a.data.uset i v (by rw [a.size_eq]; exact h), by simp [a.size_eq]⟩),
+      ← `(@[expose, inline] public def $(sub `modifyUP) (a : $id) (i : USize) (f : $ty → $ty)
+            (h : i.toNat < $nLit) : $id :=
+            a.setUP i (f (a.getUP i h)) h),
+      ← `(@[simp] public theorem $(sub `getUP_eq) (a : $id) (i : USize) (h : i.toNat < $nLit) :
+            a.getUP i h = a.get i.toNat := by
+            simp [$(sub `getUP):ident, $(sub `get):ident, h, Array.uget]),
+      ← `(@[simp] public theorem $(sub `setUP_eq) (a : $id) (i : USize) (v : $ty)
+            (h : i.toNat < $nLit) : a.setUP i v h = a.set i.toNat v := by
+            simp [$(sub `setUP):ident, $(sub `set):ident, h, Array.uset]),
+      ← `(@[simp] public theorem $(sub `modifyUP_eq) (a : $id) (i : USize) (f : $ty → $ty)
+            (h : i.toNat < $nLit) : a.modifyUP i f h = a.modify i.toNat f := by
+            simp [$(sub `modifyUP):ident, $(sub `modify):ident]),
       ← `(public instance : Inhabited $id := ⟨$(sub `ofArray) #[]⟩),
       ← `(public instance : Coe $id (Array $ty) := ⟨(·.data)⟩),
       ← `(public instance : Coe (Array $ty) $id := ⟨$(sub `ofArray)⟩),
@@ -2150,6 +2215,8 @@ meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr
   | .index i :: rest =>
     if let some arr ← fixedArrayOf? base then
       if let some u ← usizeIndex? i then
+        if let some (u, pf) ← boundProof? (mkIdent (arr ++ `getUP)) s u then
+          return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `getUP)) $s $u $pf)) none) rest
         return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `getU)) $s $u)) none) rest
       return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `get)) $s $i)) none) rest
     if ← isCArrayParam base then
@@ -2255,7 +2322,10 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
     | .field f => `($s |>.$(modifyName f):ident $h)
     | .index i =>
       match ← fixedArrayOf? base, ← usizeIndex? i with
-      | some arr, some u => `($(mkIdent (arr ++ `modifyU)) $s $u $h)
+      | some arr, some u =>
+        match ← boundProof? (mkIdent (arr ++ `getUP)) s u with
+        | some (u, pf) => `($(mkIdent (arr ++ `modifyUP)) $s $u $h $pf)
+        | none => `($(mkIdent (arr ++ `modifyU)) $s $u $h)
       | _, u? =>
         if ← isCArrayParam base then
           match u? with
