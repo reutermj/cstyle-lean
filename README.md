@@ -252,6 +252,9 @@ cstyle_c_structs(
 
 ## Pointers
 
+`heap` functions and `CStyle.Mem` are being replaced by Lean-managed heap objects with C layout;
+see [docs/pointers.md](docs/pointers.md).
+
 Pointers come in two kinds.
 
 **References** (any function). A `T *p` or `T a[]` parameter that the function writes through is
