@@ -71,11 +71,19 @@ place, so that a fixed array is not converted to an `Array` for it. -/
 @[specialize] def strlen [CArray σ α] [BEq α] [OfNat α 0] (s : σ) : size_t :=
   go 0
 where
-  go (i : Nat) : size_t :=
-    if i < CArray.size s then
-      if CArray.get s i == 0 then i.toUSize else go (i + 1)
+  -- Counted in a `USize`, which compiles to a machine word, where a `Nat` would be checked for
+  -- overflow at every step.
+  go (i : USize) : size_t :=
+    if h : i < (CArray.size s).toUSize then
+      if CArray.getU s i == 0 then i else go (i + 1)
     else (CArray.size s).toUSize
-  termination_by CArray.size s - i
+  termination_by (CArray.size s).toUSize.toNat - i.toNat
+  decreasing_by
+    have hlt : i.toNat < (CArray.size s).toUSize.toNat := USize.lt_iff_toNat_lt.mp h
+    have hsz : (CArray.size s).toUSize.toNat < 2 ^ System.Platform.numBits :=
+      (CArray.size s).toUSize.toNat_lt_two_pow_numBits
+    rw [USize.toNat_add, USize.toNat_one, Nat.mod_eq_of_lt (by omega)]
+    omega
 
 namespace CStyle
 
