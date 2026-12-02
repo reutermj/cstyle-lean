@@ -30,6 +30,7 @@ published). A ratio is the fork's after the change unless noted.
 | 11 | `Option` results of a scalar as a tag and a value; leaves of any scalar representation; inline wrappers left to inlining; NaN tested inline in float conversions | an early `return` in a loop exited through a heap `Option`; FlattenParams' wrapper got a worker of its own, called with the state boxed; a call per float-to-int conversion | early_exit 2.5 → 1.0, float_newton 3.3 → 1.0, array_param 6.6 → 1.1, float_cast 3.4 → 1.6, strings 11.6 → 1.5 (with CStyle 2f83c36, 82c8ff1) | d6fee25bf6 |
 | 23 | A struct a constructor builds and returns is built in `*_ret`; a struct passed back to a loop parameter shares its C variable | a loop's result tuple was built in a local and copied to `_ret`; the back edge copied the updated array into the parameter | sort 2.06 → 0.93, struct_small 1.9 → 0.97 | baba3fee53 |
 | 24 | A struct over 16 bytes rebuilt from one that is dead afterwards is built in its C variable, writing only the changed fields | `{ s with f := v }` zeroed a new struct and copied every field | struct_arraymember 4.6 → 2.8 (with CStyle e8ac437: typed structs hold array members as fixed arrays) | e34dae1198 |
+| 25 | An element write of an `[unboxed_array]` field makes the struct at once (`uarrSet`), whose field the written array is | after `proj[0] (S.mk d)` simplified to `d`, a read following a write was of a plain `Array`, converted from and back to the struct on every iteration | (needed by CStyle's proved accesses, fdf2750) | fae1d8d3a3 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
 `compiler.flattenResult`, `compiler.liveResult`. The fork builds stage2 and passes Lean's test suite (except
@@ -47,6 +48,15 @@ Done in CStyle rather than the compiler, but worth knowing about:
 - Fixed arrays read and written out of bounds give the default and the array unchanged directly,
   not through `get`/`set` with a `Nat` index, which built an `Array` in every loop body (6937018,
   item 16): array_u8_grid 6.7 → 3.5.
+- Array accesses whose index the program bounds skip the check, as C's do (fdf2750, 4960c22):
+  each condition of an `if` or loop is a hypothesis where it holds, a `for` loop's variable that
+  starts at a literal and steps by one is bounded below by it, and an access tries `c_bounds`
+  (`simp` to `Nat`, `omega`) on the index, over the local definitions it uses. A proved access
+  uses `getUP`/`setUP`/`modifyUP`, which take the proof; otherwise the checked accessor. The
+  proof is a theorem over plain variables, proved in an empty context, since the loop's state
+  is `let`s the tactics would unfold. array_u8_grid 2.2 → 1.0, matmul4 3.9 → 2.25 (its
+  remaining gap is item 14: C unrolls the 4-step loops). Masked indices (`i & 7`) are not
+  proved yet.
 - A C array parameter `T x[]` takes any `CArray` storage, with instances for `Array` and each fixed
   array, so a caller passes its fixed array as it is and Lean specializes the callee for it
   (4b82c29): array_param 19.6 → 7.1.
