@@ -1,9 +1,9 @@
 module
 
-public import Lean.Meta.Tactic.Simp.Simproc
+public meta import Lean.Meta.Tactic.Simp.Simproc
 public meta import Lean.Meta.Tactic.Simp.Types
 public meta import Lean.Meta.AppBuilder
-public import Lean.Elab.Tactic.Omega
+public meta import Lean.Elab.Tactic.Omega
 public import CStyle.Runtime
 
 /-!
@@ -12,7 +12,7 @@ The tactic that proves an array index in bounds, so that the access needs no che
 
 open Lean Meta Simp
 
-public section
+public meta section
 
 namespace CStyle
 

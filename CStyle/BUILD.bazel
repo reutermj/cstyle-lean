@@ -120,6 +120,8 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Meta.AppBuilder",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Types",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Omega",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Simproc",
     ],
     module = "CStyle.Bounds",
     public_deps = [
