@@ -3,8 +3,8 @@
 What Lean's compiler needs for C-style Lean to run like the same code compiled as C, and to give
 the control C gives over where values live. Each entry names the gap, the change, and where it
 stands. Numbers are `bench/run.py` ratios to C (lower is better; 1.0 is C's speed), under Lean
-4.36 ("stock") and the prototype fork (`reutermj/lean4`, branch `unboxed-struct/v4.36.0`, not yet
-published). A ratio is the fork's after the change unless noted.
+4.36 ("stock") and the prototype fork (`reutermj/lean4`, branch `unboxed-struct/v4.36.0`, an
+investigation, not proposed upstream). A ratio is the fork's after the change unless noted.
 
 ## Done in the fork
 
