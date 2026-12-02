@@ -96,15 +96,15 @@ module uses, and indexes them with `USize` when the C index is `uint8_t` … `ui
 changes after it 2.7, 4.6 and 2.0. Arrays as struct members are still bits in words, and arrays of
 structs are `Array`s of boxed structs (array_structs 41×): element kinds are scalars only.
 
-### 10. Sum types of scalars stored inline
+### 10. Sum types of scalars stored inline (not needed for C)
 
-**Gap.** A `lean union` (an inductive type) is a heap object per value: lean_shape 9×. C-layout
-tagged unions avoid this already but are 45× (tagged_shape), from copying variants in and out of
-raw storage.
+A `lean union` is a Lean inductive by design, and costs what the same Lean type costs: it is not
+measured against C. C's `tagged union` has C's layout already; its gap (tagged_shape) is CStyle's
+copying of variants in and out of raw storage, not the representation.
 
-**Change.** An inductive type whose constructors' fields are all scalars is a value: a tag and the
-largest constructor's fields, as a C tagged union. `cases` reads the tag; a projection reads the
-field at its constructor's offset. Extends `[unboxed_struct]` from one constructor to several.
+An inductive type whose constructors' fields are all scalars could be a value (a tag and the
+largest constructor's fields, extending `[unboxed_struct]` to several constructors), which would
+speed up Lean code generally, and is what 11 builds on.
 
 ### 11. Unboxed results of inductive types
 
@@ -112,7 +112,8 @@ field at its constructor's offset. Extends `[unboxed_struct]` from one construct
 type of scalars: a loop with an early `return` exits with an allocated `Option` (early_exit 2.5×).
 
 **Change.** Return a tag word plus the fields' words, as 7 does for structures; the wrapper
-rebuilds the constructor the tag names. Follows from 10.
+rebuilds the constructor the tag names. `do` notation builds these for C's `return` inside a loop,
+so C code pays for them.
 
 ### 12. Hardware float-to-integer conversion
 
@@ -233,7 +234,7 @@ a structure, tuple, array, `Option` or inductive is a reference-counted heap obj
 scalar inside one is boxed (a separate heap object for `UInt64`, `Float`, `USize`). CStyle can
 choose which Lean type a C type becomes, but every choice other than a single scalar allocates.
 Only the compiler can keep a value on the stack (1, 7, 9, 15 for results, 13 by pointer; still
-missing: tuples anywhere else (15), sum types (10, 11), arrays of structs).
+missing: tuples anywhere else (15), the `Option` of an early return (11)).
 
 **Types are lowered by name, not by instantiation.** The compiler gives each type name one
 representation, so `Prod UInt32 UInt32` cannot be a value while `Prod Nat Nat` stays an object, and
