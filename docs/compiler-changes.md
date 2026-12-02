@@ -36,6 +36,8 @@ investigation, not proposed upstream). A ratio is the fork's after the change un
 | 28 | Closed terms of `[unboxed_array]` types from 33 bytes, run by the interpreter while compiling, are `static const` data | a table computed from constants was filled in when first read, behind a check Clang cannot see through, so it could not fold the values as it folds C's | matmul4 2.3 → 1.57 (with CStyle 95ad6d9) | d7c08ba88d |
 | 29 | Loops are `always_inline` into their callers (not into boxed wrappers, nor loops calling each other) | Clang optimized a loop's function before inlining it, without its start (`i = 0`, a constant table), and folds made then kept the inlined loop from being unrolled | matmul4 1.57 → 0.84, switch_vm 1.7 → 1.63; libleanshared +0.4% | 49765514f9 |
 | 30 | An array member projected from a struct rebuilt in place, written in place and put back at its offset, is the struct's field itself | `s.h[j] = v` copied the array out of the struct and back per write, a wide load after narrow stores | struct_arraymember 2.9 → 0.89 (with CStyle 011be45) | 3184d212fb |
+| 32 | `lean_float_of_bits` canonicalizes NaN on the bits, an integer compare and select, before they become a float | the float NaN test and blend sat in the vector unit on the way to every use of a bit-cast float | union_pun 1.37 → 1.0 | 0b80f34a91 |
+| 33 | `c_call` also lowers `memcmp` and `strncmp` of byte arrays, the bound clamped to the arrays and the sign made -1, 0 or 1 | (CStyle's `memcmp`/`strncmp`, 98775fa) | | 8f1adf8818 |
 | 25 | An element write of an `[unboxed_array]` field makes the struct at once (`uarrSet`), whose field the written array is | after `proj[0] (S.mk d)` simplified to `d`, a read following a write was of a plain `Array`, converted from and back to the struct on every iteration | (needed by CStyle's proved accesses, fdf2750) | fae1d8d3a3 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
@@ -295,17 +297,24 @@ them as C's does.
 
 ### 31. Results since: what is left
 
-All kernels are within 1.55× of C. What remains, each looked at:
+All kernels are within 1.6× of C. What remains, each looked at:
 
-- **bool_logic (1.5×).** C unrolls by two and proves `flip` is the index's parity, then needs
-  no branch; ours keeps `flip` in a register. Same code otherwise.
+- **bool_logic (1.5×).** LLVM's IndVarSimplify replaces C's toggled `flip` by the index's parity,
+  after which the loop unrolls by two without branches. Our loop reaches that pass with the same
+  IR but for one thing: InstCombine has made its phi `!flip` (starting `true`), since our
+  condition uses `flip` negated, and IndVarSimplify only merges recurrences that are identical,
+  not ones differing by a constant. Swapping the branches in the emitted C does not change it
+  (InstCombine canonicalizes them back).
 - **switch_vm (1.46×).** C unrolls the 16 steps over its constant opcodes into straight-line
   code. Ours keeps the loop: with the table constant data, Clang folds `code[pc] == k` into bit
   tests on `pc` instead of unrolling (2.2×), so tables under 33 bytes stay filled in when read.
-- **union_pun (1.37×).** The NaN canonicalization of float bit casts (see Structural limits).
-- **int_narrow (1.25×).** The same instructions; `lean.h` types its `uint8_t` operations as
-  bytes, so Clang keeps them in 8-bit registers, with partial-register merges C's `int`
-  promotions avoid.
+- **union_pun (1.0×, item 32).** All of its 1.37× was NaN canonicalization (1.0× without it);
+  done on the bits instead, it costs nothing measurable.
+- **int_narrow (1.22×).** Not branch layout (1.2× with `-mbranches-within-32B-boundaries`
+  too). The same operations as C's, but Clang keeps our `uint8_t` state in 8-bit registers and
+  zero-extends it on the critical path each iteration, where C's stays in 32-bit ones. Declaring
+  narrow locals as `unsigned` would change it, but EmitC copies struct fields by `sizeof` the
+  variable, which that would break.
 - **float_cast (1.2×).** The saturation Lean defines (item 12).
 - **sort (0.9–1.25×).** Branch layout: the same instructions run at 0.73× of C with
   `-mbranches-within-32B-boundaries`; which build is slower depends on where the inner loop's
