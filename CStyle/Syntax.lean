@@ -826,6 +826,11 @@ meta partial def fieldInitValue (v : Syntax) : MacroM Term := do
     `(c_dinit% [$[$names := $vals],*])
   else transExpr ⟨v⟩
 
+/-- The factors of a product `a * b * c`. -/
+meta partial def productFactors (e : Syntax) : Array Syntax :=
+  if binaryOp? ⟨e⟩ == some "*" then productFactors (unparen e[0]) ++ productFactors (unparen e[2])
+  else #[e]
+
 /-- `malloc(sizeof(T))`, a zeroed `T` on the heap; `malloc(sizeof(T) * n)` and `calloc(n,
 sizeof(T))`, a heap array of `n` zeroed `T`s. Memory is freed when its last reference goes, so
 there is no `free`. `none` for other calls. -/
@@ -837,17 +842,23 @@ meta partial def transAlloc? (call : Syntax) : MacroM (Option Term) := do
   let one (t : Syntax) : MacroM Term := do
     let ty ← elem t
     `((CPtr.new (default : $ty) : c_ptrty% ($ty)))
-  let many (t n : Syntax) : MacroM Term := do
+  let manyOf (t : Syntax) (count : Term) : MacroM Term := do
     let ty ← elem t
-    `((CHeapArray.zeros (CIndex.toNat $(← transExpr ⟨n⟩)) : c_heaparr% ($ty)))
+    `((CHeapArray.zeros $count : c_heaparr% ($ty)))
+  let many (t n : Syntax) : MacroM Term := do manyOf t (← `(CIndex.toNat $(← transExpr ⟨n⟩)))
   match call[0].getId.eraseMacroScopes with
   | `malloc =>
     let [a] := args.toList | Macro.throwErrorAt call "`malloc` takes one size"
     if let some t := sizeofType? a then return some (← one t)
-    let a := unparen a
-    if binaryOp? ⟨a⟩ == some "*" then
-      if let some t := sizeofType? a[0] then return some (← many t a[2])
-      if let some t := sizeofType? a[2] then return some (← many t a[0])
+    -- A product with one `sizeof(T)` factor: the others multiply to the count.
+    let factors := productFactors (unparen a)
+    if let some k := factors.findIdx? (sizeofType? · |>.isSome) then
+      let rest := factors.eraseIdx! k
+      if !rest.isEmpty && !(rest.any (sizeofType? · |>.isSome)) then
+        let t := (sizeofType? factors[k]!).get!
+        let counts ← rest.mapM fun f => do `(CIndex.toNat $(← transExpr ⟨f⟩))
+        let count ← counts[1:].foldlM (fun acc c => `($acc * $c)) counts[0]!
+        return some (← manyOf t count)
     Macro.throwErrorAt a "`malloc`'s size is `sizeof(T)` or `sizeof(T) * n`"
   | `calloc =>
     let [n, a] := args.toList | Macro.throwErrorAt call "`calloc` takes a count and a size"
@@ -2202,11 +2213,11 @@ public structure CStyle.{arr} where
   deriving Inhabited, BEq, DecidableEq, Repr
 
 @[inline] public def CStyle.{arr}.getU (a : CStyle.{arr}) (i : USize) : {elem} :=
-  if h : i.toNat * {w} + {w} ≤ a.bytes.size then (a.bytes.{get} i h){ofRaw} else 0
+  if h : i < a.bytes.usize / {w} then (a.bytes.{get} i h){ofRaw} else 0
 
 @[inline] public def CStyle.{arr}.modifyU (a : CStyle.{arr}) (i : USize) (f : {elem} → {elem}) :
     CStyle.{arr} :=
-  if h : i.toNat * {w} + {w} ≤ a.bytes.size then
+  if h : i < a.bytes.usize / {w} then
     ⟨a.bytes.{set} i (f (a.bytes.{get} i h){ofRaw}){toRaw} h⟩
   else a
 
