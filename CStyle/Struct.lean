@@ -2087,7 +2087,9 @@ meta def isCArrayParam (e : Expr) : MetaM Bool := do
             else a),
       ← `(@[expose, inline] public def $(sub `modify) (a : $id) (i : Nat) (f : $ty → $ty) : $id :=
             a.set i (f (a.get i))),
-      ← `(@[expose, inline] public def $(sub `ofArray) (xs : Array $ty) : $id :=
+      -- Not inlined: once a fixed array is its constructor, reads of its `data` simplify to the
+      -- `Array`, a boxed one, and a constant table is no longer a fixed array.
+      ← `(@[expose, noinline] public def $(sub `ofArray) (xs : Array $ty) : $id :=
             ⟨Array.ofFn (n := $nLit) fun j => xs[j.val]?.getD default, by simp⟩),
       -- With a `USize` index, as a `uint32_t` or `size_t` C index is: compared and converted
       -- without `Nat`, which would box it.
