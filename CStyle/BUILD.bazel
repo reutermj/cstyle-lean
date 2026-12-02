@@ -38,6 +38,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Attr",
         ":MemLaws",
         ":WordsLaws",
+        ":Bounds",
     ],
     visibility = ["//:__subpackages__"],
 )
@@ -108,6 +109,26 @@ lean_module(
         ":Runtime",
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Bounds",
+    src = "Bounds.lean",
+    meta_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Meta.AppBuilder",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Types",
+    ],
+    module = "CStyle.Bounds",
+    public_deps = [
+        ":Runtime",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Omega",
+        "@rules_lean//lean/stdlib:Lean.Meta.AppBuilder",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Simproc",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Types",
     ],
     visibility = ["//:__subpackages__"],
 )
