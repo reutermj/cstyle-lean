@@ -31,6 +31,11 @@ investigation, not proposed upstream). A ratio is the fork's after the change un
 | 23 | A struct a constructor builds and returns is built in `*_ret`; a struct passed back to a loop parameter shares its C variable | a loop's result tuple was built in a local and copied to `_ret`; the back edge copied the updated array into the parameter | sort 2.06 → 0.93, struct_small 1.9 → 0.97 | baba3fee53 |
 | 24 | A struct over 16 bytes rebuilt from one that is dead afterwards is built in its C variable, writing only the changed fields | `{ s with f := v }` zeroed a new struct and copied every field | struct_arraymember 4.6 → 2.8 (with CStyle e8ac437: typed structs hold array members as fixed arrays) | e34dae1198 |
 | 26 | `@[c_call strnlen]`: calls to a function of a byte array and a bound compile to C's `strnlen` on the array's bytes, stating its result ≤ the bound for Clang; hoisting takes literal arguments as invariant (see below) | `strlen` was a byte loop where C calls libc's vectorized one; `strnlen s 44` stayed in the loop, its `44` being a let | strings 1.6 → 1.43 (with CStyle's `CArray.strnlen`) | 6042140036 |
+| 12 | Float-to-integer conversions clamp with compare-selects, convert, and select 0 for NaN, without branches | the saturating conversion's branches kept Clang from vectorizing a loop converting floats | float_cast 1.64 → 1.2 | ec68884a63 |
+| 27 | In-out results: a result field of a by-pointer parameter's type is left in the parameter's storage, and a caller projecting it reads it there (`InOutResult`, recorded for other modules); an element write `a[i].f = v` writes only the changed fields | a loop returned its updated array in a tuple, copied in by the callee and back out by the caller on every call; an element update rebuilt and stored the whole struct, which blocked vectorization | array_structs 1.85 → 1.0, strings 1.43 → 1.14 | 3308ce9e8c |
+| 28 | Closed terms of `[unboxed_array]` types from 33 bytes, run by the interpreter while compiling, are `static const` data | a table computed from constants was filled in when first read, behind a check Clang cannot see through, so it could not fold the values as it folds C's | matmul4 2.3 → 1.57 (with CStyle 95ad6d9) | d7c08ba88d |
+| 29 | Loops are `always_inline` into their callers (not into boxed wrappers, nor loops calling each other) | Clang optimized a loop's function before inlining it, without its start (`i = 0`, a constant table), and folds made then kept the inlined loop from being unrolled | matmul4 1.57 → 0.84, switch_vm 1.7 → 1.63; libleanshared +0.4% | 49765514f9 |
+| 30 | An array member projected from a struct rebuilt in place, written in place and put back at its offset, is the struct's field itself | `s.h[j] = v` copied the array out of the struct and back per write, a wide load after narrow stores | struct_arraymember 2.9 → 0.89 (with CStyle 011be45) | 3184d212fb |
 | 25 | An element write of an `[unboxed_array]` field makes the struct at once (`uarrSet`), whose field the written array is | after `proj[0] (S.mk d)` simplified to `d`, a read following a write was of a plain `Array`, converted from and back to the struct on every iteration | (needed by CStyle's proved accesses, fdf2750) | fae1d8d3a3 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
@@ -132,13 +137,16 @@ type of scalars: a loop with an early `return` exits with an allocated `Option` 
 rebuilds the constructor the tag names. `do` notation builds these for C's `return` inside a loop,
 so C code pays for them.
 
-### 12. Hardware float-to-integer conversion
+### 12. Hardware float-to-integer conversion (done, ec68884a63)
 
 **Gap.** Lean's float-to-integer conversions saturate and map NaN to zero with comparisons and
 branches before the conversion; C's is one instruction (float_cast 3.4×).
 
-**Change.** Convert with the instruction and correct the out-of-range results afterwards
-(`cvttsd2si` returns a known sentinel for them), keeping Lean's semantics.
+**Change made.** `lean.h` clamps with compare-selects (`maxsd`/`minsd`, which take a NaN to the
+lower bound), converts, and selects 0 for a NaN; a bound a double cannot hold exactly (2^63, 2^64)
+is selected after converting the largest double below it, and `Float32` widens to double, exactly.
+Checked against the old definitions on every bound and 60M random inputs. The loop now
+vectorizes; the remaining 1.2× is the clamping C's undefined behaviour skips.
 
 ### 13. Large values by reference (done, 17ce949e06)
 
@@ -155,9 +163,16 @@ interpreter calls boxed versions, so neither sees the convention. 16 bytes rathe
 and struct_nested lose a few percent (1.0 → 1.07), since Clang keeps fewer fields in registers
 behind a pointer.
 
-### 14. Loops without a call per execution (partly done)
+### 14. Loops without a call per execution (done, 49765514f9)
 
-**Since.** Clang does inline most loop functions into their callers and unrolls them (matmul4's
+**Done.** Loops are `always_inline`, which Clang applies before optimizing anything, so a loop
+is simplified knowing its start, as C's is in its function (matmul4 0.84×). Emitting functions
+other modules cannot reach as `static` instead does not work: Lean reuses specializations across
+modules, so no declaration of a module is known to be unreferenced by others (the link failed).
+Inlining only into other loops did not help (matmul4 stayed 2.3×): the start is in the
+non-loop caller.
+
+**Before.** Clang does inline most loop functions into their callers and unrolls them (matmul4's
 `q` loop is straight-line code); the constants a function reads are initialized once on entry
 rather than tested at each read (8c2784658f). What it does not inline is a loop function with
 several callers in the C file: besides the caller that runs, the full-result versions of other
@@ -277,6 +292,24 @@ because its `44` was a let.
 What remains of strings (1.43×) is not `strnlen`: `count(c, s)` returns `s` with its result, as a
 loop's state does, so its two calls read two copies and Clang cannot share one length between
 them as C's does.
+
+### 31. Results since: what is left
+
+All kernels are within 1.55× of C. What remains, each looked at:
+
+- **bool_logic (1.5×).** C unrolls by two and proves `flip` is the index's parity, then needs
+  no branch; ours keeps `flip` in a register. Same code otherwise.
+- **switch_vm (1.46×).** C unrolls the 16 steps over its constant opcodes into straight-line
+  code. Ours keeps the loop: with the table constant data, Clang folds `code[pc] == k` into bit
+  tests on `pc` instead of unrolling (2.2×), so tables under 33 bytes stay filled in when read.
+- **union_pun (1.37×).** The NaN canonicalization of float bit casts (see Structural limits).
+- **int_narrow (1.25×).** The same instructions; `lean.h` types its `uint8_t` operations as
+  bytes, so Clang keeps them in 8-bit registers, with partial-register merges C's `int`
+  promotions avoid.
+- **float_cast (1.2×).** The saturation Lean defines (item 12).
+- **sort (0.9–1.25×).** Branch layout: the same instructions run at 0.73× of C with
+  `-mbranches-within-32B-boundaries`; which build is slower depends on where the inner loop's
+  jumps fall. Ratios within ~15% of each other are not distinguishable by this harness.
 
 ## Structural limits
 
