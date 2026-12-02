@@ -67,6 +67,10 @@ structure MState where
   continues : List Moved := []
   /-- Memo of `owns`. -/
   owning : Std.HashMap Name Bool := {}
+  /-- The function checked, and the parameters it keeps as far as known, for its recursive
+  calls. -/
+  self : Name := .anonymous
+  selfConsumes : Array Nat := #[]
 
 abbrev MoveM := StateT MState TermElabM
 
@@ -173,6 +177,7 @@ meta def assignPath (moved : Moved) (p : MPath) (ref : Syntax) : MoveM Moved := 
 
 /-- The parameters `f` keeps, as it recorded them. -/
 meta def consumesOf (f : Syntax) : MoveM (Array Nat) := do
+  if f.getId == (← get).self then return (← get).selfConsumes
   let some n ← (try some <$> realizeGlobalConstNoOverloadWithInfo f catch _ => pure none)
     | return #[]
   let some (.defnInfo d) := (← getEnv).find? (n ++ `cConsumes) | return #[]
@@ -400,8 +405,14 @@ meta def checkMoves (d : Syntax) : CommandElabM Unit := do
         else if isPtr && usesPointerValue x d[8] then mkApp (mkConst ``Option [0]) elemTy
         else elemTy
       vars := vars.insert x { type := ty, isView := isPtr && (optional? p[0]).isSome, param? := some k }
-    let (_, st) ← (checkStmts [] d[8][1].getArgs).run { vars }
-    return st.consumed
+    -- Recursive calls keep what the function keeps: iterated until that settles.
+    let mut consumed := #[]
+    for _ in [0:4] do
+      let (_, st) ← (checkStmts [] d[8][1].getArgs).run
+        { vars, self := name.getId, selfConsumes := consumed }
+      if st.consumed.size == consumed.size then break
+      consumed := st.consumed
+    return consumed
   if consumed.isEmpty then return
   let n := mkIdentFrom name (name.getId ++ `cConsumes)
   let lit := Syntax.mkStrLit (",".intercalate (consumed.toList.map toString))

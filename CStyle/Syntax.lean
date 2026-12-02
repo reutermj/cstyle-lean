@@ -300,6 +300,9 @@ returns the updated value with its result, `(result, (p₁, p₂, ...))`, and a 
 an array or a pointer writes it back. `<f>.cRefs` lists which parameters are references; the call
 elaborators below read it, since a call site cannot see the function's declaration. -/
 
+/-- `c_ifref% f k a b`: `b` if `f` takes argument `k` by reference, otherwise `a`. -/
+syntax (name := cIfRef) "c_ifref%" ident num term:max term:max : term
+
 /-- `c_arg% f k e`: `e` as argument `k` of `f`. A pointer where `f` takes the value is the object
 it points to (zero for `NULL`); a value where `f` takes a pointer is a new object holding it. -/
 syntax (name := cArg) "c_arg%" ident num term:max : term
@@ -315,14 +318,20 @@ syntax (name := cRes) "c_res%" ident term:max : term
 take that argument by reference. -/
 syntax (name := cRef) "c_ref%" ident num term:max (term:max)? : term
 
-/-- The parameters of `f` that are references. -/
+/-- The parameters of `f` that are references. A function's own are declared before it, for its
+recursive calls. -/
 meta def refsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
-  try
-    let n ← Lean.Elab.realizeGlobalConstNoOverloadWithInfo f
-    let some (.defnInfo d) := (← getEnv).find? (n ++ `cRefs) | return #[]
-    let .lit (.strVal s) := d.value.consumeMData | return #[]
-    return ((s.splitOn ",").filterMap String.toNat?).toArray
-  catch _ => return #[]
+  let decl? ← try
+      let n ← Lean.Elab.realizeGlobalConstNoOverloadWithInfo f
+      pure ((← getEnv).find? (n ++ `cRefs))
+    catch _ =>
+      try
+        let n ← Lean.Elab.realizeGlobalConstNoOverloadWithInfo (mkIdentFrom f (f.getId ++ `cRefs))
+        pure ((← getEnv).find? n)
+      catch _ => pure none
+  let some (.defnInfo d) := decl? | return #[]
+  let .lit (.strVal s) := d.value.consumeMData | return #[]
+  return ((s.splitOn ",").filterMap String.toNat?).toArray
 
 @[term_elab cCall] meta def elabCCall : Lean.Elab.Term.TermElab := fun stx expected? => do
   if !(← refsOf stx[1]).isEmpty then
@@ -330,6 +339,10 @@ meta def refsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
   let f : Ident := ⟨stx[1]⟩
   let args ← stx[2].getArgs.mapIdxM fun k a => `(c_arg% $f $(Syntax.mkNumLit (toString k)) $(⟨a⟩))
   Lean.Elab.Term.elabTerm (← if args.isEmpty then pure (f : Term) else `($f $args*)) expected?
+
+@[term_elab cIfRef] meta def elabCIfRef : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let k := stx[2].isNatLit?.getD 0
+  Lean.Elab.Term.elabTerm (if (← refsOf stx[1]).contains k then stx[4] else stx[3]) expected?
 
 @[term_elab cRes] meta def elabCRes : Lean.Elab.Term.TermElab := fun stx expected? => do
   let r : Term := ⟨stx[2]⟩
@@ -352,6 +365,8 @@ meta def refsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
       let new ← Lean.Elab.Term.elabTerm t none
       let oldTy ← Lean.Meta.whnfR (← instantiateMVars (← Lean.Meta.inferType old))
       let newTy ← Lean.Meta.whnfR (← instantiateMVars (← Lean.Meta.inferType new))
+      -- The variable's type may not be known yet, inside an update's `fun old => ...`.
+      if oldTy.getAppFn.isMVar || newTy.getAppFn.isMVar then Lean.Elab.Term.tryPostpone
       let (o, n) := (oldTy.isAppOfArity ``Option 1, newTy.isAppOfArity ``Option 1)
       if o && !n then
         return ← Lean.Elab.Term.elabTerm (← `(Option.map (fun _ => $t) $(⟨x⟩))) expected?
@@ -385,13 +400,11 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
   -- Most arguments are of the parameter's type, and literals need it.
   let saved ← saveState
   try
+    -- Only the argument's own pending elaboration is settled: others wait for their types.
     return ← Lean.Elab.Term.withoutErrToSorry do
-      let v ← Lean.Elab.Term.elabTermEnsuringType e pt
-      Lean.Elab.Term.synthesizeSyntheticMVarsNoPostponing
-      return v
+      Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTermEnsuringType e pt)
   catch _ => saved.restore
-  let v ← Lean.Elab.Term.elabTerm e none
-  Lean.Elab.Term.synthesizeSyntheticMVarsNoPostponing
+  let v ← Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTerm e none)
   let ty ← Lean.Meta.whnfR (← instantiateMVars (← Lean.Meta.inferType v))
   let (p, a) := (pt.isAppOfArity ``Option 1, ty.isAppOfArity ``Option 1)
   if p && !a && !ty.getAppFn.isMVar then
@@ -402,8 +415,7 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
 
 @[term_elab cPtr] meta def elabCPtr : Lean.Elab.Term.TermElab := fun stx expected? => do
   let α ← Lean.Elab.Term.elabType stx[2]
-  let v ← Lean.Elab.Term.elabTerm stx[4] none
-  Lean.Elab.Term.synthesizeSyntheticMVarsNoPostponing
+  let v ← Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTerm stx[4] none)
   let ty ← Lean.Meta.whnfR (← instantiateMVars (← Lean.Meta.inferType v))
   if ty.isAppOfArity ``Array 1 then
     unless ← Lean.Meta.isDefEq ty.appArg! α do
@@ -583,6 +595,14 @@ meta def modifyName (field : Ident) : Ident :=
   mkIdentFrom field (.mkSimple s!"modify_{field.getId}")
 
 meta partial def unparen (e : Syntax) : Syntax := if e.isOfKind ``eParen then unparen e[1] else e
+
+/-- The variable a path of members, subscripts and dereferences starts from. -/
+meta partial def pathRoot? (e : Syntax) : Option Name :=
+  match e.getKind with
+  | ``eVar => e[0].getId.components.head?
+  | ``eArrow | ``eMember | ``eIndex => pathRoot? e[0]
+  | ``eDeref | ``eParen => pathRoot? e[1]
+  | _ => none
 
 /-- Whether `e` is `NULL`. -/
 meta partial def isNull (e : Syntax) : Bool :=
@@ -785,8 +805,8 @@ macro_rules
 
 /-- `v := g v` for the variable at the root of the lvalue `lv`, where `g` rewrites the part of `v`
 that `lv` names (see `c_update%`). -/
-meta def transUpdate (lv : TSyntax `cexpr) (g : Term → MacroM Term) :
-    MacroM (TSyntax `doElem) := do
+meta def transUpdateParts (lv : TSyntax `cexpr) (g : Term → MacroM Term) :
+    MacroM (Ident × Term) := do
   let (base, steps) ← transPath lv
   unless base.raw.isIdent do Macro.throwErrorAt lv "expression is not assignable"
   let root : Ident := ⟨base.raw⟩
@@ -798,9 +818,14 @@ meta def transUpdate (lv : TSyntax `cexpr) (g : Term → MacroM Term) :
       pure (mkIdentFrom root r, fieldSteps ++ steps)
     | [] => Macro.throwUnsupported
   if steps.isEmpty then
-    return ← `(doElem| $root:ident := $(← g root))
+    return (root, ← g root)
   let old ← `(old)
-  `(doElem| $root:ident := c_update% $root $steps* with (fun $(⟨old⟩):ident => $(← g old)))
+  return (root, ← `(c_update% $root $steps* with (fun $(⟨old⟩):ident => $(← g old))))
+
+meta def transUpdate (lv : TSyntax `cexpr) (g : Term → MacroM Term) :
+    MacroM (TSyntax `doElem) := do
+  let (root, t) ← transUpdateParts lv g
+  `(doElem| $root:ident := $t)
 
 meta def isPlainVar (lv : TSyntax `cexpr) : Bool :=
   lv.raw.isOfKind ``eVar && lv.raw[0].getId.isAtomic
@@ -825,6 +850,8 @@ structure Ctx where
   /-- Array and pointer variables, and pointer parameters: passing one to a call passes it by
   reference. -/
   arrays : Array Name := #[]
+  /-- `const` pointer parameters, which nothing writes through. -/
+  views : Array Name := #[]
 
 /-- The length of an array `T x[] = "..."`: the string's UTF-8 bytes and a zero. -/
 meta def stringArrayLength? (init : Option Syntax) : Option Nat := do
@@ -842,8 +869,11 @@ meta def hoistCall? (ctx : Ctx) (e : Syntax) :
   let f : Ident := ⟨e[0]⟩
   let args := e[2].getSepArgs
   let isRef (a : Syntax) := a.isOfKind ``eAddr || (a.isOfKind ``eVar && ctx.arrays.contains a[0].getId)
+  -- A member may be a pointer, which the callee may write through.
+  let isMember (a : Syntax) := ((unparen a).isOfKind ``eArrow || (unparen a).isOfKind ``eMember) &&
+    !(pathRoot? (unparen a)).any ctx.views.contains
   -- An array parameter takes a string literal by reference too, with nothing to write back.
-  unless args.any (fun a => isRef a || a.isOfKind ``eStr) do return none
+  unless args.any (fun a => isRef a || isMember a || a.isOfKind ``eStr) do return none
   if (← transAlloc? e).isSome then return none
   let r ← `(r)
   let vals ← args.mapIdxM fun k a => do
@@ -853,9 +883,11 @@ meta def hoistCall? (ctx : Ctx) (e : Syntax) :
   let mut items := #[← `(doElem| let $(⟨r⟩):ident := $call)]
   for (a, k) in args.zipIdx do
     let kLit := Syntax.mkNumLit (toString k)
-    if a.isOfKind ``eAddr then
-      -- A pointer the callee only reads is not written back: `c_ref%` keeps `old`.
-      items := items.push (← transUpdate ⟨a[1]⟩ (fun old => `(c_ref% $f $kLit $r $old)))
+    if a.isOfKind ``eAddr || isMember a then
+      -- Written back only if the callee writes through it.
+      let lv : TSyntax `cexpr := if a.isOfKind ``eAddr then ⟨a[1]⟩ else ⟨unparen a⟩
+      let (root, t) ← transUpdateParts lv (fun old => `(c_ref% $f $kLit $r $old))
+      items := items.push (← `(doElem| $root:ident := c_ifref% $f $kLit $root $t))
     else if isRef a then
       let x : Ident := ⟨a[0]⟩
       items := items.push (← `(doElem| $x:ident := c_ref% $f $kLit $r $x))
@@ -1264,14 +1296,32 @@ meta partial def writtenThrough (s : Syntax) : Array Name :=
     else #[]
   s.getArgs.foldl (fun acc a => acc ++ writtenThrough a) here
 
+/-- The variables at the root of members passed to calls, `f(x->next)`: a pointer, which the
+callee may write through. -/
+meta partial def memberArgRoots (s : Syntax) : Array Name :=
+  let here := if s.isOfKind ``eCall && !readOnlyCalls.contains s[0].getId.eraseMacroScopes then
+      s[2].getSepArgs.foldl (fun acc a =>
+        let a := unparen a
+        if a.isOfKind ``eArrow || a.isOfKind ``eMember then acc ++ assignedVars.rootVar a else acc) #[]
+    else #[]
+  s.getArgs.foldl (fun acc a => acc ++ memberArgRoots a) here
+
+/-- Whether `s` calls the function `f`. -/
+meta partial def callsItself (f : Name) (s : Syntax) : Bool :=
+  (s.isOfKind ``eCall && s[0].getId == f) || s.getArgs.any (callsItself f)
+
 meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
   let isStatic := (optional? d[0]).isSome
   let isInline := (optional? d[1]).isSome
   let name : Ident := ⟨d[4]⟩
   let params := d[6].getSepArgs
   let body := d[8][1].getArgs
-  let assigned := assignedVars d[8]
-  let through := writtenThrough d[8]
+  let views := params.filterMap fun p =>
+    if (optional? p[0]).isSome && (optional? p[2]).isSome then (optional? p[3]).map (·.getId) else none
+  -- A member of a pointer passed to a call may be written through, which writes the pointer.
+  let viaMembers := (memberArgRoots d[8]).filter (!views.contains ·)
+  let assigned := assignedVars d[8] ++ viaMembers
+  let through := writtenThrough d[8] ++ viaMembers
   let mut binders : Array (TSyntax ``Parser.Term.bracketedBinder) := #[]
   let mut rebinds : Array (TSyntax `doElem) := #[]
   let mut refs : Array Ident := #[]
@@ -1310,7 +1360,7 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
     | none =>
       unless scalarName? t == some "void" && params.size == 1 && !isPtr do
         Macro.throwErrorAt p "parameter needs a name"
-  let ctx : Ctx := { refs, arrays }
+  let ctx : Ctx := { refs, arrays, views }
   let retTy ← if (optional? d[3]).isSome then ptrType ⟨d[2]⟩ else transType ⟨d[2]⟩
   let mut items := rebinds ++ (← transStmts ctx body)
   -- A `void` function returning references returns them when control reaches its end.
@@ -1320,23 +1370,25 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
   let retTy ← if refs.isEmpty then pure retTy else `($retTy × $(← mkProd refTypes))
   let seq ← mkSeq items
   let bodyTerm ← `(Id.run do $seq)
-  let cmd ← match isStatic, isInline with
-    | true, true => `(command| @[expose, inline] private def $name $binders* : $retTy := $bodyTerm)
-    | true, false => `(command| @[expose] private def $name $binders* : $retTy := $bodyTerm)
-    | false, true => `(command| @[expose, inline] public def $name $binders* : $retTy := $bodyTerm)
-    | false, false => `(command| @[expose] public def $name $binders* : $retTy := $bodyTerm)
+  -- A function calling itself is `partial`: Lean cannot prove that C's recursion ends.
+  let cmd ← match isStatic, isInline, callsItself name.getId d[8] with
+    | true, _, true => `(command| @[expose] private partial def $name $binders* : $retTy := $bodyTerm)
+    | false, _, true => `(command| @[expose] public partial def $name $binders* : $retTy := $bodyTerm)
+    | true, true, _ => `(command| @[expose, inline] private def $name $binders* : $retTy := $bodyTerm)
+    | true, false, _ => `(command| @[expose] private def $name $binders* : $retTy := $bodyTerm)
+    | false, true, _ => `(command| @[expose, inline] public def $name $binders* : $retTy := $bodyTerm)
+    | false, false, _ => `(command| @[expose] public def $name $binders* : $retTy := $bodyTerm)
   -- The fixed arrays the body's local arrays are, declared first.
   let fixed ← (← fixedArrayDecls d[8]).mapM fun (t, n) =>
     `(command| cstyle_fixed_array% ($t) ($n))
   -- Then the move check, which needs the function and those it calls declared.
   let moves : TSyntax `command := ⟨Syntax.node .none `CStyle.cMoves #[Syntax.atom .none "cstyle_moves%", d]⟩
-  let cmds := fixed ++ #[cmd, moves]
-  if refs.isEmpty then return cmds
+  -- The references go first, for recursive calls.
   let refsName := mkIdentFrom name (name.getId ++ `cRefs)
   let refsLit := Syntax.mkStrLit (",".intercalate (refIdx.toList.map toString))
   let refsCmd ← if isStatic then `(command| private def $refsName : String := $refsLit)
     else `(command| @[expose] public def $refsName : String := $refsLit)
-  return cmds.push refsCmd
+  return fixed ++ (if refs.isEmpty then #[] else #[refsCmd]) ++ #[cmd, moves]
 
 /-- A struct field: its type, name, array size and bit width. -/
 structure Field where

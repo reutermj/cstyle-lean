@@ -205,3 +205,60 @@ void through_view(const Node *n) {
   const Node *v = n;
   v->value = 1;
 }
+
+/-! Recursion: a function calling itself is `partial`. A pointer member passed to a call that
+writes through it is written back. -/
+
+i32 sum_rec(const Node *n) {
+  if (n == NULL) return 0;
+  return n->value + sum_rec(n->next);
+}
+
+void bump_all(Node *n) {
+  if (n != NULL) {
+    n->value += 1;
+    bump_all(n->next);
+  }
+}
+
+Tree *tree_insert(Tree *t, i32 k) {
+  if (t == NULL) {
+    Tree *n = malloc(sizeof(Tree));
+    n->key = k;
+    return n;
+  }
+  if (k < t->key) t->left = tree_insert(t->left, k);
+  else t->right = tree_insert(t->right, k);
+  return t;
+}
+
+i32 tree_sum(const Tree *t) {
+  if (t == NULL) return 0;
+  return t->key + tree_sum(t->left) + tree_sum(t->right);
+}
+
+i32 depth(const Tree *t) {
+  if (t == NULL) return 0;
+  i32 l = depth(t->left);
+  i32 r = depth(t->right);
+  return 1 + (l > r ? l : r);
+}
+
+u32 fib(u32 n) {
+  if (n < 2) return n;
+  return fib(n - 1) + fib(n - 2);
+}
+
+i32 recursion() {
+  Node *list = push(push(push(NULL, 1), 2), 3);
+  bump_all(list);
+  Tree *t = NULL;
+  t = tree_insert(t, 5);
+  t = tree_insert(t, 2);
+  t = tree_insert(t, 8);
+  t = tree_insert(t, 1);
+  return sum_rec(list) * 1000 + tree_sum(t) * 10 + depth(t);
+}
+
+#guard recursion == 9000 + 160 + 3
+#guard fib 20 == 6765

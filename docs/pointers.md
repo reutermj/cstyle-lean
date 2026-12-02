@@ -1,8 +1,8 @@
 # Pointers: design
 
-Status: agreed 2026-12-02. Step 1 of the plan is done: `T *`, `malloc`/`calloc`, `NULL`, moves
-and `const` views, with `heap` functions and the byte-array `CStyle.Mem` removed. Structs with
-pointers are still Lean structures (step 3).
+Status: agreed 2026-12-02. Steps 1 and 2 of the plan are done: `T *`, `malloc`/`calloc`, `NULL`,
+moves and `const` views, with `heap` functions and the byte-array `CStyle.Mem` removed, and
+recursion. Structs with pointers are still Lean structures (step 3).
 
 ## Goals
 

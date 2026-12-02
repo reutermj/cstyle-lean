@@ -67,7 +67,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `uint8_t` … `uint64_t`, `int8_t` … `int64_t`, `size_t`, `ssize_t`, `float`, `double`, `bool`, `void` | `UInt8` … `Int64`, `USize`, `ISize`, `Float32`, `Float`, `Bool`, `Unit`. Except `bool`, the C names are abbreviations, so they show up as `uint32_t` in signatures and proof goals. |
 | `char`, `short`, `int`, `long`, `long long`, with `signed` or `unsigned` | The fixed-width type of their size on x86-64 and ARM64 Linux and macOS: `int` is `int32_t`, `long` and `long long` are `int64_t`, `unsigned short` is `uint16_t`. `char` is `int8_t`. |
 | Literals: `42`, `0xff`, `1.5`, `'a'`, suffixes `1u`, `10UL`, `1LL`, `1.5f` | A literal without a suffix takes its type from where it is used. With one it has the suffix's type: `u` is `uint32_t`, `l` and `ll` are `int64_t`, `ul` and `ull` are `uint64_t`, `f` is `float`. `'a'` is the number 97. |
-| Functions | `def`, with the body in `Id.run do`. `static` makes the function `private`; `inline` adds `@[inline]`. |
+| Functions | `def`, with the body in `Id.run do`. `static` makes the function `private`; `inline` adds `@[inline]`. A function calling itself is a `partial def`, which proofs cannot unfold: Lean cannot prove C's recursion ends. Functions calling each other are not supported. |
 | Locals, assignment, `+=` and the other compound assignments, `x++`, `++x` | `let mut` and reassignment |
 | `if`/`else`, `while`, `do … while`, `for`, `break`, `continue`, `return` | Lean's `do` notation |
 | `switch` with `case`/`default` | An `if` chain. Each case must end in `break`, `return` or `continue`. Several labels may share a body. |
