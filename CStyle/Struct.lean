@@ -2048,7 +2048,7 @@ meta def isCArrayParam (e : Expr) : MetaM Bool := do
       ← `(public instance : Coe $id (Array $ty) := ⟨(·.data)⟩),
       ← `(public instance : Coe (Array $ty) $id := ⟨$(sub `ofArray)⟩),
       ← `(public instance : CArray $id $ty :=
-            ⟨$(sub `get), $(sub `modify), $(sub `getU), $(sub `modifyU), (·.data)⟩)] do
+            ⟨$(sub `get), $(sub `modify), $(sub `getU), $(sub `modifyU), (·.data), fun _ => $nLit⟩)] do
     elabCommand cmd
 
 @[term_elab cArrTy] meta def elabCArrTy : TermElab := fun stx _ => do

@@ -35,6 +35,7 @@ class CArray (σ : Type) (α : outParam Type) where
   getU : σ → USize → α
   modifyU : σ → USize → (α → α) → σ
   toArray : σ → Array α
+  size : σ → Nat
 
 instance [Inhabited α] : CArray (Array α) α where
   get a i := a[i]!
@@ -42,6 +43,7 @@ instance [Inhabited α] : CArray (Array α) α where
   getU a i := a[i.toNat]!
   modifyU a i f := a.modify i.toNat f
   toArray a := a
+  size a := a.size
 
 @[simp] theorem CArray.get_array [Inhabited α] (a : Array α) (i : Nat) : CArray.get a i = a[i]! := rfl
 @[simp] theorem CArray.modify_array [Inhabited α] (a : Array α) (i : Nat) (f : α → α) :
@@ -51,6 +53,7 @@ instance [Inhabited α] : CArray (Array α) α where
 @[simp] theorem CArray.modifyU_array [Inhabited α] (a : Array α) (i : USize) (f : α → α) :
     CArray.modifyU a i f = a.modify i.toNat f := rfl
 @[simp] theorem CArray.toArray_array [Inhabited α] (a : Array α) : CArray.toArray a = a := rfl
+@[simp] theorem CArray.size_array [Inhabited α] (a : Array α) : CArray.size a = a.size := rfl
 
 /-- `strlen` of an `Array`. -/
 def strlenArray [BEq α] [OfNat α 0] (s : Array α) : size_t :=
@@ -63,9 +66,16 @@ where
     else s.size.toUSize
   termination_by s.size - i
 
-/-- `strlen(s)`: the number of elements of `s` before its first zero, or all of them. -/
-@[inline] def strlen [CArray σ α] [BEq α] [OfNat α 0] (s : σ) : size_t :=
-  strlenArray (CArray.toArray s)
+/-- `strlen(s)`: the number of elements of `s` before its first zero, or all of them. Read in
+place, so that a fixed array is not converted to an `Array` for it. -/
+@[specialize] def strlen [CArray σ α] [BEq α] [OfNat α 0] (s : σ) : size_t :=
+  go 0
+where
+  go (i : Nat) : size_t :=
+    if i < CArray.size s then
+      if CArray.get s i == 0 then i.toUSize else go (i + 1)
+    else (CArray.size s).toUSize
+  termination_by CArray.size s - i
 
 namespace CStyle
 

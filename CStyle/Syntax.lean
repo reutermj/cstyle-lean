@@ -771,6 +771,13 @@ structure Ctx where
   /-- In a `heap` function: statements act on memory. -/
   heap : Bool := false
 
+/-- The length of an array `T x[] = "..."`: the string's UTF-8 bytes and a zero. -/
+meta def stringArrayLength? (init : Option Syntax) : Option Nat := do
+  let i ← init
+  guard (i.isOfKind ``eStr)
+  let s ← i[0].isStrLit?
+  return s.toUTF8.size + 1
+
 meta partial def unparen (e : Syntax) : Syntax := if e.isOfKind ``eParen then unparen e[1] else e
 
 /-- A call passing `&lvalue`s or arrays: the call, then the arguments written back, and its value.
@@ -870,10 +877,19 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
         if designated.isSome then Macro.throwErrorAt decl "an array's initializer lists its elements"
         let (pre, v) ← transValue ctx i
         out := out ++ pre
-        let v ← match size with
-          | some n => `(arrayInit (CIndex.toNat $n) ($v : Array $ty))
-          | none => `(($v : Array $ty))
-        pure (← `(Array $ty), v)
+        -- A string's array is fixed, as a list's is: its length is the declared one or the
+        -- string's.
+        let len? : Option Term ← match size, stringArrayLength? (some i) with
+          | some n, some _ => pure (some (← `(CIndex.toNat $n)))
+          | none, some k => pure (some ⟨Syntax.mkNumLit (toString k)⟩)
+          | _, none => pure none
+        if let some len := len? then
+          pure (← `(c_arrty% ($ty) $len), ← `(c_arrmk% ($ty) $len (arrayInit $len ($v : Array $ty))))
+        else
+          let v ← match size with
+            | some n => `(arrayInit (CIndex.toNat $n) ($v : Array $ty))
+            | none => `(($v : Array $ty))
+          pure (← `(Array $ty), v)
       | false, _, _, _ =>
         if designated.isSome then Macro.throwErrorAt decl "an array's initializer lists its elements"
         else Macro.throwErrorAt decl "an array needs a size or a `{...}` initializer"
@@ -1086,7 +1102,7 @@ where
     else #[]
 
 /-- The element types and lengths of the local arrays in `s` that `transDeclarators` makes fixed:
-those with a length and no initializer or a list of elements. -/
+those with a length and no initializer or a list of elements, and those a string initializes. -/
 meta partial def fixedArrayDecls (s : Syntax) : MacroM (Array (Term × Term)) := do
   let mut here := #[]
   if s.isOfKind ``cvardecl then
@@ -1095,9 +1111,12 @@ meta partial def fixedArrayDecls (s : Syntax) : MacroM (Array (Term × Term)) :=
       let init := (if decl[3].getNumArgs == 2 then some decl[3][1] else none).map (·[0])
       let listOrNone := init.all fun i => i.getNumArgs == 3 && i[0].isToken "{" &&
         !i[1].getSepArgs.any (·.isOfKind ``cfieldInit)
-      if arr.size == 3 && listOrNone && (optional? decl[0]).isNone then
+      if arr.size == 3 && (optional? decl[0]).isNone then
         if let some n := optional? arr[1]! then
-          here := here.push (← transType ⟨s[1]⟩, ← `(CIndex.toNat $(← transExpr ⟨n⟩)))
+          if listOrNone || (stringArrayLength? init).isSome then
+            here := here.push (← transType ⟨s[1]⟩, ← `(CIndex.toNat $(← transExpr ⟨n⟩)))
+        else if let some k := stringArrayLength? init then
+          here := here.push (← transType ⟨s[1]⟩, Syntax.mkNumLit (toString k))
   return (← s.getArgs.mapM fixedArrayDecls).foldl (· ++ ·) here
 
 /-- Array variables declared anywhere in `s`. -/
