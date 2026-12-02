@@ -555,6 +555,14 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
   let v ← Lean.Elab.Term.ensureHasType pty v
   Lean.Elab.Term.ensureHasType expected? v
 
+/-- Proves that a C function's recursive calls decrease, for a recursive function declared total
+(CStyle.Termination). -/
+syntax (name := cDecreasing) "c_decreasing" : tactic
+
+/-- `cstyle_total% total partial`: the function `total`, a `def` whose recursion `c_decreasing`
+proves ends, or if it cannot, `partial`, the same function as a `partial def`. -/
+syntax (name := cTotal) "cstyle_total%" command command : command
+
 /-- `cstyle_unboxed% structure ...`: the structure, marked `[unboxed_struct]` when the compiler has
 that attribute, which keeps it as a value with C's layout. -/
 syntax (name := cUnboxed) "cstyle_unboxed%" command : command
@@ -1732,10 +1740,19 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
   let retTy ← if refs.isEmpty then pure retTy else `($retTy × $(← mkProd refTypes))
   let seq ← mkSeq items
   let bodyTerm ← `(Id.run do $seq)
-  -- A function calling itself is `partial`: Lean cannot prove that C's recursion ends.
+  -- A function calling itself is a `def` if its recursion provably ends (`c_decreasing`, as a walk
+  -- down a list does), otherwise `partial`.
   let cmd ← match isStatic, isInline, callsItself name.getId d[8] with
-    | true, _, true => `(command| @[expose] private partial def $name $binders* : $retTy := $bodyTerm)
-    | false, _, true => `(command| @[expose] public partial def $name $binders* : $retTy := $bodyTerm)
+    | true, _, true => do
+      let total ← `(command| @[expose] private def $name $binders* : $retTy := $bodyTerm
+        decreasing_by all_goals c_decreasing)
+      let part ← `(command| @[expose] private partial def $name $binders* : $retTy := $bodyTerm)
+      pure ⟨Syntax.node .none ``cTotal #[Syntax.atom .none "cstyle_total%", total, part]⟩
+    | false, _, true => do
+      let total ← `(command| @[expose] public def $name $binders* : $retTy := $bodyTerm
+        decreasing_by all_goals c_decreasing)
+      let part ← `(command| @[expose] public partial def $name $binders* : $retTy := $bodyTerm)
+      pure ⟨Syntax.node .none ``cTotal #[Syntax.atom .none "cstyle_total%", total, part]⟩
     | true, true, _ => `(command| @[expose, inline] private def $name $binders* : $retTy := $bodyTerm)
     | true, false, _ => `(command| @[expose] private def $name $binders* : $retTy := $bodyTerm)
     | false, true, _ => `(command| @[expose, inline] public def $name $binders* : $retTy := $bodyTerm)
@@ -1799,9 +1816,9 @@ meta def ptrOps (name ptr : Ident) (members : Array (Ident × Term)) :
   let fieldsOf ← xs.mapM fun x => `($s |>.$x:ident)
   let (null, mk) := (sub `null, sub `mk)
   return #[
-    ← `(command| @[expose, inline] public def $(sub `isSome) (p : $ptr) : Bool :=
+    ← `(command| @[expose, inline, simp] public def $(sub `isSome) (p : $ptr) : Bool :=
           match p with | $null:ident => false | $mk:ident .. => true),
-    ← `(command| @[expose, inline] public def $(sub `get) (p : $ptr) : $name :=
+    ← `(command| @[expose, inline, simp] public def $(sub `get) (p : $ptr) : $name :=
           match p with | $null:ident => default | $mk:ident $xs* => ⟨$xs,*⟩),
     ← `(command| @[expose, inline] public def $(sub `modify) (p : $ptr) (g : $name → $name) : $ptr :=
           match p with
@@ -2088,11 +2105,12 @@ meta def makePartial (cmd : Syntax) : Syntax :=
   unless st.declared.isEmpty do return
   modifyEnv fun env => pendingExt.setState env {}
   -- Each function's other declarations, then the definitions together, then the move checks.
-  let isDef (c : Syntax) := c.isOfKind ``Lean.Parser.Command.declaration
+  let isDef (c : Syntax) := c.isOfKind ``Lean.Parser.Command.declaration || c.isOfKind ``cTotal
   for (_, cs) in st.held do
     for c in cs do
       unless isDef c || c.isOfKind `CStyle.cMoves do Lean.Elab.Command.elabCommand c
-  let defs := st.held.flatMap fun (_, cs) => (cs.filter isDef).map makePartial
+  let defs := st.held.flatMap fun (_, cs) => (cs.filter isDef).map fun c =>
+    makePartial (if c.isOfKind ``cTotal then c[2] else c)
   if defs.size == 1 then Lean.Elab.Command.elabCommand defs[0]!
   else
     Lean.Elab.Command.elabCommand (Syntax.node .none ``Lean.Parser.Command.mutual

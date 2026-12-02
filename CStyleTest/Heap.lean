@@ -369,3 +369,10 @@ double through_calls() {
 
 -- 6 and 0 + 0.5 + 1.
 #guard through_calls == 7.5
+
+/-! Recursion that provably ends is a `def`, which proofs unfold: down a list or tree, and on a
+smaller integer. Recursion Lean cannot prove ends stays `partial`. -/
+
+theorem sum_rec_null : sum_rec CStyle.CPtr.null = 0 := by unfold sum_rec; rfl
+theorem tree_sum_null : tree_sum CStyle.CPtr.null = 0 := by unfold tree_sum; rfl
+theorem fib_one : fib 1 = 1 := by unfold fib; rfl

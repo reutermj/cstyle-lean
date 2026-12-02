@@ -6,3 +6,4 @@ public import CStyle.Laws
 public import CStyle.Syntax
 public import CStyle.Struct
 public import CStyle.Moves
+public import CStyle.Termination

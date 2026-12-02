@@ -25,6 +25,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "//CStyle:Bounds",
         "//CStyle:Moves",
+        "//CStyle:Termination",
     ],
     visibility = ["//visibility:public"],
 )

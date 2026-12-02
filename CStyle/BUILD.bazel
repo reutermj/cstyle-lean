@@ -124,3 +124,21 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "Termination",
+    src = "Termination.lean",
+    meta_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic",
+    ],
+    module = "CStyle.Termination",
+    public_deps = [
+        ":Syntax",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic",
+    ],
+    visibility = ["//:__subpackages__"],
+)

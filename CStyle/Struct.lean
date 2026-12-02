@@ -1157,9 +1157,9 @@ meta def structTail (cmds : Array (TSyntax `command)) (name : Ident) (self : Nam
     cmds := cmds ++ #[
       ← `(public inductive $ptr where | $(mkIdent `null):ident | $(mkIdent `mk):ident ($v : $name)),
       ← `(public instance : Inhabited $ptr := ⟨$null⟩),
-      ← `(@[expose, inline] public def $(sub `isSome) (p : $ptr) : Bool :=
+      ← `(@[expose, inline, simp] public def $(sub `isSome) (p : $ptr) : Bool :=
             match p with | $null:ident => false | $mk:ident _ => true),
-      ← `(@[expose, inline] public def $(sub `get) (p : $ptr) : $name :=
+      ← `(@[expose, inline, simp] public def $(sub `get) (p : $ptr) : $name :=
             match p with | $null:ident => default | $mk:ident $v => $v),
       ← `(@[expose, inline] public def $(sub `modify) (p : $ptr) (g : $name → $name) : $ptr :=
             match p with | $null:ident => $null | $mk:ident $v => $mk (g $v)),
