@@ -83,7 +83,7 @@ double demo(void) {
 | C | Meaning |
 |---|---|
 | `T v` | a value on the stack or inline in what contains it, with C layout |
-| `T *p` | one heap object holding a `T`, or `NULL`: in Lean, `Option T` |
+| `T *p` | one heap object holding a `T`, or `NULL`: in Lean, the struct's own `T.«*»` (`NULL` or an object holding `T`'s members), or `Option T` for other types |
 | `malloc(sizeof(T))` | a new `T`, all zeros |
 | `malloc(sizeof(T) * n)`, `calloc(n, sizeof(T))` | a heap array of `n` zeroed `T`s |
 | `p->x`, `(*p).x`, `*p` | the object's member or value |

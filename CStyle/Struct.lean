@@ -1148,6 +1148,23 @@ meta def structTail (cmds : Array (TSyntax `command)) (name : Ident) (self : Nam
   if let some (some t) := typedef then
     if t.getId != name.getId then
       cmds := cmds.push (← `(public abbrev $t := $name))
+  -- `T *`: `NULL` or an object holding the struct, one allocation (`ptrDecls`).
+  unless layout.isUnion do
+    let ptr := mkIdentFrom name (name.getId ++ `«*»)
+    let v := mkIdent `v
+    let sub (s : Name) : Ident := mkIdentFrom ptr (ptr.getId ++ s)
+    let (null, mk) := (sub `null, sub `mk)
+    cmds := cmds ++ #[
+      ← `(public inductive $ptr where | $(mkIdent `null):ident | $(mkIdent `mk):ident ($v : $name)),
+      ← `(public instance : Inhabited $ptr := ⟨$null⟩),
+      ← `(@[expose, inline] public def $(sub `isSome) (p : $ptr) : Bool :=
+            match p with | $null:ident => false | $mk:ident _ => true),
+      ← `(@[expose, inline] public def $(sub `get) (p : $ptr) : $name :=
+            match p with | $null:ident => default | $mk:ident $v => $v),
+      ← `(@[expose, inline] public def $(sub `modify) (p : $ptr) (g : $name → $name) : $ptr :=
+            match p with | $null:ident => $null | $mk:ident $v => $mk (g $v)),
+      ← `(public instance : CPtr $ptr $name :=
+            ⟨$null, $(sub `isSome), $(sub `get), $(sub `modify), $mk⟩)]
   -- How C may spell the type: by its tag with the keyword, by a typedef name without.
   if spelling then
     match typedef with
@@ -1905,10 +1922,9 @@ meta def layoutOf? (e : Expr) : TermElabM (Option (Name × Layout)) := do
   let .const n _ := ty.getAppFn | return none
   return (getLayout? (← getEnv) n).map (n, ·)
 
-/-- The type a pointer `e : Option α` points to. -/
+/-- The type a pointer `e` points to (`CPtr`). -/
 meta def pointee? (e : Expr) : TermElabM (Option Expr) := do
-  let ty ← whnfR (← instantiateMVars (← inferType e))
-  return if ty.isAppOfArity ``Option 1 then some ty.appArg! else none
+  ptrTarget? (← inferType e)
 
 meta def isPointer (e : Expr) : TermElabM Bool := return (← pointee? e).isSome
 
@@ -2182,7 +2198,7 @@ meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr
   | .deref :: rest =>
     -- A reference is already the value; a pointer's object is read, zero for `NULL`.
     if ← isPointer base then
-      return ← elabPathRead (← elabTerm (← `(Option.getD $s default)) none) rest
+      return ← elabPathRead (← elabTerm (← `(CPtr.get $s)) none) rest
     return ← elabPathRead base rest
   | .index _ :: _ =>
     if ← isPointer base then
@@ -2224,7 +2240,7 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
     -- A write through a pointer updates its object, and does nothing to `NULL`.
     if let some α := ← pointee? base then
       let h ← withLocalDeclD `x α fun x => do mkLambdaFVars #[x] (← elabPathUpdate x rest g)
-      return ← elabTermEnsuringType (← `(Option.map $(← exprToSyntax h) $s)) ty
+      return ← elabTermEnsuringType (← `(CPtr.modify $s $(← exprToSyntax h))) ty
     return ← elabPathUpdate base rest g
   -- A struct with C's layout: a member through `modify_f`, an element of an array member through
   -- `modifyElem_f`, both of which keep the struct's invariant. An element write is in place; a

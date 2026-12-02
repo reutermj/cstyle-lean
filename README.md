@@ -283,7 +283,7 @@ int32_t total(const Node *list) {
 
 | C | Lean |
 |---|---|
-| `T *p` | `Option T`: one object on the heap, or `NULL`, which is `none` |
+| `T *p` | One object on the heap, or `NULL`: for a struct `T`, its own pointer type `T.«*»`, `NULL` or an object holding `T`'s members, one allocation as in C; for other types `Option T`. Both are `CPtr`s. |
 | `malloc(sizeof(T))`, `calloc(1, sizeof(T))` | a new `T`, all zeros |
 | `malloc(sizeof(T) * n)`, `calloc(n, sizeof(T))` | a heap array of `n` zeroed `T`s, `Array T`; `T *xs` holds it when initialized with it. `sizeof(T *)` allocates pointers. |
 | `T *xs[N]` | an array of `N` pointers, `NULL` until set |

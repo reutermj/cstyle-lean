@@ -153,10 +153,32 @@ instance : CCond Bool := ⟨id⟩
 
 @[simp] theorem CCond.isTrue_bool (b : Bool) : CCond.isTrue b = b := rfl
 
-/-- A pointer is true when it is not `NULL`. -/
-instance : CCond (Option α) := ⟨Option.isSome⟩
+/--
+A pointer `T *` to one object on the heap, of type `P`: `NULL` or an object holding a `T`. For a
+struct, `P` is `T.Ptr`, an inductive type whose constructor holds the struct's members, so that the
+object is one allocation as C's is; for other types it is `Option T`.
+-/
+class CPtr (P : Type) (T : outParam Type) where
+  null : P
+  isSome : P → Bool
+  /-- `*p`: the object's value, zero for `NULL`. -/
+  get : P → T
+  /-- `*p = f(*p)`: nothing for `NULL`. -/
+  modify : P → (T → T) → P
+  /-- A new object holding the value. -/
+  new : T → P
 
-@[simp] theorem CCond.isTrue_option (p : Option α) : CCond.isTrue p = p.isSome := rfl
+instance [Inhabited α] : CPtr (Option α) α where
+  null := none
+  isSome := Option.isSome
+  get p := p.getD default
+  modify p f := p.map f
+  new := some
+
+/-- A pointer is true when it is not `NULL`. -/
+instance [CPtr P T] : CCond P := ⟨CPtr.isSome⟩
+
+@[simp] theorem CCond.isTrue_option [Inhabited α] (p : Option α) : CCond.isTrue p = p.isSome := rfl
 
 /-- An array subscript. Negative signed indices clamp to 0. -/
 class CIndex (α : Type) where

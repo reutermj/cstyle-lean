@@ -77,8 +77,9 @@ abbrev MoveM := StateT MState TermElabM
 /-- Whether a value of type `ty` owns heap memory: a pointer, an array, or a structure with a
 member that does. -/
 meta partial def owns (ty : Expr) : MoveM Bool := do
+  if (← (ptrTarget? ty : TermElabM _)).isSome then return true
   let ty ← whnfR (← instantiateMVars ty)
-  if ty.isAppOfArity ``Option 1 || ty.isAppOfArity ``Array 1 then return true
+  if ty.isAppOfArity ``Array 1 then return true
   let .const n _ := ty.getAppFn | return false
   if let some b := (← get).owning[n]? then return b
   let env ← getEnv
@@ -99,7 +100,7 @@ meta partial def owns (ty : Expr) : MoveM Bool := do
 /-- The type of a member `f` of a value of type `ty`, through a pointer if `ty` is one. -/
 meta def memberType? (ty : Expr) (f : Name) : MoveM (Option Expr) := do
   let mut ty ← whnfR (← instantiateMVars ty)
-  if ty.isAppOfArity ``Option 1 then ty ← whnfR ty.appArg!
+  if let some t ← (ptrTarget? ty : TermElabM _) then ty ← whnfR t
   let .const n _ := ty.getAppFn | return none
   let some proj := (← getEnv).find? (n ++ f) | return none
   let .forallE _ _ fty _ := proj.type | return none
@@ -256,7 +257,7 @@ meta def declare (moved : Moved) (d : Syntax) : MoveM Moved := do
     let isPtr := (optional? decl[0]).isSome
     let init := (if decl[3].getNumArgs == 2 then some decl[3][1] else none).map (·[0])
     let isArray := decl[2].getNumArgs > 0
-    let ptrTy := if isPtr then mkApp (mkConst ``Option [0]) elemTy else elemTy
+    let ptrTy ← if isPtr then (ptrTypeOf elemTy : TermElabM Expr) else pure elemTy
     let varTy := if isArray then mkApp (mkConst ``Array [0]) ptrTy else ptrTy
     let view := isPtr && isConst
     if let some i := init then
@@ -402,8 +403,8 @@ meta def checkMoves (d : Syntax) : CommandElabM Unit := do
       let elemTy ← quietType p[1]
       -- A parameter used only through `->` takes the value, which owns what it holds.
       let ty := if isArray then mkApp (mkConst ``Array [0]) elemTy
-        else if isPtr && usesPointerValue x d[8] then mkApp (mkConst ``Option [0]) elemTy
         else elemTy
+      let ty ← if !isArray && isPtr && usesPointerValue x d[8] then ptrTypeOf elemTy else pure ty
       vars := vars.insert x { type := ty, isView := isPtr && (optional? p[0]).isSome, param? := some k }
     -- A pointer parameter written through but not handed back (`cRefs`, as `transFun` decided)
     -- is the function's own.
