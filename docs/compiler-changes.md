@@ -304,17 +304,20 @@ All kernels are within 1.6× of C. What remains, each looked at:
   IR but for one thing: InstCombine has made its phi `!flip` (starting `true`), since our
   condition uses `flip` negated, and IndVarSimplify only merges recurrences that are identical,
   not ones differing by a constant. Swapping the branches in the emitted C does not change it
-  (InstCombine canonicalizes them back).
+  (InstCombine canonicalizes them back), nor does stating that `flip` is 0 or 1
+  (`__builtin_assume`): the phi stays negated because every use of `flip` tests it against 0.
 - **switch_vm (1.46×).** C unrolls the 16 steps over its constant opcodes into straight-line
   code. Ours keeps the loop: with the table constant data, Clang folds `code[pc] == k` into bit
   tests on `pc` instead of unrolling (2.2×), so tables under 33 bytes stay filled in when read.
 - **union_pun (1.0×, item 32).** All of its 1.37× was NaN canonicalization (1.0× without it);
   done on the bits instead, it costs nothing measurable.
 - **int_narrow (1.22×).** Not branch layout (1.2× with `-mbranches-within-32B-boundaries`
-  too). The same operations as C's, but Clang keeps our `uint8_t` state in 8-bit registers and
-  zero-extends it on the critical path each iteration, where C's stays in 32-bit ones. Declaring
-  narrow locals as `unsigned` would change it, but EmitC copies struct fields by `sizeof` the
-  variable, which that would break.
+  too), and not the 8-bit registers it uses: timing the generated loop on its own (395 ms against
+  C's 320), declaring the narrow state `unsigned` changed nothing, and computing the narrow
+  operations in 32 bits with masks, the form C's promotions give, was slower (436). Forcing the
+  accumulator's two terms to be summed in 32 bits first, as C's IR does, changed nothing either.
+  Clang unrolls our loop by two and not C's; without unrolling it is 368. The rest is Clang's
+  choices on the same operations, which no general change to the emitted C found here moves.
 - **float_cast (1.2×).** The saturation Lean defines (item 12).
 - **sort (0.9–1.25×).** Branch layout: the same instructions run at 0.73× of C with
   `-mbranches-within-32B-boundaries`; which build is slower depends on where the inner loop's
