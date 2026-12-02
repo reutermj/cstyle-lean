@@ -55,8 +55,8 @@ Done in CStyle rather than the compiler, but worth knowing about:
   uses `getUP`/`setUP`/`modifyUP`, which take the proof; otherwise the checked accessor. The
   proof is a theorem over plain variables, proved in an empty context, since the loop's state
   is `let`s the tactics would unfold. array_u8_grid 2.2 → 1.0, matmul4 3.9 → 2.25 (its
-  remaining gap is item 14: C unrolls the 4-step loops). Masked indices (`i & 7`) are not
-  proved yet.
+  remaining gap is item 14: C unrolls the 4-step loops). Masked indices (`i & 7`) are proved
+  too, through a simproc turning `x &&& (2^k - 1)` into `x % 2^k` (fac0a10).
 - A C array parameter `T x[]` takes any `CArray` storage, with instances for `Array` and each fixed
   array, so a caller passes its fixed array as it is and Lean specializes the callee for it
   (4b82c29): array_param 19.6 → 7.1.
@@ -154,7 +154,18 @@ interpreter calls boxed versions, so neither sees the convention. 16 bytes rathe
 and struct_nested lose a few percent (1.0 → 1.07), since Clang keeps fewer fields in registers
 behind a pointer.
 
-### 14. Loops without a call per execution
+### 14. Loops without a call per execution (partly done)
+
+**Since.** Clang does inline most loop functions into their callers and unrolls them (matmul4's
+`q` loop is straight-line code); the constants a function reads are initialized once on entry
+rather than tested at each read (8c2784658f). What it does not inline is a loop function with
+several callers in the C file: besides the caller that runs, the full-result versions of other
+loops (`_ret`, kept for other modules) and wrappers call it. Marking functions with one caller
+`always_inline` reached few of them and slowed strings (1.6 → 2.4), so it was reverted. Emitting
+only the versions something calls, with internal linkage for those other modules cannot reach,
+would leave one caller and let Clang decide.
+
+**Original note.**
 
 **Gap.** A loop is a recursive function, called once each time the loop runs. Inside another loop,
 the call keeps Clang from unrolling or vectorizing across both (float_newton 4×: C computes four
