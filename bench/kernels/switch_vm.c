@@ -1,11 +1,16 @@
-//@ n=2000000
-//@ desc=bytecode interpreter: switch over a local opcode array
+//@ n=5000000
+//@ desc=bytecode interpreter: switch over opcodes made at run time
 static uint64_t run(uint64_t n) {
-  uint8_t code[16] = {0, 1, 2, 0, 3, 1, 4, 2, 0, 5, 3, 1, 2, 4, 0, 5};
+  uint8_t code[64] = {0};
+  uint32_t seed = (uint32_t)n;
+  for (uint32_t i = 0; i < 64; i++) {
+    seed = seed * 1103515245 + 12345;
+    code[i] = (uint8_t)((seed >> 16) % 6);
+  }
   uint64_t acc = 1;
   uint64_t reg = 3;
   for (uint64_t r = 0; r < n; r++) {
-    for (uint32_t pc = 0; pc < 16; pc++) {
+    for (uint32_t pc = 0; pc < 64; pc++) {
       switch (code[pc]) {
         case 0:
           acc += reg;

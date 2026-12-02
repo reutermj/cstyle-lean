@@ -298,22 +298,24 @@ them as C's does.
 
 ### 31. Results since: what is left
 
-All kernels are within 1.6× of C. What remains, each looked at:
+All kernels are within 1.25× of C. What remains, each looked at:
 
 - **bool_logic (1.0×, item 34).** LLVM's IndVarSimplify merges C's toggled `flip` with the
   index's parity, after which the loop unrolls without branches. Ours was a byte compared with 0,
   which it does not merge: a `_Bool` parameter tested with `!` is.
-- **switch_vm (1.46×).** C unrolls the 16 steps over its constant opcodes into straight-line
-  code. Ours keeps the loop: with the table constant data, Clang folds `code[pc] == k` into bit
-  tests on `pc` instead of unrolling (2.2×), so tables under 33 bytes stay filled in when read.
+- **switch_vm (0.9×).** Its 1.46× came from opcodes fixed at compile time: C unrolled the 16
+  steps and resolved every `switch`, leaving no interpreter, while Clang folded ours into bit tests
+  on `pc`. Real interpreters run bytecode they are given, so the kernel now makes its 64 opcodes
+  at run time from `n`, and measures dispatch. The pattern that does recur in C, a constant table
+  read by a fixed-count loop, is `sha256` (0.95×), over its 64 round constants.
 - **union_pun (1.0×, item 32).** All of its 1.37× was NaN canonicalization (1.0× without it);
   done on the bits instead, it costs nothing measurable.
-- **int_narrow (1.22×).** Not branch layout: timed on its own with loops and branches aligned,
-  the generated loop takes 382 ms (unrolling off) to C's 331. Not the 8-bit registers alone: the
-  narrow operations written as C's promotions give them, 32-bit and masked only where a value is
-  observed, produce C's instructions but for one sign extension, and take 397. Nor the
-  accumulator's order. The remaining difference is in how the same instructions run, which this
-  machine, without `perf`, cannot show.
+- **int_narrow (1.22×).** Instruction order on Zen 4, not work. Both builds are bound by the
+  loop's dependency chains (`perf`: no frontend or backend stalls; C 18 instructions in 4.5
+  cycles per iteration, ours 15 in 5.6). C's own assembly with its one sign extension of `c`
+  moved after the add that follows it runs at 389 ms to its 330; with `c` unsigned, dropping the
+  extension, at 397. Our loop is that second form. Which order of the same instructions schedules
+  well is not something the generated C controls, as with sort's branch layout.
 - **float_cast (1.2×).** The saturation Lean defines (item 12).
 - **sort (0.9–1.25×).** Branch layout: the same instructions run at 0.73× of C with
   `-mbranches-within-32B-boundaries`; which build is slower depends on where the inner loop's
