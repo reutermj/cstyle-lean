@@ -262,3 +262,39 @@ i32 recursion() {
 
 #guard recursion == 9000 + 160 + 3
 #guard fib 20 == 6765
+
+/-! A parameter the function walks is its own, as `reverse` takes its list. Calls that write back
+are taken out of the expressions they are in, each with its own result. -/
+
+Node *reverse(Node *list) {
+  Node *rev = NULL;
+  while (list != NULL) {
+    Node *next = list->next;
+    list->next = rev;
+    rev = list;
+    list = next;
+  }
+  return rev;
+}
+
+bool bump_if(Node *n, i32 v) {
+  if (n == NULL) return false;
+  if (n->value == v) {
+    n->value += 10;
+    return true;
+  }
+  return bump_if(n->next, v);
+}
+
+i32 rewritten() {
+  Node *l = push(push(push(NULL, 1), 2), 3);
+  l = reverse(l);
+  i32 order = l->value * 100 + l->next->value * 10 + l->next->next->value;
+  i32 misses = 0;
+  if (!bump_if(l, 2)) misses += 1;
+  if (!bump_if(l, 9)) misses += 1;
+  return order * 1000 + misses * 100 + total(l) + sum_rec(l) * 0;
+}
+
+-- 1, 2, 3 reversed is 1 → 2 → 3 read from the head; 2 becomes 12; total 16.
+#guard rewritten == 123 * 1000 + 100 + 16

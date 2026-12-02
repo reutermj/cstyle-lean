@@ -256,8 +256,8 @@ meta def declare (moved : Moved) (d : Syntax) : MoveM Moved := do
     let isPtr := (optional? decl[0]).isSome
     let init := (if decl[3].getNumArgs == 2 then some decl[3][1] else none).map (·[0])
     let isArray := decl[2].getNumArgs > 0
-    let varTy := if isPtr then mkApp (mkConst ``Option [0]) elemTy
-      else if isArray then mkApp (mkConst ``Array [0]) elemTy else elemTy
+    let ptrTy := if isPtr then mkApp (mkConst ``Option [0]) elemTy else elemTy
+    let varTy := if isArray then mkApp (mkConst ``Array [0]) ptrTy else ptrTy
     let view := isPtr && isConst
     if let some i := init then
       let brace := i.getNumArgs == 3 && i[0].isToken "{"
@@ -405,13 +405,21 @@ meta def checkMoves (d : Syntax) : CommandElabM Unit := do
         else if isPtr && usesPointerValue x d[8] then mkApp (mkConst ``Option [0]) elemTy
         else elemTy
       vars := vars.insert x { type := ty, isView := isPtr && (optional? p[0]).isSome, param? := some k }
+    -- A pointer parameter written through but not handed back (`cRefs`, as `transFun` decided)
+    -- is the function's own.
+    let refs ← refsOf name
+    let through := writtenThrough d[8]
+    let owned := (d[6].getSepArgs.zipIdx.filterMap fun (p, k) =>
+      if (optional? p[2]).isSome && (optional? p[3]).any (through.contains ·.getId) &&
+          !refs.contains k then some k else none)
     -- Recursive calls keep what the function keeps: iterated until that settles.
-    let mut consumed := #[]
+    let mut consumed := owned
     for _ in [0:4] do
       let (_, st) ← (checkStmts [] d[8][1].getArgs).run
         { vars, self := name.getId, selfConsumes := consumed }
-      if st.consumed.size == consumed.size then break
-      consumed := st.consumed
+      let next := owned ++ st.consumed.filter (!owned.contains ·)
+      if next.size == consumed.size then break
+      consumed := next
     return consumed
   if consumed.isEmpty then return
   let n := mkIdentFrom name (name.getId ++ `cConsumes)

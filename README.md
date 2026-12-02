@@ -285,7 +285,8 @@ int32_t total(const Node *list) {
 |---|---|
 | `T *p` | `Option T`: one object on the heap, or `NULL`, which is `none` |
 | `malloc(sizeof(T))`, `calloc(1, sizeof(T))` | a new `T`, all zeros |
-| `malloc(sizeof(T) * n)`, `calloc(n, sizeof(T))` | a heap array of `n` zeroed `T`s, `Array T`; `T *xs` holds it when initialized with it |
+| `malloc(sizeof(T) * n)`, `calloc(n, sizeof(T))` | a heap array of `n` zeroed `T`s, `Array T`; `T *xs` holds it when initialized with it. `sizeof(T *)` allocates pointers. |
+| `T *xs[N]` | an array of `N` pointers, `NULL` until set |
 | `p->x`, `(*p).x`, `*p` | the object's member or value; through `NULL`, zero |
 | `p->x = v`, `*p = v` | a write to the object, in place while `p` is its only reference; through `NULL`, nothing |
 | `p == NULL`, `p != NULL`, `if (p)` | whether there is an object |
@@ -307,8 +308,12 @@ copied from after the copy is not seen through it.
 itself, and one written through is a reference: the function returns it with its result, as
 `(result, (p, …))`, and a call passing `&v`, `&s.points[i]`, an array or a pointer writes the new
 value back, in place when nothing else holds it. A `T a[]` parameter is an array reference. A
-pointer parameter compared with `NULL`, assigned or passed on is a pointer, `Option T`, which a
-call passing `&v` gives a new object holding `v`.
+pointer parameter compared with `NULL` or passed on is a pointer, `Option T`, which a call passing
+`&v` gives a new object holding `v`; one the function also assigns, as `reverse(list)` walks its
+list, is the function's own, and the call moves it. A pointer member or element passed to a call,
+`bump(n->next)`, `bump(buckets[h])`, is written back too: it is taken out of its struct or array for
+the call, so the callee writes it in place. A call that writes back may be part of an expression,
+`if (!bump(p))`, except on the right of `&&` or `||` or in a branch of `?:`.
 
 ## How it differs from C
 
