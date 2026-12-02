@@ -1219,12 +1219,22 @@ meta def leanRepr (env : Environment) (n : Name) : Option LeanRepr :=
     | some c => (scalarInfo c).bind (·.2) |>.map (.scalar <| · / 8)
     | none => none
 
+/-- Whether an array member of type `n` can be a fixed array (`cstyle_fixed_array%`): the
+compiler has `unboxed_array`, and `n` is a scalar of fixed size or an unboxed struct. -/
+meta def fixedElement (env : Environment) (n : Name) : Bool :=
+  isAttribute env `unboxed_array &&
+    let r := resolveType env n
+    match scalarOfName? r with
+    | some c => !["size_t", "ssize_t"].contains c && !ptrToPrefix.isPrefixOf n
+    | none => (getLayout? env r).any (·.repr == "sstruct")
+
 /-- Whether the compiler can keep a struct of these members as an unboxed value with C's layout:
 it has `[unboxed_struct]`, and every member is a scalar other than `size_t` and `ssize_t` (whose
 size Lean leaves to the platform) or an unboxed struct. A struct of up to 8 bytes in raw storage
 is a scalar of its storage's size, which C agrees with only when that is also its alignment. -/
 meta def unboxable (env : Environment) (layout : Layout) : Bool :=
   isAttribute env `unboxed_struct && layout.members.all fun m =>
+    (m.count.isNone || fixedElement env m.type) &&
     match leanRepr env m.type with
     | some (.scalar _) => (getLayout? env (resolveType env m.type)).all fun l => l.size == l.align
     | some (.sstruct _) => true
@@ -1236,7 +1246,8 @@ bytes, over 8 of them unless the compiler keeps it unboxed. A smaller one is oth
 scalar, which needs no allocation. -/
 meta def isTyped (env : Environment) (union packed : Bool) (layout : Layout) : Bool :=
   !union && !packed && layout.size ≤ 8 * maxWords &&
-    layout.members.all (fun m => !m.isBitField && m.count.isNone) &&
+    -- An array member is a fixed array, which only an unboxed struct holds by value.
+    layout.members.all (fun m => !m.isBitField && (m.count.isNone || unboxable env layout)) &&
     (8 < layout.size || unboxable env layout)
 
 /-- The name C's conversion functions for a type spelled `cType` start with. -/
@@ -1361,7 +1372,7 @@ meta def addTypedRawLemmas (self : Name) (layout : Layout) (cap : Nat)
   let ms := layout.members
   let names := ms.map (·.name)
   let offsets := ms.map (·.offset)
-  let widths := ms.map (·.bits)
+  let widths := ms.map memberBits
   let tys ← ms.mapM fun m => return (← inferType (Lean.mkConst (n m.name))).bindingBody!
   let cs ← tys.mapM fun α => synthInstance (mkApp (Lean.mkConst ``CValue) α)
   let write (i : Nat) (st v : Expr) : MetaM Expr :=
@@ -1458,8 +1469,18 @@ meta def elabTypedStruct (name : Ident) (self : Name) (layout : Layout)
   let layout := { layout with repr := if unboxed then "sstruct" else "boxed" }
   let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
   let xs := layout.members.map fun m => mkIdentFrom name (.mkSimple m.name)
-  let tys ← layout.members.mapM fun m => typeTerm m.type
-  let vals ← layout.members.mapM fun m => memberValue m
+  -- An array member is a fixed array of its length, declared first.
+  let tys ← layout.members.mapM fun m => do
+    let elem ← typeTerm m.type
+    match m.count with
+    | some k => `(c_arrty% ($elem) $(numLit k))
+    | none => pure elem
+  let fixedCmds ← layout.members.filterMapM fun m => do
+    let some k := m.count | return none
+    return some (← `(cstyle_fixed_array% ($(← typeTerm m.type)) $(numLit k)))
+  elabCmds fixedCmds
+  let vals ← (layout.members.zip tys).mapM fun (m, ty) =>
+    if m.count.isSome then `((inferInstance : CValue $ty)) else memberValue m
   let offs := layout.members.map fun m => numLit m.offset
   let structCmd ← if unboxed then
       `(@[unboxed_struct] public structure $name where $[$xs:ident : $tys]*)
@@ -2048,7 +2069,31 @@ meta def isCArrayParam (e : Expr) : MetaM Bool := do
       ← `(public instance : Coe $id (Array $ty) := ⟨(·.data)⟩),
       ← `(public instance : Coe (Array $ty) $id := ⟨$(sub `ofArray)⟩),
       ← `(public instance : CArray $id $ty :=
-            ⟨$(sub `get), $(sub `modify), $(sub `getU), $(sub `modifyU), (·.data), fun _ => $nLit⟩)] do
+            ⟨$(sub `get), $(sub `modify), $(sub `getU), $(sub `modifyU), (·.data), fun _ => $nLit⟩),
+      -- As a member of a typed struct: its elements, stored as an array member is.
+      ← `(public theorem $(sub `data_ofArray) (xs : Array $ty) (h : xs.size = $nLit) :
+            ($(sub `ofArray) xs).data = xs := by
+            apply Array.ext
+            · simp [$(sub `ofArray):ident, h]
+            · intro i h1 h2
+              simp [$(sub `ofArray):ident, Array.getElem?_eq_getElem h2]),
+      ← `(public theorem $(sub `ofArray_data) (a : $id) : $(sub `ofArray) a.data = a := by
+            cases a with
+            | mk d hd =>
+              have := $(sub `data_ofArray) d hd
+              simp only [$(sub `ofArray):ident] at this ⊢
+              congr),
+      ← `(public instance : CValue $id :=
+            mapValue (arrayValue (inferInstance : CValue $ty) $nLit) (·.data) $(sub `ofArray)),
+      ← `(open CStyle.FloatEq in
+          public instance : DecidableEq $id := fun a b =>
+            decidable_of_iff (a.data = b.data) (by cases a; cases b; simp)),
+      ← `(public instance : Repr $id := ⟨fun a n => reprPrec a.data n⟩),
+      ← `(@[simp] public theorem $(sub `data_size) (a : $id) : a.data.size = $nLit := a.size_eq),
+      ← `(public instance : FaithfulCValue $id where
+            framed := fixed_framed $nLit rfl _ _
+            roundTrip := fixed_roundTrip $nLit _ _ (fun s => s.size_eq) $(sub `ofArray_data)
+            zeroCanon := fixed_zeroCanon $nLit _ _ $(sub `data_ofArray))] do
     elabCommand cmd
 
 @[term_elab cArrTy] meta def elabCArrTy : TermElab := fun stx _ => do
@@ -2172,13 +2217,18 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
   -- A struct with C's layout: a member through `modify_f`, an element of an array member through
   -- `modifyElem_f`, both of which keep the struct's invariant. An element write is in place; a
   -- path into a nested struct reads it, updates it and writes it back.
-  if (← layoutOf? base).isSome then
+  if let some (_, layout) ← layoutOf? base then
     if let [.field f] := steps then
       return ← elabTermEnsuringType (← `($s |>.$(modifyName f):ident $g)) ty
     let (part, rest, mk) ← match steps with
+      -- A typed struct's array member is a fixed array, updated through `modify_f` like any.
       | .field f :: .index i :: rest =>
-        pure (← `(($s |>.$f:ident)[$i]!), rest,
-          fun (h : Term) => `($s |>.$(mkIdentFrom f (.mkSimple s!"modifyElem_{f.getId}")):ident $i $h))
+        if layout.isTyped then
+          pure (← `($s |>.$f:ident), .index i :: rest,
+            fun (h : Term) => `($s |>.$(modifyName f):ident $h))
+        else
+          pure (← `(($s |>.$f:ident)[$i]!), rest,
+            fun (h : Term) => `($s |>.$(mkIdentFrom f (.mkSimple s!"modifyElem_{f.getId}")):ident $i $h))
       | .field f :: rest =>
         pure (← `($s |>.$f:ident), rest, fun (h : Term) => `($s |>.$(modifyName f):ident $h))
       | _ => throwError "a struct can only be followed by `.member`"

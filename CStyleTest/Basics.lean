@@ -229,7 +229,7 @@ bool in_range(uint32_t x) {
 #guard color_code RED == 0xFF0000 && color_code GREEN == 0x00FF00 && color_code BLUE == 0x0000FF
 #guard color_code 9 == 0
 #guard translate origin 3 (-4) == c!((struct Point){ .x = 3, .y = -4 })
-#guard (shift_all triangle).points.map (·.x) == #[2, 3, 4, 0]
+#guard ((shift_all triangle).points : Array Point).map (·.x) == #[2, 3, 4, 0]
 #guard squares_sum == 140
 #guard (make_header 513).version == 2 && (make_header 513).kind == 5 && (make_header 513).urgent
 #guard (make_header 513).length == 513 && (make_header 513).delta == -3
@@ -257,7 +257,7 @@ bool in_range(uint32_t x) {
 #guard Small.cBytes c!((struct Small){ .x = 7, .y = 9 }).storage == [7, 9]
 
 #guard (make_packet).kind == 7 && (make_packet).scale == 0.5 && (make_packet).weight == 2.25
-#guard (make_packet).samples == #[100, 200, 300]
+#guard ((make_packet).samples : Array UInt16) == #[100, 200, 300]
 #guard (make_packet).origin == c!((struct Point){ .x = 5, .y = 5 })
 #guard (CStyle.CCast.cast make_packet : ByteArray).size == 32
 #guard ((CStyle.CCast.cast make_packet : ByteArray).toList.drop 8 |>.take 6) == [100, 0, 200, 0, 0x2C, 0x01]

@@ -281,8 +281,14 @@ syntax (name := cStr) "c_str%" str : term
         let t := e.appArg!
         if t.hasExprMVar then pure (← `(int8_t)) else pure (← Lean.Elab.Term.exprToSyntax t)
       else if e.getAppFn.isMVar then pure (← `(int8_t))
-      else throwError "a string literal is a `char` array or, in a `heap` function, a pointer, \
-        but `{e}` is expected"
+      else
+        -- A fixed array (`cstyle_fixed_array%`), which the `Array` converts to.
+        let α ← Lean.Meta.mkFreshExprMVar (some (.sort 1))
+        let inst ← Lean.Meta.mkAppM ``CArray #[e, α]
+        if (← Lean.Meta.trySynthInstance inst) matches .some _ then
+          pure (← Lean.Elab.Term.exprToSyntax (← instantiateMVars α))
+        else throwError "a string literal is a `char` array or, in a `heap` function, a pointer, \
+          but `{e}` is expected"
     | none => pure (← `(int8_t))
   let bytes := s.toUTF8.toList.map (·.toNat) ++ [0]
   let lits : Array Term := bytes.toArray.map fun b => ⟨(Syntax.mkNumLit (toString b)).raw⟩

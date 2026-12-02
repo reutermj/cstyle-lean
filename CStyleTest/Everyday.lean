@@ -80,7 +80,7 @@ static struct Buffer put(struct Buffer b, uint8_t v) {
   return b;
 }
 
-#guard (put default 7).data == #[7, 0, 0, 0]
+#guard ((put default 7).data : Array UInt8) == #[7, 0, 0, 0]
 #guard (put default 7).used == 1
 #guard c!((uint8_t)-1) == 255
 
@@ -133,7 +133,7 @@ static int grid_sum() {
 
 #guard grid_sum == 16
 
-theorem grid_cells_size (g : Grid) : g.cells.size = 6 := by simp
+theorem grid_cells_size (g : Grid) : (g.cells : Array UInt8).size = 6 := by simp
 
 -- A string literal is a `char` array with a terminating zero.
 static size_t greet_len() {

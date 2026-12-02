@@ -1673,6 +1673,38 @@ theorem bytes_zeroCanon {S : Type} (n : Nat) (to : S → Array UInt8) (of : Arra
         (fun j h1 h2 => hz' j (by omega) (by have : CValue.bits UInt8 = 8 := rfl; omega))
 
 
+/-! A fixed array (`cstyle_fixed_array%`) of `n` elements of `α` is stored as `mapValue` of its
+`Array`. These prove its `FaithfulCValue` instance from its size. -/
+
+theorem fixed_framed {S α : Type} [Inhabited α] [CValue α] [FramedCValue α] (n : Nat)
+    (hn : Nat.ble 1 n = true) (to : S → Array α) (of : Array α → S) :
+    (mapValue (arrayValue (inferInstance : CValue α) n) to of).Framed :=
+  mapValue_framed _ (arrayValue_framed _ FramedCValue.framed n (Nat.le_of_ble_eq_true hn)) _ _
+
+theorem fixed_roundTrip {S α : Type} [Inhabited α] [CValue α] [LawfulCValue α] (n : Nat)
+    (to : S → Array α) (of : Array α → S) (hsize : ∀ s, (to s).size = n)
+    (hof : ∀ s, of (to s) = s) :
+    (mapValue (arrayValue (inferInstance : CValue α) n) to of).RoundTrip := by
+  intro σ _ _ st o v hb
+  show of ((arrayValue (inferInstance : CValue α) n).read
+    ((arrayValue (inferInstance : CValue α) n).write st o (to v)) o) = v
+  rw [arrayValue_read_write _ FramedCValue.framed LawfulCValue.roundTrip n st o _ (hsize v) hb]
+  exact hof v
+
+theorem fixed_zeroCanon {S α : Type} [Inhabited α] [CValue α] [FaithfulCValue α] (n : Nat)
+    (to : S → Array α) (of : Array α → S) (hto : ∀ xs : Array α, xs.size = n → to (of xs) = xs) :
+    (mapValue (arrayValue (inferInstance : CValue α) n) to of).ZeroCanon := by
+  intro σ _ _ st o hb hz
+  have hb' : o + n * (inferInstance : CValue α).bits ≤ capacity st := hb
+  have hz' : AllZero st o (n * (inferInstance : CValue α).bits) := hz
+  show (arrayValue (inferInstance : CValue α) n).write st o
+    (to (of ((arrayValue (inferInstance : CValue α) n).read st o))) = st
+  rw [hto _ (arrayValue_size _ n st o)]
+  exact array_canon FramedCValue.framed n st o hb' fun e he =>
+    have := elem_le n (inferInstance : CValue α).bits e he
+    FaithfulCValue.zeroCanon st (o + e * (inferInstance : CValue α).bits) (by omega)
+      (fun j h1 h2 => hz' j (by omega) (by omega))
+
 /-! A struct of up to 8 bytes is a `uint8_t`..`uint64_t` `τ`, stored as `bitsValue` of its bits.
 These prove its `FaithfulCValue` instance once. -/
 
