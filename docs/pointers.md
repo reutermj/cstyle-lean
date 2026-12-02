@@ -1,7 +1,8 @@
 # Pointers: design
 
-Status: agreed 2026-12-02, not implemented. It replaces `heap` functions and the byte-array
-`CStyle.Mem` described in the README.
+Status: agreed 2026-12-02. Step 1 of the plan is done: `T *`, `malloc`/`calloc`, `NULL`, moves
+and `const` views, with `heap` functions and the byte-array `CStyle.Mem` removed. Structs with
+pointers are still Lean structures (step 3).
 
 ## Goals
 
@@ -176,9 +177,10 @@ Each waits for a program that needs it:
 
 ## Open questions
 
-- **Heap arrays in struct members.** `T *m` declares one object, so an owned array member needs
-  its own spelling. Candidates: `T m[]`, C's flexible array member spelling allowed in any
-  position, or a typedef.
+- **Heap arrays in struct members** are spelled `T m[]`, C's flexible array member, in any
+  position (decided).
+- **Returning a heap array.** A function returning `T *` returns one object; a heap array can be
+  passed in a `T a[]` parameter or held in a struct member, but not yet returned.
 - **Heap arrays as parameters.** These are `T a[]` (an array reference, which CStyle already has)
   or `const T a[]`; a `T *` parameter is one object.
 - **`free`.** It may come back as a check that the pointer is not used afterwards.

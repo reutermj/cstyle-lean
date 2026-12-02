@@ -90,7 +90,7 @@ struct Sample {
   float weight;
   size_t count;
   ssize_t delta;
-  struct Sample *next;
+  int8_t tag;
 };
 
 struct Batch {
@@ -108,12 +108,8 @@ theorem set_first (b : Batch) (s : Sample) : (b.modify_first fun _ => s).first =
 
 theorem sample_eq_iff (a b : Sample) :
     a = b ↔ a.value = b.value ∧ a.weight = b.weight ∧ a.count = b.count ∧ a.delta = b.delta ∧
-      a.next = b.next :=
+      a.tag = b.tag :=
   Sample.ext_iff
-
-theorem load_store_double (m : Mem) (p : Ptr `double) (v : double)
-    (h : 8 * p.addr.toNat + 64 ≤ 8 * m.bytes.size) : (m.store p v).load p = v :=
-  Mem.read_write m _ v h
 
 -- Array lengths can be expressions over constants.
 const int32_t ROWS = 2;

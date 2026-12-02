@@ -55,24 +55,3 @@ theorem count_eq (n : uint32_t) : count n = n := by
     | .inl s => ⌜s.2 ≤ n ∧ s.1 = s.2⌝
     | .inr s => ⌜s.1 = n⌝
   all_goals (try simp only [WhileVariant.eval] at *) <;> grind
-
--- In a `heap` function the program is a `StateM Mem`: the measure takes the loop's variables and
--- then the memory. Writing through `buf` makes it a loop variable too: `(buf, (c, i))`.
-heap uint32_t fill(uint32_t n) {
-  uint32_t *buf = malloc(sizeof(uint32_t) * 4);
-  uint32_t c = 0;
-  for (uint32_t i = 0; i < n; i++) {
-    buf[i % 4] = i;
-    c += 1;
-  }
-  return c;
-}
-
-theorem fill_eq (n : uint32_t) : ⦃⌜True⌝⦄ fill n ⦃⇓ r => ⌜r = n⌝⦄ := by
-  mvcgen [fill, CStyle.Mem.alloc]
-  invariants
-  | inv1 => fun s _ => ULift.up (n.toNat - s.2.2.toNat)
-  | inv2 => ⇓ r => match r with
-    | .inl s => ⌜s.2.2 ≤ n ∧ s.2.1 = s.2.2⌝
-    | .inr s => ⌜s.2.1 = n⌝
-  all_goals (try simp only [WhileVariant.eval] at *) <;> grind

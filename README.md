@@ -74,6 +74,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `struct`, `packed struct` | C's memory layout, so C code can share it; see [Structs](#structs). |
 | `union` | Every member at the first byte, so writing one reinterprets the others; see [Unions](#union-overlapping-members). |
 | `lean struct` | A Lean `structure`; see [Structs](#structs). |
+| `T *p`, `malloc`, `calloc`, `NULL`, `p->x` | Heap objects and heap arrays in Lean's memory; see [Pointers](#pointers). |
 | `lean union` | A Lean inductive type, one constructor per variant; see [Tagged unions](#tagged-unions). |
 | `tagged union` | C's layout: a union of one struct per variant, each starting with the tag, which may be a bit field; see [Tagged unions](#tagged-unions). |
 | `enum` | An `int32_t` type plus one constant per enumerator |
@@ -83,7 +84,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `struct Point p = {1, 2};`, `struct Point p = { .y = 5 };`, `(struct Point){ .x = 1 }` | The struct with the members given, in order or by name, and the rest zero. |
 | Nested initializers: `{ .inner = { .b = 7 }, .n = 3 }` | A member's initializer may itself list members. |
 | Arrays: `T a[N];`, `T a[N] = {…};`, parameters `T a[]` | `Array T`. Reading out of bounds logs a panic and yields `0`; writing out of bounds does nothing. |
-| String literals: `"hello"`, `char s[] = "hi";`, `char name[8] = "bob";`, `strlen(s)` | A `char` array of the UTF-8 bytes and a terminating zero, of the element type the context expects (`uint8_t` too). A declared size pads with zeros. A `T a[]` parameter takes a literal. `strlen` counts the elements before the first zero. In a `heap` function a literal used as a `char *` is a pointer into memory: like C's, it has static storage, so it is copied there once, the same literal gives the same pointer, and `free` leaves it alone. |
+| String literals: `"hello"`, `char s[] = "hi";`, `char name[8] = "bob";`, `strlen(s)` | A `char` array of the UTF-8 bytes and a terminating zero, of the element type the context expects (`uint8_t` too). A declared size pads with zeros. A `T a[]` parameter takes a literal. `strlen` counts the elements before the first zero. |
 | `(T)x` casts | Truncation and extension follow C's rules for integers. Converting a float to an integer saturates. |
 | Expressions | C's operators and precedence. A condition can be an integer, which is true when nonzero. |
 
@@ -252,19 +253,9 @@ cstyle_c_structs(
 
 ## Pointers
 
-`heap` functions and `CStyle.Mem` are being replaced by Lean-managed heap objects with C layout;
-see [docs/pointers.md](docs/pointers.md).
-
-Pointers come in two kinds.
-
-**References** (any function). A `T *p` or `T a[]` parameter that the function writes through is
-returned with its result, and a call passing `&v`, `&s.points[i]` or an array writes the new value
-back; see the list below.
-
-**Real pointers** (`heap` functions). A function declared `heap` runs on memory, `CStyle.Mem`, a
-byte array, as Lean's `StateM Mem`. Its pointers are typed addresses, `CStyle.Ptr`, and work as in
-C: pointer variables, parameters, return values and struct members (including a struct pointing
-to itself), `->`, `*p`, `p[i]`, `p + i`, `NULL`, `malloc(sizeof(T) * n)` and `free`.
+Memory is Lean's: an object is freed when its last reference goes, and updated in place while
+only one reference holds it. A program never manages memory or sees an address. The design, and
+what is left to do, is in [docs/pointers.md](docs/pointers.md).
 
 ```lean
 typedef struct Node {
@@ -272,37 +263,61 @@ typedef struct Node {
   struct Node *next;
 } Node;
 
-heap Node *push(Node *head, int32_t v) {
+Node *push(Node *head, int32_t v) {
   Node *n = malloc(sizeof(Node));
   n->value = v;
   n->next = head;
   return n;
 }
+
+int32_t total(const Node *list) {
+  int32_t sum = 0;
+  const Node *p = list;
+  while (p != NULL) {
+    sum += p->value;
+    p = p->next;
+  }
+  return sum;
+}
 ```
 
-`CStyle.Mem.run f` runs a `heap` function on empty memory. Values are stored with the same
-`CValue` encodings as struct members, so `Mem.read_write` and `Mem.read_write_disjoint` (what is
-stored is loaded back; stores elsewhere leave it) follow from the storage laws. Address 0 is never
-allocated, and reading or writing past the end of memory reads zero or does nothing rather than
-corrupting it.
+| C | Lean |
+|---|---|
+| `T *p` | `Option T`: one object on the heap, or `NULL`, which is `none` |
+| `malloc(sizeof(T))`, `calloc(1, sizeof(T))` | a new `T`, all zeros |
+| `malloc(sizeof(T) * n)`, `calloc(n, sizeof(T))` | a heap array of `n` zeroed `T`s, `Array T`; `T *xs` holds it when initialized with it |
+| `p->x`, `(*p).x`, `*p` | the object's member or value; through `NULL`, zero |
+| `p->x = v`, `*p = v` | a write to the object, in place while `p` is its only reference; through `NULL`, nothing |
+| `p == NULL`, `p != NULL`, `if (p)` | whether there is an object |
+| A struct with a pointer, or a heap array member `T xs[]` | a Lean structure, for now (`docs/pointers.md`, "Layout") |
+| `free`, `realloc`, `malloc(16)` | errors |
 
-`malloc` returns zeroed, 8-byte aligned memory after an 8-byte header holding the block's size.
-`free` puts the block on a free list, merged with free neighbours, and `malloc` reuses the first
-free block that fits before growing memory, so a loop that allocates and frees stays in one block.
-`free(NULL)` does nothing; freeing a pointer that is not an allocated block, or freeing twice, is
-ignored rather than corrupting the free list.
+**Moves.** Assigning a pointer, passing it to a function that keeps it, or returning it moves it:
+the variable or member it came from cannot be used again until it is assigned. Otherwise `b = a;
+b->value = 5;` would leave `a->value` unchanged, as Lean copies a value written while another
+reference holds it. A struct holding a pointer or a heap array moves the same way. A function
+records the parameters it keeps (`f.cConsumes`), so passing a pointer to one that only reads it
+moves nothing.
+
+**`const` views.** `const T *v = p` copies nothing and moves nothing, and nothing can be written
+through it: it is how a loop walks a structure. A view is a snapshot: a write to the object it was
+copied from after the copy is not seen through it.
+
+**References.** A `T *p` parameter used only through `p->x`, `*p` and `p[i]` takes the value
+itself, and one written through is a reference: the function returns it with its result, as
+`(result, (p, …))`, and a call passing `&v`, `&s.points[i]`, an array or a pointer writes the new
+value back, in place when nothing else holds it. A `T a[]` parameter is an array reference. A
+pointer parameter compared with `NULL`, assigned or passed on is a pointer, `Option T`, which a
+call passing `&v` gives a new object holding `v`.
 
 ## How it differs from C
 
-- **Pointers outside `heap` functions are references.** A `T *p` or `T a[]` parameter that the function writes through
-  (`p->x = …`, `*p = …`, `a[i] = …`) is returned along with the function's result, as
-  `(result, (p, …))`, and a call passing `&v`, `&s.points[i]` or an array writes the new value
-  back, in place when nothing else holds it. Pointers cannot be stored, returned or compared, there
-  is no `NULL` or pointer arithmetic, and a call passing references must be a statement, an
-  assignment, an initializer or a `return`. Arrays are passed by reference, as in C; one passed on
-  to another call counts as written.
-- **Pure functions.** There is no I/O and no global mutable state; `heap` functions change only
-  their memory.
+- **Memory is Lean's** ([Pointers](#pointers)). There is no `free`; assigning a pointer moves it;
+  there is no pointer arithmetic, and pointers compare only with `NULL`. Shared mutable state,
+  cycles, and writing through a cursor into a structure another pointer owns are not supported. A
+  call passing references must be a statement, an assignment, an initializer or a `return`.
+  Arrays are passed by reference, as in C; one passed on to another call counts as written.
+- **Pure functions.** There is no I/O and no global mutable state.
 - **No implicit conversions.** Mixing `uint32_t` and `uint64_t` needs a cast.
 - **Defined overflow.** Every integer operation wraps, including signed ones, and division by
   zero gives 0.
@@ -346,8 +361,7 @@ theorem steps_to_zero_eq (n : uint32_t) : steps_to_zero n = n := by
   all_goals (try simp only [WhileVariant.eval] at *) <;> grind
 ```
 
-See [CStyleTest/Loops.lean](CStyleTest/Loops.lean). `heap` functions are `StateM Mem` programs, which
-`mvcgen` handles the same way; their measures take the loop's variables and then the memory.
+See [CStyleTest/Loops.lean](CStyleTest/Loops.lean).
 
 Each `struct` comes with `@[simp]` lemmas, generated and proved when it is declared, that make
 its members behave like fields of a Lean structure:
@@ -380,7 +394,7 @@ size, that padding bits are zero, and that members are stored canonically (a `bo
 nested struct's padding is zero, a float `NaN` is the canonical one). Each member write comes with
 the proof that it keeps this. Integers, pointers and bit fields are canonical whatever their bits,
 so the invariant leaves them out. A typed struct needs no invariant: its member lemmas hold by
-`rfl`. Where it is bytes, as a member of a struct stored as bytes or in `heap` memory, it is its
+`rfl`. Where it is bytes, as a member of a struct stored as bytes, it is its
 raw form, `S.toRaw s`: its members written into zero words. `S.ofRaw_toRaw` proves the members read
 back from it.
 
@@ -408,7 +422,8 @@ one.
   it and writes it back. In words, a member is read or written with a shift and a mask on the one
   or two words it spans, which at a constant offset compiles to a direct load or store of the
   word; a loop updating a 32-byte struct runs about 15 times as fast as in a `ByteArray`.
-- A `lean struct` is a heap object per struct, plus one per nested `lean struct` or array.
+- A `lean struct`, or a struct with a pointer or heap array member, is a heap object per struct,
+  plus one per nested `lean struct`, array or object pointed to.
 - `Array uint32_t` stores each element in its own machine word. Tighter arrays (`ByteArray`) are
   future work.
 

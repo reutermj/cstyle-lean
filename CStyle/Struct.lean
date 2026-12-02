@@ -5,7 +5,6 @@ public meta import Lean.Meta.Tactic.Simp.Attr
 public import CStyle.Syntax
 public import CStyle.Bounds
 public import CStyle.Laws
-public import CStyle.MemLaws
 public import CStyle.WordsLaws
 
 /-!
@@ -88,13 +87,9 @@ meta def alignUp (n a : Nat) : Nat := (n + a - 1) / a * a
 /-- A Lean structure of its members, rather than raw storage. -/
 meta def Layout.isTyped (l : Layout) : Bool := l.repr == "boxed" || l.repr == "sstruct"
 
-/-- A member of type `T *` has type name `CStyle.PtrTo ++ T`. -/
-meta def ptrToPrefix : Name := `CStyle.PtrTo
-
 /-- The Lean type a member's type name stands for. -/
 meta def typeTerm [Monad m] [MonadQuotation m] (n : Name) : m Term :=
-  if ptrToPrefix.isPrefixOf n then `(Ptr $(quote (n.replacePrefix ptrToPrefix .anonymous)))
-  else pure (mkCIdent n)
+  pure (mkCIdent n)
 
 meta def hexByte (b : Nat) : String :=
   let digits := Nat.toDigits 16 b
@@ -140,30 +135,10 @@ meta def memberType (t : TSyntax `ctype) : CommandElabM MemberType := do
     target := next
   throwErrorAt t "`{n}` has no C layout: it is a `lean struct` or not a C type"
 
-/-- A pointer member, `T *x`: 64 bits. `self` is the struct being declared, which may point to
-itself before it exists. -/
-meta def pointerType (t : TSyntax `ctype) (self : Name) (selfNames : List Name) (packed : Bool) :
-    CommandElabM MemberType := do
-  let ref := t.raw[if t.raw.isOfKind ``tyName then 0 else 1]
-  let target ← match scalarName? t with
-    | some c => pure (scalarInfo c).get!.1
-    | none =>
-      try
-        let n ← liftTermElabM <| realizeGlobalConstNoOverloadWithInfo ref
-        checkSpelling ref (typeKeyword t) ref.getId n
-        pure n
-      catch e =>
-        if selfNames.contains ref.getId then pure self
-        else if (← liftTermElabM <| try discard <| realizeGlobalConstNoOverloadWithInfo ref; pure true
-            catch _ => pure false) then throw e
-        else throwErrorAt ref "unknown type `{ref.getId}`"
-  let cTarget := match scalarName? t with
-    | some c => c
-    | none =>
-      if t.raw.isOfKind ``tyStruct then s!"{(firstAtom? t.raw[0]).getD "struct"} {ref.getId}"
-      else ref.getId.toString
-  return { name := ptrToPrefix ++ target, bits := 64, align := if packed then 1 else 8,
-           cType := s!"{cTarget} *", isInteger := false }
+/-- A pointer member, `T *x`: not yet in a struct with C's layout. Other structs with pointers
+are Lean structures (`ownsHeap`); this is reached from a tagged union's variant. -/
+meta def pointerType (t : TSyntax `ctype) : CommandElabM MemberType :=
+  throwErrorAt t "pointer members are not supported yet in a `tagged union`"
 
 /-- An array member's length: a number, or an expression over `const`s such as `N * 2`. Lean
 computes it by reduction, so it cannot involve `size_t`, whose width depends on the platform. -/
@@ -198,7 +173,7 @@ meta def cLayout (packed : Bool) (fields : Array Field) (self : Name := .anonymo
   for f in fields do
     if f.name.any (·.getId == `storage) then
       throwErrorAt f.ref "`storage` is reserved for the struct's bytes"
-    let t ← if f.pointer then pointerType f.type self selfNames packed else memberType f.type
+    let t ← if f.pointer then pointerType f.type else memberType f.type
     let name := f.name.map (·.getId.toString) |>.getD ""
     let unitAlign := if packed then 1 else t.align
     match f.width with
@@ -1157,7 +1132,7 @@ meta def elabCmds (cmds : Array (TSyntax `command)) : CommandElabM Unit := do
         logInfo m!"errors above come from:\n{cmd}"
 
 /-- What every struct gets after its own declarations (`cmds`, elaborated first): `Repr`, its
-layout, the C side, `Pointee`, its typedef name and its spellings. -/
+layout, the C side, its typedef name and its spellings. -/
 meta def structTail (cmds : Array (TSyntax `command)) (name : Ident) (self : Name) (layout : Layout)
     (members : Array (Member × String)) (typedef : Option (Option Ident)) (kw tag : String)
     (small : Bool) (size : Nat) (backingC : String) (storage zero : Term) (packed : Bool)
@@ -1170,12 +1145,9 @@ meta def structTail (cmds : Array (TSyntax `command)) (name : Ident) (self : Nam
   cmds := cmds.push (← `(@[expose] public def $(sub "cLayout") : String := $(Syntax.mkStrLit layout.encode)))
   cmds := cmds ++ (← cSide name kw tag (typedef.isSome) small size backingC storage zero layout members
     packed extraC words convert?)
-  -- `T *` for this struct is a `Ptr` to its name.
-  cmds := cmds.push (← `(public instance : Pointee $(quote self) $name := ⟨⟩))
   if let some (some t) := typedef then
     if t.getId != name.getId then
       cmds := cmds.push (← `(public abbrev $t := $name))
-      cmds := cmds.push (← `(public instance : Pointee $(quote ((← getCurrNamespace) ++ t.getId)) $name := ⟨⟩))
   -- How C may spell the type: by its tag with the keyword, by a typedef name without.
   if spelling then
     match typedef with
@@ -1208,7 +1180,6 @@ meta partial def resolveType (env : Environment) (n : Name) : Name :=
   | _ => n
 
 meta def leanRepr (env : Environment) (n : Name) : Option LeanRepr :=
-  if ptrToPrefix.isPrefixOf n then some (.scalar 8) else
   let n := resolveType env n
   if let some l := getLayout? env n then
     some <| match l.repr with
@@ -1226,7 +1197,7 @@ meta def fixedElement (env : Environment) (n : Name) : Bool :=
   isAttribute env `unboxed_array &&
     let r := resolveType env n
     match scalarOfName? r with
-    | some c => !["size_t", "ssize_t"].contains c && !ptrToPrefix.isPrefixOf n
+    | some c => !["size_t", "ssize_t"].contains c
     | none => (getLayout? env r).any (·.repr == "sstruct")
 
 /-- Whether the compiler can keep a struct of these members as an unboxed value with C's layout:
@@ -1934,23 +1905,12 @@ meta def layoutOf? (e : Expr) : TermElabM (Option (Name × Layout)) := do
   let .const n _ := ty.getAppFn | return none
   return (getLayout? (← getEnv) n).map (n, ·)
 
-/-- The type `e : Ptr n` points to. -/
+/-- The type a pointer `e : Option α` points to. -/
 meta def pointee? (e : Expr) : TermElabM (Option Expr) := do
   let ty ← whnfR (← instantiateMVars (← inferType e))
-  unless ty.isAppOfArity ``Ptr 1 do return none
-  let α ← mkFreshTypeMVar
-  let cls := mkApp2 (mkConst ``Pointee) ty.appArg! α
-  let some _ ← synthInstance? cls | throwError "no `Pointee` instance: `{ty}` points to an unknown type"
-  return some (← instantiateMVars α)
+  return if ty.isAppOfArity ``Option 1 then some ty.appArg! else none
 
-/-- The memory a statement in a `heap` function reads through pointers. -/
-meta def memTerm : TermElabM Term := do
-  unless ((← getLCtx).findFromUserName? `__cstyle_mem).isSome do
-    throwError "going through a pointer needs a `heap` function"
-  return mkIdent `__cstyle_mem
-
-/-- The address of a pointer, in bits. -/
-meta def bitAddr (p : Term) : TermElabM Term := `(8 * ($p).addr.toNat)
+meta def isPointer (e : Expr) : TermElabM Bool := return (← pointee? e).isSome
 
 /-! ## Fixed arrays
 
@@ -2214,35 +2174,19 @@ meta def isCArrayParam (e : Expr) : MetaM Bool := do
   | some name => elabTermEnsuringType (← `($(mkIdent (name ++ `ofArray)) $(⟨stx[3]⟩))) expected?
   | none => elabTermEnsuringType stx[3] expected?
 
-mutual
-
-/-- The value `p` points to, with the steps applied. A member of a struct is read by itself. -/
-meta partial def readThrough (p : Expr) (α : Expr) (steps : List Step) : TermElabM Expr := do
-  let mem ← memTerm
-  let ps ← exprToSyntax p
-  if let .const n _ := (← whnfR α).getAppFn then
-    if let some layout := getLayout? (← getEnv) n then
-      if let (some place, rest) ← walk (← getEnv) layout steps then
-        let read ← `(($(← place.value)).read ($mem).bytes ($(← bitAddr ps) + $(← place.offsetTerm)))
-        let read ← match ← place.guard? with
-          | some g => `(if $g then $read else default)
-          | none => pure read
-        return ← elabPathRead (← elabTerm read none) rest
-  elabPathRead (← elabTerm (← `((Mem.load $mem $ps : $(← exprToSyntax α)))) none) steps
-
 /-- `base` with the steps applied, as a C rvalue. -/
 meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr := do
   if steps.isEmpty then return base
   let s ← exprToSyntax base
   match steps with
   | .deref :: rest =>
-    -- A reference is already the value; a pointer is read from memory.
-    return ← match ← pointee? base with
-      | some α => readThrough base α rest
-      | none => elabPathRead base rest
-  | .index i :: rest =>
-    if let some α ← pointee? base then
-      return ← readThrough (← elabTerm (← `(Ptr.add $s ($i : Int))) none) α rest
+    -- A reference is already the value; a pointer's object is read, zero for `NULL`.
+    if ← isPointer base then
+      return ← elabPathRead (← elabTerm (← `(Option.getD $s default)) none) rest
+    return ← elabPathRead base rest
+  | .index _ :: _ =>
+    if ← isPointer base then
+      throwError "a pointer to one object cannot be subscripted; allocate an array with `calloc`"
   | _ => pure ()
   if let some (_, layout) ← layoutOf? base then
     -- A direct member reads through its getter, which keeps proof goals readable. So does every
@@ -2270,51 +2214,6 @@ meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr
   | .deref :: rest => elabPathRead base rest
   | [] => return base
 
-end
-
-mutual
-
-/-- How a write through the pointer `p` (to an `α`) changes memory: a `Mem → Mem`. -/
-meta partial def writeThrough (p : Expr) (α : Expr) (steps : List Step) (g : Term) :
-    TermElabM Term := do
-  let ps ← exprToSyntax p
-  let αs ← exprToSyntax α
-  if steps.isEmpty then
-    return ← `(fun m => Mem.store m $ps ($g (Mem.load m $ps : $αs)))
-  let .const n _ := (← whnfR α).getAppFn | throwError "`{α}` has no members"
-  let some layout := getLayout? (← getEnv) n | throwError "`{α}` has no C layout"
-  let (some place, rest) ← walk (← getEnv) layout steps
-    | throwError "a struct can only be followed by `.member`"
-  let off ← `($(← bitAddr ps) + $(← place.offsetTerm))
-  let val ← place.value
-  if !rest.isEmpty then
-    -- The member is itself a pointer: read it, and write through it.
-    let mem ← memTerm
-    let inner ← elabTerm (← `((($val).read ($mem).bytes $off))) none
-    let some w ← memoryWrite? inner rest g | throwError "cannot assign through a scalar member"
-    return w
-  let write ← `(fun m => { m with bytes := ($val).write m.bytes $off ($g (($val).read m.bytes $off)) })
-  match ← place.guard? with
-  | some gd => `(fun m => if $gd then $write m else m)
-  | none => return write
-
-/-- A write along the path, if it goes through a pointer: how it changes memory. -/
-meta partial def memoryWrite? (cur : Expr) (steps : List Step) (g : Term) : TermElabM (Option Term) := do
-  match steps with
-  | [] => return none
-  | .deref :: rest =>
-    match ← pointee? cur with
-    | some α => return some (← writeThrough cur α rest g)
-    | none => memoryWrite? cur rest g
-  | .index i :: rest =>
-    if let some α ← pointee? cur then
-      let q ← elabTerm (← `(Ptr.add $(← exprToSyntax cur) ($i : Int))) none
-      return some (← writeThrough q α rest g)
-    memoryWrite? (← elabPathRead cur [.index i]) rest g
-  | step :: rest => memoryWrite? (← elabPathRead cur [step]) rest g
-
-end
-
 /-- `base` with the part the steps name replaced by `g` of it. -/
 meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : TermElabM Expr := do
   let ty ← instantiateMVars (← inferType base)
@@ -2322,7 +2221,10 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
   if steps.isEmpty then
     return (← elabTermEnsuringType (← `($g $s)) ty).headBeta
   if let .deref :: rest := steps then
-    if (← pointee? base).isSome then throwError "writing through a pointer needs a `heap` function"
+    -- A write through a pointer updates its object, and does nothing to `NULL`.
+    if let some α := ← pointee? base then
+      let h ← withLocalDeclD `x α fun x => do mkLambdaFVars #[x] (← elabPathUpdate x rest g)
+      return ← elabTermEnsuringType (← `(Option.map $(← exprToSyntax h) $s)) ty
     return ← elabPathUpdate base rest g
   -- A struct with C's layout: a member through `modify_f`, an element of an array member through
   -- `modifyElem_f`, both of which keep the struct's invariant. An element write is in place; a
@@ -2417,18 +2319,6 @@ meta partial def pathBase (base : Term) (steps : List Step) : TermElabM (Term ×
   let (base, steps) ← pathBase ⟨stx[1]⟩ (stx[2].getArgs.map parseStep).toList
   let e ← elabPathRead (← elabTerm base none) steps
   ensureHasType expected? e
-
-@[term_elab cHUpdate] meta def elabCHUpdate : TermElab := fun stx expected? => do
-  let (base, steps) ← pathBase ⟨stx[1]⟩ (stx[2].getArgs.map parseStep).toList
-  let g : Term := ⟨stx[4]⟩
-  let root ← elabTerm base none
-  match ← memoryWrite? root steps g with
-  | some change =>
-    let rs ← exprToSyntax root
-    elabTerm (← `((do modify $change; pure $rs : StateM Mem _))) expected?
-  | none =>
-    let stepsStx : Array (TSyntax ``cpathStep) := stx[2].getArgs.map (⟨·⟩)
-    elabTerm (← `((pure (c_update% $base $stepsStx* with $g) : StateM Mem _))) expected?
 
 @[term_elab cUpdate] meta def elabCUpdate : TermElab := fun stx _ => do
   let (base, steps) ← pathBase ⟨stx[1]⟩ (stx[2].getArgs.map parseStep).toList

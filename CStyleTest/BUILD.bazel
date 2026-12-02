@@ -136,13 +136,6 @@ lean_module(
     visibility = ["//:__subpackages__"],
 )
 
-cstyle_c_structs(
-    name = "heap_structs",
-    module = ":Heap",
-    module_name = "CStyleTest.Heap",
-    structs = ["Node"],
-)
-
 lean_module(
     name = "Loops",
     src = "Loops.lean",

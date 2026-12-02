@@ -4,7 +4,7 @@ public import CStyle
 -- The `#guard`s run CStyle's runtime functions while this module compiles.
 meta import CStyle
 
-/-! `heap` functions: real pointers into memory, `malloc`, pointer arithmetic. -/
+/-! Heap objects: `T *` pointers to one object, heap arrays, `malloc` and `calloc`, `NULL`. -/
 
 typedef int32_t i32;
 typedef uint32_t u32;
@@ -14,16 +14,16 @@ typedef struct Node {
   struct Node *next;
 } Node;
 
-heap Node *push(Node *head, i32 v) {
+Node *push(Node *head, i32 v) {
   Node *n = malloc(sizeof(Node));
   n->value = v;
   n->next = head;
   return n;
 }
 
-heap i32 total(Node *list) {
+i32 total(const Node *list) {
   i32 sum = 0;
-  Node *p = list;
+  const Node *p = list;
   while (p != NULL) {
     sum += p->value;
     p = p->next;
@@ -31,7 +31,7 @@ heap i32 total(Node *list) {
   return sum;
 }
 
-heap i32 demo() {
+i32 demo() {
   Node *list = NULL;
   list = push(list, 1);
   list = push(list, 2);
@@ -40,91 +40,168 @@ heap i32 demo() {
   return total(list);
 }
 
-heap u32 arr() {
+-- The list is 3, 20, 1.
+#guard demo == 24
+
+/-! Heap arrays. -/
+
+u32 squares() {
   u32 *a = malloc(sizeof(u32) * 4);
   for (u32 i = 0; i < 4; i++) a[i] = i * i;
-  *a = 7;
-  u32 *b = a + 2;
-  return *b + a[3] + *a;
+  return a[3] + a[1];
 }
 
-open CStyle
-
--- `demo` runs on empty memory: the list is 3, 20, 1.
-#guard Mem.run demo == 24
-#guard Mem.run arr == 20
-
-/-- What is stored through a pointer is loaded back. -/
-theorem load_store (m : Mem) (p : Ptr `u32) (v : u32) (h : 8 * p.addr.toNat + 32 ≤ 8 * m.bytes.size) :
-    (m.store p v).load p = v :=
-  Mem.read_write m _ v h
-
-/-! `free` returns a block for `malloc` to reuse, zeroed. -/
-
-heap bool reuses() {
-  u32 *a = malloc(sizeof(u32) * 4);
-  a[1] = 9;
-  free(a);
-  u32 *b = malloc(sizeof(u32) * 2);
-  return a == b && b[1] == 0;
+double average(u32 n) {
+  double *xs = calloc(n, sizeof(double));
+  for (u32 i = 0; i < n; i++) xs[i] = (double)i;
+  double s = 0.0;
+  for (u32 j = 0; j < n; j++) s += xs[j];
+  return s / (double)n;
 }
 
-heap u32 churn() {
-  u32 sum = 0;
-  for (u32 i = 0; i < 100; i++) {
-    u32 *p = malloc(sizeof(u32) * 16);
-    p[15] = i;
-    sum += p[15];
-    free(p);
-  }
-  return sum;
+#guard squares == 10
+#guard average 4 == 1.5
+
+/-! `NULL`: reading through it gives zero, and writing through it does nothing. -/
+
+i32 null_reads() {
+  Node *p = NULL;
+  p->value = 5;
+  if (p) return 100;
+  return p->value;
 }
 
--- Freed neighbours merge, so a block as large as both fits where they were.
-heap bool merges() {
-  u32 *a = malloc(16);
-  u32 *b = malloc(16);
-  u32 *c = malloc(16);
-  free(a);
-  free(b);
-  u32 *d = malloc(40);
-  free(c);
-  free(NULL);
-  return a == d;
+#guard null_reads == 0
+
+/-! A pointer parameter used only through `->` takes the object, written back into the caller's
+pointer or variable; one compared with `NULL` is a pointer, which a variable's address becomes. -/
+
+void bump(Node *n) {
+  n->value += 1;
 }
 
-#guard Mem.run reuses
-#guard Mem.run churn == 4950
-#guard Mem.run merges
--- 100 rounds of `malloc` and `free` use one block.
-#guard ((churn.run Mem.empty).2.bytes.size) ≤ 8 + 8 + 64
+void set_value(Node *n, i32 v) {
+  if (n != NULL) n->value = v;
+}
 
-/-! String literals in `heap` functions: a pointer into memory where a pointer is expected, with
-static storage, or an array. -/
+i32 passing() {
+  Node *p = push(NULL, 41);
+  bump(p);
+  Node loc = {.value = 1};
+  bump(&loc);
+  Node *q = push(NULL, 0);
+  set_value(q, 7);
+  set_value(&loc, 9);
+  return p->value + loc.value + q->value;
+}
 
-heap size_t ptr_len(char *s) {
-  size_t n = 0;
-  while (s[n] != 0) n++;
+#guard passing == 42 + 9 + 7
+
+/-! A struct pointing to itself through its tag, and one owning a heap array. -/
+
+typedef struct tree_s {
+  i32 key;
+  struct tree_s *left;
+  struct tree_s *right;
+} Tree;
+
+i32 three() {
+  Tree *t = malloc(sizeof(Tree));
+  t->key = 2;
+  t->left = calloc(1, sizeof(Tree));
+  t->left->key = 1;
+  t->right = malloc(sizeof(Tree));
+  t->right->key = 3;
+  return t->key + t->left->key + t->right->key + (t->left->left == NULL ? 10 : 0);
+}
+
+#guard three == 16
+
+typedef struct {
+  u32 count;
+  double samples[];
+} Series;
+
+double series() {
+  Series s = {.count = 3};
+  s.samples = calloc(s.count, sizeof(double));
+  s.samples[1] = 2.5;
+  return s.samples[1] + (double)s.count;
+}
+
+#guard series == 5.5
+
+/-! What C's pointers do beyond that is rejected. -/
+
+/-- error: there is no `free`: memory is freed when its last reference goes -/
+#guard_msgs in
+void release(Node *p) {
+  free(p);
+}
+
+/-- error: `malloc`'s size is `sizeof(T)` or `sizeof(T) * n` -/
+#guard_msgs in
+void raw() {
+  u32 *p = malloc(16);
+}
+
+/-! Moves: a pointer assigned, kept by a call or returned is moved, and cannot be used until it is
+assigned again. A `const` view copies nothing. -/
+
+Node *keep(Node *n) {
   return n;
 }
 
-heap size_t literals() {
-  char *a = "hello";
-  char *b = "hello";
-  char arr[] = "hey";
-  size_t same = a == b ? 100 : 0;
-  size_t n = ptr_len(a);
-  size_t m = ptr_len("hi");
-  return same + n + m + strlen(arr);
+i32 views() {
+  Node *list = push(push(NULL, 1), 2);
+  const Node *v = list;
+  i32 first = v->value;
+  Node *rest = list->next;
+  list->next = NULL;
+  list = keep(list);
+  list->next = rest;
+  return first + total(list) + v->value;
 }
 
-heap int8_t literal_byte() {
-  char *s = "abc";
-  free(s);
-  char *t = malloc(4);
-  return s[1] + t[0];
+#guard views == 2 + 3 + 2
+
+/-- error: `a->value` cannot be used here: `a` was moved at line 172. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
+#guard_msgs in
+i32 copied() {
+  Node *a = push(NULL, 1);
+  Node *b = a;
+  b->value = 5;
+  return a->value;
 }
 
-#guard Mem.run literals == 100 + 5 + 2 + 3
--- A literal is not freed, so its bytes survive a later `malloc`.
-#guard Mem.run literal_byte == 98
+/-- error: `a->value` cannot be used here: `a` was moved at line 181. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
+#guard_msgs in
+i32 kept() {
+  Node *a = push(NULL, 1);
+  keep(a);
+  return a->value;
+}
+
+/-- error: `list` cannot be used here: `list->next`, part of it, was moved at line 189. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
+#guard_msgs in
+i32 partly() {
+  Node *list = push(push(NULL, 1), 2);
+  Node *rest = list->next;
+  return total(list) + rest->value;
+}
+
+/-- error: `list->value` cannot be used here: `list` was moved at line 197. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
+#guard_msgs in
+i32 cursor() {
+  Node *list = push(push(NULL, 1), 2);
+  Node *p = list;
+  while (p != NULL) p = p->next;
+  return list->value;
+}
+
+/-- error: `v` points to `const` data: it cannot be written through -/
+#guard_msgs in
+void through_view(const Node *n) {
+  const Node *v = n;
+  v->value = 1;
+}

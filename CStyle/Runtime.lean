@@ -153,6 +153,11 @@ instance : CCond Bool := ⟨id⟩
 
 @[simp] theorem CCond.isTrue_bool (b : Bool) : CCond.isTrue b = b := rfl
 
+/-- A pointer is true when it is not `NULL`. -/
+instance : CCond (Option α) := ⟨Option.isSome⟩
+
+@[simp] theorem CCond.isTrue_option (p : Option α) : CCond.isTrue p = p.isSome := rfl
+
 /-- An array subscript. Negative signed indices clamp to 0. -/
 class CIndex (α : Type) where
   toNat : α → Nat
@@ -498,6 +503,9 @@ class CValue (α : Type) where
   bits : Nat
   read {σ : Type} [CStorage σ] : σ → (offset : Nat) → α
   write {σ : Type} [CStorage σ] : σ → (offset : Nat) → α → σ
+
+/-- `sizeof(T)`. -/
+abbrev sizeOf (α : Type) [CValue α] : Nat := CValue.bits α / 8
 
 /-- A member stored as `width` bits (between 1 and 64), encoded by `enc` and decoded by `dec`:
 scalars, bit fields and structs of up to 8 bytes. -/

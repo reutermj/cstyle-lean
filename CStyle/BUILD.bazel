@@ -36,7 +36,6 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Attr",
-        ":MemLaws",
         ":WordsLaws",
         ":Bounds",
     ],
@@ -54,32 +53,7 @@ lean_module(
     public_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
-        ":Mem",
-    ],
-    visibility = ["//:__subpackages__"],
-)
-
-lean_module(
-    name = "Mem",
-    src = "Mem.lean",
-    meta_deps = ["@rules_lean//lean/stdlib:Init"],
-    module = "CStyle.Mem",
-    public_deps = [
-        "@rules_lean//lean/stdlib:Init",
         ":Runtime",
-    ],
-    visibility = ["//:__subpackages__"],
-)
-
-lean_module(
-    name = "MemLaws",
-    src = "MemLaws.lean",
-    meta_deps = ["@rules_lean//lean/stdlib:Init"],
-    module = "CStyle.MemLaws",
-    public_deps = [
-        ":Laws",
-        ":Mem",
-        "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
 )
@@ -131,6 +105,22 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Meta.AppBuilder",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Simproc",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Types",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Moves",
+    src = "Moves.lean",
+    meta_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    module = "CStyle.Moves",
+    public_deps = [
+        ":Syntax",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
     ],
     visibility = ["//:__subpackages__"],
 )
