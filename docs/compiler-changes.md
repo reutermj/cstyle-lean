@@ -24,6 +24,7 @@ published). A ratio is the fork's after the change unless noted.
 | 13 | Pass and return structs over 16 bytes by pointer; a caller copies an argument only if it still uses it (see below) | C's ABI copies a large struct into a callee and back out on every call | array_u64 3.5 → 2.6, array_u32 6.3 → 4.5, struct_arraymember 7.9 → 4.4, struct_mixed 1.5 → 0.9 | 17ce949e06 |
 | 18 | Read struct-typed constants in place, as C reads a `static const` table, and extract projections of them | a loop reading a constant table copied it from its global every iteration | matmul4 20 → 9.3 | e81e7540eb |
 | 19 | `[unboxed_array]` elements that are `[unboxed_struct]`s (`uarrGetS`/`uarrSetS`); a join point's struct parameter shares one C variable with the value every jump passes it (see below) | an array of structs is a heap `Array` of boxed structs; a loop body copied its whole array at each join point | array_structs 41 → 2.1 (with CStyle eda4293), sort 2.65 → 1.8 | 357899e134 |
+| 20 | `inline_if_reduce` unrolls recursion on a `Nat` literal below `maxRecInlineIfReduce`, as simp already reduces `cases` on one | a C tagged union's variant was copied into its storage by a `copyBits` loop over `Nat` offsets, with literal arguments but never unrolled | tagged_shape 28.6 → 0.94 (with CStyle 23b2243, which bounds the copy by words) | 66d33d2402 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
 `compiler.flattenResult`, `compiler.liveResult`. The fork builds stage2 and passes Lean's test suite (except
@@ -99,8 +100,8 @@ structs are `Array`s of boxed structs (array_structs 41×): element kinds are sc
 ### 10. Sum types of scalars stored inline (not needed for C)
 
 A `lean union` is a Lean inductive by design, and costs what the same Lean type costs: it is not
-measured against C. C's `tagged union` has C's layout already; its gap (tagged_shape) is CStyle's
-copying of variants in and out of raw storage, not the representation.
+measured against C. C's `tagged union` has C's layout already; its gap was the copy of variants
+into raw storage, closed by 20.
 
 An inductive type whose constructors' fields are all scalars could be a value (a tag and the
 largest constructor's fields, extending `[unboxed_struct]` to several constructors), which would
