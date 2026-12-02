@@ -26,6 +26,8 @@ published). A ratio is the fork's after the change unless noted.
 | 19 | `[unboxed_array]` elements that are `[unboxed_struct]`s (`uarrGetS`/`uarrSetS`); a join point's struct parameter shares one C variable with the value every jump passes it (see below) | an array of structs is a heap `Array` of boxed structs; a loop body copied its whole array at each join point | array_structs 41 → 2.1 (with CStyle eda4293), sort 2.65 → 1.8 | 357899e134 |
 | 20 | `inline_if_reduce` unrolls recursion on a `Nat` literal below `maxRecInlineIfReduce`, as simp already reduces `cases` on one | a C tagged union's variant was copied into its storage by a `copyBits` loop over `Nat` offsets, with literal arguments but never unrolled | tagged_shape 28.6 → 0.94 (with CStyle 23b2243, which bounds the copy by words) | 66d33d2402 |
 | 21 | A result returned through `_ret` shares the C variable of a dead argument of its type; struct copies use `__builtin_memcpy` | a loop's updated array was copied back each outer iteration; under `_FORTIFY_SOURCE` (Bazel's optimized builds) `memcpy` is a checked call that stopped Clang from vectorizing array loops | array_u32 4.5 → 1.0, array_u64 2.6 → 0.97, array_double 2.0 → 1.0, array_structs 2.1 → 1.3, matmul4 9.2 → 6.2 | b02616f7c1 |
+| 22 | By-pointer parameters a function never writes take a caller's value without a copy (dad33405ba) | a buffer passed to a loop that only reads it was copied first whenever the caller used it afterwards | array_u8_grid 3.2 → 2.2, matmul4 6.2 → 4.0 | dad33405ba |
+| 11 | `Option` results of a scalar as a tag and a value; leaves of any scalar representation; inline wrappers left to inlining; NaN tested inline in float conversions | an early `return` in a loop exited through a heap `Option`; FlattenParams' wrapper got a worker of its own, called with the state boxed; a call per float-to-int conversion | early_exit 2.5 → 1.0, float_newton 3.3 → 1.0, array_param 6.6 → 1.1, float_cast 3.4 → 1.6, strings 11.6 → 1.5 (with CStyle 2f83c36, 82c8ff1) | d6fee25bf6 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
 `compiler.flattenResult`, `compiler.liveResult`. The fork builds stage2 and passes Lean's test suite (except
@@ -108,7 +110,7 @@ An inductive type whose constructors' fields are all scalars could be a value (a
 largest constructor's fields, extending `[unboxed_struct]` to several constructors), which would
 speed up Lean code generally, and is what 11 builds on.
 
-### 11. Unboxed results of inductive types
+### 11. Unboxed results of inductive types (done for `Option`, d6fee25bf6)
 
 **Gap.** Change 7 returns structures of scalars unboxed, but not an `Option` or other inductive
 type of scalars: a loop with an early `return` exits with an allocated `Option` (early_exit 2.5×).
