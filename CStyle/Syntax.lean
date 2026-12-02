@@ -389,6 +389,24 @@ syntax (name := cIsNonNull) "c_isnonnull%" term:max : term
     return ← Lean.Elab.Term.elabTerm (← `(!Array.isEmpty $(⟨stx[1]⟩))) expected?
   Lean.Elab.Term.elabTerm (← `(CPtr.isSome $(⟨stx[1]⟩))) expected?
 
+/-- `c_retty% (T) f g`: the type a `T *` function returns: `Array T` if one of the functions it
+returns the result of, `f` or `g`, returns a heap array, otherwise `T *`. -/
+syntax (name := cRetTy) "c_retty%" "(" term ")" ident* : term
+
+@[term_elab cRetTy] meta def elabCRetTy : Lean.Elab.Term.TermElab := fun stx _ => do
+  let α ← Lean.Elab.Term.elabType stx[2]
+  for f in stx[4].getArgs do
+    let some n ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo f catch _ => pure none)
+      | continue
+    let some info := (← getEnv).find? n | continue
+    let ty ← Lean.Meta.forallTelescopeReducing info.type fun _ r => do
+      -- A function with references returns them after its result.
+      let r ← Lean.Meta.whnfR r
+      if r.isAppOfArity ``Prod 2 && !(← refsOf f).isEmpty then return r.appFn!.appArg! else return r
+    if (← Lean.Meta.whnfR ty).isAppOfArity ``Array 1 then
+      return mkApp (mkConst ``Array [0]) α
+  ptrTypeOf α
+
 /-- `c_ptrty% (T)`: the type of `T *` (`ptrTypeOf`). -/
 syntax (name := cPtrTy) "c_ptrty%" "(" term ")" : term
 
@@ -1514,6 +1532,31 @@ meta partial def returnsArray (arrays : Array Name) (s : Syntax) : Bool :=
     isArrayAlloc e || ((unparen e).isOfKind ``eVar && arrays.contains (unparen e)[0].getId)) ||
   s.getArgs.any (returnsArray arrays)
 
+/-- The functions whose results `s` may return: called in a `return`, or initializing a pointer
+variable that a `return` gives. -/
+meta partial def returnedCalls (s : Syntax) : Array Ident := Id.run do
+  let returned := returnedVars s
+  let mut out := #[]
+  for (x, e) in pointerInits s do
+    if returned.contains x then if let some f := callee? e then out := out.push f
+  return out ++ returnCalls s
+where
+  callee? (e : Syntax) : Option Ident :=
+    let e := unparen e
+    if e.isOfKind ``eCall then some ⟨e[0]⟩ else none
+  returnCalls (s : Syntax) : Array Ident :=
+    let here := if s.isOfKind ``sReturn then ((optional? s[1]).bind callee?).toArray else #[]
+    s.getArgs.foldl (fun acc a => acc ++ returnCalls a) here
+  returnedVars (s : Syntax) : Array Name :=
+    let here := if s.isOfKind ``sReturn then (optional? s[1]).bind (fun e =>
+        let e := unparen e
+        if e.isOfKind ``eVar then some e[0].getId else none) |>.toArray else #[]
+    s.getArgs.foldl (fun acc a => acc ++ returnedVars a) here
+  pointerInits (s : Syntax) : Array (Name × Syntax) :=
+    let here := if s.isOfKind ``cdeclarator && s[0].getNumArgs > 0 && s[3].getNumArgs == 2 then
+      #[(s[1].getId, s[3][1][0])] else #[]
+    s.getArgs.foldl (fun acc a => acc ++ pointerInits a) here
+
 /-- Whether `s` subscripts the variable `x`, `x[i]`. -/
 meta partial def subscripts (x : Name) (s : Syntax) : Bool :=
   (s.isOfKind ``eIndex && (unparen s[0]).isOfKind ``eVar && (unparen s[0])[0].getId == x) ||
@@ -1579,10 +1622,14 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
       unless scalarName? t == some "void" && params.size == 1 && !isPtr do
         Macro.throwErrorAt p "parameter needs a name"
   let ctx : Ctx := { refs, arrays, views, ptrArrays := pointerArrays d[8] }
-  -- `T *f(...)` returning a heap array returns `Array T`.
+  -- `T *f(...)` returning a heap array returns `Array T`: one it allocates, or, decided when
+  -- elaborating, one a function it calls returns.
   let retTy ← if (optional? d[3]).isSome then
-      if returnsArray (arrayPointers d[8]) d[8] then `(Array $(← transType ⟨d[2]⟩))
-      else ptrType ⟨d[2]⟩
+      let elem ← transType ⟨d[2]⟩
+      if returnsArray (arrayPointers d[8]) d[8] then `(Array $elem)
+      else
+        let calls := (returnedCalls d[8]).filter (·.getId != name.getId)
+        if calls.isEmpty then ptrType ⟨d[2]⟩ else `(c_retty% ($elem) $calls*)
     else transType ⟨d[2]⟩
   let mut items := rebinds ++ (← transStmts ctx body)
   -- A `void` function returning references returns them when control reaches its end.

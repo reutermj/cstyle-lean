@@ -185,7 +185,10 @@ Each waits for a program that needs it:
 - **Heap arrays in struct members** are spelled `T m[]`, C's flexible array member, in any
   position (decided).
 - **Returning a heap array** (done). A `T *` function whose `return` gives an array allocation, or
-  a variable initialized with one, returns `Array T`; its `NULL` is the empty array. A `T *p`
+  a variable initialized with one, returns `Array T`, as does one returning what a function that
+  returns an array gives, directly or through a variable; its `NULL` is the empty array. `T a[]`
+  stays C's spelling only: parameters and struct members, not results or heap locals, which C
+  cannot spell so. A `T *p`
   parameter the function subscripts is an array, as `T p[]` is.
 - **Heap arrays as parameters.** These are `T a[]` (an array reference, which CStyle already has)
   or `const T a[]`; a `T *` parameter is one object.

@@ -287,7 +287,7 @@ int32_t total(const Node *list) {
 | `malloc(sizeof(T))`, `calloc(1, sizeof(T))` | a new `T`, all zeros |
 | `malloc(sizeof(T) * n)`, `calloc(n, sizeof(T))` | a heap array of `n` zeroed `T`s, `Array T`; `T *xs` holds it when initialized with it. `sizeof(T *)` allocates pointers. |
 | `T *xs[N]` | an array of `N` pointers, `NULL` until set |
-| `T *f(...)` returning an array allocation, or a variable holding one; a `T *p` parameter written `p[i]` | a heap array, `Array T`, returned or taken; `NULL` is the empty array, and `p == NULL` tests for it |
+| `T *f(...)` returning an array allocation, or what a function returning an array gives, directly or through a variable; a `T *p` parameter written `p[i]` | a heap array, `Array T`, returned or taken; `NULL` is the empty array, and `p == NULL` tests for it |
 | `p->x`, `(*p).x`, `*p` | the object's member or value; through `NULL`, zero |
 | `p->x = v`, `*p = v` | a write to the object, in place while `p` is its only reference; through `NULL`, nothing |
 | `p == NULL`, `p != NULL`, `if (p)` | whether there is an object |

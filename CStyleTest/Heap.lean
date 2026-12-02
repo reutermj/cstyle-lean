@@ -348,3 +348,24 @@ u32 nulls() {
 }
 
 #guard nulls == 18
+
+/-! An array a function returns from a call, directly or through a variable, is returned too. -/
+
+double *doubled(u32 n) {
+  double *xs = ramp(n);
+  scale_all(xs, n, 2.0);
+  return xs;
+}
+
+double *ramp_again(u32 n) {
+  return ramp(n);
+}
+
+double through_calls() {
+  double *a = doubled(4);
+  double *b = ramp_again(3);
+  return sum_all(a, 4) + sum_all(b, 3);
+}
+
+-- 6 and 0 + 0.5 + 1.
+#guard through_calls == 7.5
