@@ -399,7 +399,7 @@ meta def checkMoves (d : Syntax) : CommandElabM Unit := do
       let some _ := optional? p[3] | continue
       let x := p[3][0].getId
       let isPtr := (optional? p[2]).isSome
-      let isArray := p[3][1].getNumArgs > 0
+      let isArray := p[3][1].getNumArgs > 0 || (isPtr && subscripts x d[8])
       let elemTy ← quietType p[1]
       -- A parameter used only through `->` takes the value, which owns what it holds.
       let ty := if isArray then mkApp (mkConst ``Array [0]) elemTy

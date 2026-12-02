@@ -369,6 +369,26 @@ meta def ptrTypeOf (α : Expr) : Lean.Meta.MetaM Expr := do
     if (← getEnv).contains (n ++ `«*») then return mkConst (n ++ `«*»)
   return mkApp (mkConst ``Option [0]) α
 
+/-- `c_null%`: `NULL`, of the pointer type expected; for a heap array, the empty array. -/
+syntax (name := cNull) "c_null%" : term
+/-- `c_isnonnull% p`: whether the pointer `p` is not `NULL`; a heap array, whether it is not empty. -/
+syntax (name := cIsNonNull) "c_isnonnull%" term:max : term
+
+@[term_elab cNull] meta def elabCNull : Lean.Elab.Term.TermElab := fun _ expected? => do
+  let some ty := expected? | Lean.Elab.Term.tryPostpone; Lean.Elab.Term.elabTerm (← `(CPtr.null)) none
+  let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
+  if ty.getAppFn.isMVar then Lean.Elab.Term.tryPostpone
+  if ty.isAppOfArity ``Array 1 then return ← Lean.Elab.Term.elabTerm (← `(#[])) expected?
+  Lean.Elab.Term.elabTerm (← `(CPtr.null)) expected?
+
+@[term_elab cIsNonNull] meta def elabCIsNonNull : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let e ← Lean.Elab.Term.elabTerm stx[1] none
+  let ty ← Lean.Meta.whnfR (← instantiateMVars (← Lean.Meta.inferType e))
+  if ty.getAppFn.isMVar then Lean.Elab.Term.tryPostpone
+  if ty.isAppOfArity ``Array 1 then
+    return ← Lean.Elab.Term.elabTerm (← `(!Array.isEmpty $(⟨stx[1]⟩))) expected?
+  Lean.Elab.Term.elabTerm (← `(CPtr.isSome $(⟨stx[1]⟩))) expected?
+
 /-- `c_ptrty% (T)`: the type of `T *` (`ptrTypeOf`). -/
 syntax (name := cPtrTy) "c_ptrty%" "(" term ")" : term
 
@@ -764,7 +784,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     return ← (casts ++ others)[1:].foldlM (fun acc t => `(c_first% $acc $t)) first
   match raw.getKind with
   | ``eVar =>
-    if raw[0].getId == `NULL then `(CPtr.null)
+    if raw[0].getId == `NULL then `(c_null%)
     -- `s.a.b` is one identifier; as a path it reads `b` where it is, not through a copy of `a`.
     else if raw[0].getId.components.length > 1 then `(c_path% $(⟨raw[0]⟩))
     else return ⟨raw[0]⟩
@@ -837,8 +857,8 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
       if op == "==" || op == "!=" then
         let other? := if isNull a.raw then some b else if isNull b.raw then some a else none
         if let some x := other? then
-          return ← if op == "==" then `(!CPtr.isSome $(← transExpr x))
-            else `(CPtr.isSome $(← transExpr x))
+          return ← if op == "==" then `(!c_isnonnull% $(← transExpr x))
+            else `(c_isnonnull% $(← transExpr x))
       if op == "&&" || op == "||" then
         let (a, b) := (← transCond a, ← transCond b)
         return ← if op == "&&" then `($a && $b) else `($a || $b)
@@ -875,7 +895,7 @@ meta partial def transPath (e : TSyntax `cexpr) :
     let i ← transExpr ⟨raw[2]⟩
     return (base, steps.push (← `(cpathStep| [CIndex.toNat $i])))
   -- A variable, possibly `s.a.b`, which `c_path%` and assignment split into its members.
-  | ``eVar => if raw[0].getId == `NULL then return (← `(CPtr.null), #[]) else return (⟨raw[0]⟩, #[])
+  | ``eVar => if raw[0].getId == `NULL then return (← `(c_null%), #[]) else return (⟨raw[0]⟩, #[])
   | _ => return (← transExpr e, #[])
 
 /-- `e` as a `Bool`: comparisons and logical operators already are; anything else is true when
@@ -1473,6 +1493,32 @@ meta partial def keptVars (s : Syntax) : Array Name :=
     else #[]
   s.getArgs.foldl (fun acc a => acc ++ keptVars a) here
 
+/-- Whether `e` allocates a heap array: `malloc(sizeof(T) * n)`, or `calloc(n, sizeof(T))` for
+`n` other than `1`. -/
+meta def isArrayAlloc (e : Syntax) : Bool :=
+  let e := unparen e
+  e.isOfKind ``eCall && match e[0].getId.eraseMacroScopes, e[2].getSepArgs.toList with
+    | `malloc, [a] => binaryOp? ⟨unparen a⟩ == some "*"
+    | `calloc, [n, _] => !((unparen n).isOfKind ``eNum && (unparen n)[0].isNatLit? == some 1)
+    | _, _ => false
+
+/-- The pointer variables declared in `s` with a heap array, `T *xs = calloc(n, sizeof(T))`. -/
+meta partial def arrayPointers (s : Syntax) : Array Name :=
+  let here := if s.isOfKind ``cdeclarator && s[0].getNumArgs > 0 && s[2].getNumArgs == 0 &&
+      s[3].getNumArgs == 2 && isArrayAlloc s[3][1][0] then #[s[1].getId] else #[]
+  s.getArgs.foldl (fun acc a => acc ++ arrayPointers a) here
+
+/-- Whether `s` returns a heap array: an allocation of one, or a variable holding one. -/
+meta partial def returnsArray (arrays : Array Name) (s : Syntax) : Bool :=
+  (s.isOfKind ``sReturn && (optional? s[1]).any fun e =>
+    isArrayAlloc e || ((unparen e).isOfKind ``eVar && arrays.contains (unparen e)[0].getId)) ||
+  s.getArgs.any (returnsArray arrays)
+
+/-- Whether `s` subscripts the variable `x`, `x[i]`. -/
+meta partial def subscripts (x : Name) (s : Syntax) : Bool :=
+  (s.isOfKind ``eIndex && (unparen s[0]).isOfKind ``eVar && (unparen s[0])[0].getId == x) ||
+  s.getArgs.any (subscripts x)
+
 /-- Whether `s` calls the function `f`. -/
 meta partial def callsItself (f : Name) (s : Syntax) : Bool :=
   (s.isOfKind ``eCall && s[0].getId == f) || s.getArgs.any (callsItself f)
@@ -1503,7 +1549,8 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
     match optional? p[3] with
     | some _ =>
       let x : Ident := ⟨p[3][0]⟩
-      let isArray := p[3][1].getNumArgs > 0
+      -- `T *p` subscripted, `p[i]`, is an array, as `T p[]` is.
+      let isArray := p[3][1].getNumArgs > 0 || (isPtr && subscripts x.getId d[8])
       -- A pointer used only through `x->m`, `*x` and `x[i]` takes the value; one used as a
       -- pointer, compared with `NULL`, assigned or passed on, is one.
       let pointer := isPtr && !isArray && usesPointerValue x.getId d[8]
@@ -1532,7 +1579,11 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
       unless scalarName? t == some "void" && params.size == 1 && !isPtr do
         Macro.throwErrorAt p "parameter needs a name"
   let ctx : Ctx := { refs, arrays, views, ptrArrays := pointerArrays d[8] }
-  let retTy ← if (optional? d[3]).isSome then ptrType ⟨d[2]⟩ else transType ⟨d[2]⟩
+  -- `T *f(...)` returning a heap array returns `Array T`.
+  let retTy ← if (optional? d[3]).isSome then
+      if returnsArray (arrayPointers d[8]) d[8] then `(Array $(← transType ⟨d[2]⟩))
+      else ptrType ⟨d[2]⟩
+    else transType ⟨d[2]⟩
   let mut items := rebinds ++ (← transStmts ctx body)
   -- A `void` function returning references returns them when control reaches its end.
   if !refs.isEmpty && scalarName? ⟨d[2]⟩ == some "void" && (optional? d[3]).isNone &&

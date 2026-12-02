@@ -298,3 +298,53 @@ i32 rewritten() {
 
 -- 1, 2, 3 reversed is 1 → 2 → 3 read from the head; 2 becomes 12; total 16.
 #guard rewritten == 123 * 1000 + 100 + 16
+
+/-! Heap arrays as results and parameters: a `T *` function returning an array allocation, or a
+variable holding one, returns the array; a `T *p` parameter the function subscripts is an array. -/
+
+double *ramp(u32 n) {
+  double *xs = calloc(n, sizeof(double));
+  for (u32 i = 0; i < n; i++) xs[i] = (double)i * 0.5;
+  return xs;
+}
+
+u32 *zeros(u32 n) {
+  return malloc(sizeof(u32) * n);
+}
+
+double sum_all(const double *xs, u32 n) {
+  double s = 0.0;
+  for (u32 i = 0; i < n; i++) s += xs[i];
+  return s;
+}
+
+void scale_all(double *xs, u32 n, double k) {
+  for (u32 i = 0; i < n; i++) xs[i] *= k;
+}
+
+double arrays_out() {
+  double *a = ramp(4);
+  scale_all(a, 4, 2.0);
+  u32 *z = zeros(3);
+  double *none = NULL;
+  return sum_all(a, 4) + (double)z[2] + (none == NULL ? 100.0 : 0.0);
+}
+
+-- 0, 0.5, 1, 1.5 doubled sum to 6.
+#guard arrays_out == 106.0
+
+/-! `NULL` from a function returning a heap array is the empty array. -/
+double *ramp_or_null(u32 n) {
+  if (n == 0) return NULL;
+  double *xs = calloc(n, sizeof(double));
+  xs[n - 1] = 7.0;
+  return xs;
+}
+
+u32 nulls() {
+  double *a = ramp_or_null(0);
+  double *b = ramp_or_null(2);
+  return (a == NULL ? 10 : 0) + (b != NULL ? 1 : 0) + (u32)b[1];
+}
+
+#guard nulls == 18

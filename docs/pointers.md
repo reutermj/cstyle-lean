@@ -5,7 +5,7 @@ Status: agreed and implemented 2026-12-02. CStyle has `T *`, `malloc`/`calloc`, 
 object). The fork (`unboxed-struct/v4.36.0`, 807ab85363 and 80a196e894) keeps a struct holding
 pointers as a value with C's layout, and returns a scalar with objects as an unboxed tuple. Still
 open: a heap object (`T.«*»`) has Lean's object layout, not C's (see "Layout"), and the
-questions below.
+open questions below.
 
 ## Goals
 
@@ -184,8 +184,9 @@ Each waits for a program that needs it:
 
 - **Heap arrays in struct members** are spelled `T m[]`, C's flexible array member, in any
   position (decided).
-- **Returning a heap array.** A function returning `T *` returns one object; a heap array can be
-  passed in a `T a[]` parameter or held in a struct member, but not yet returned.
+- **Returning a heap array** (done). A `T *` function whose `return` gives an array allocation, or
+  a variable initialized with one, returns `Array T`; its `NULL` is the empty array. A `T *p`
+  parameter the function subscripts is an array, as `T p[]` is.
 - **Heap arrays as parameters.** These are `T a[]` (an array reference, which CStyle already has)
   or `const T a[]`; a `T *` parameter is one object.
 - **`free`.** It may come back as a check that the pointer is not used afterwards.
