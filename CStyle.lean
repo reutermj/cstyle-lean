@@ -7,3 +7,4 @@ public import CStyle.Syntax
 public import CStyle.Struct
 public import CStyle.Moves
 public import CStyle.Termination
+public import CStyle.HeapArrays

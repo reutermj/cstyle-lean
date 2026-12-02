@@ -2039,8 +2039,10 @@ meta def boundProof? (fn : Ident) (s u : Term) : TermElabM (Option (Term × Term
     return none
 
 /-- Whether `e` is a C array parameter, of a type the function takes as a `CArray`. -/
-meta def isCArrayParam (e : Expr) : MetaM Bool := do
-  return (← whnfR (← instantiateMVars (← inferType e))).isFVar
+meta def isCArrayParam (e : Expr) : TermElabM Bool := do
+  let ty ← whnfR (← instantiateMVars (← inferType e))
+  -- An array parameter's storage, or a heap array kept unboxed (`CHeapArray`).
+  return ty.isFVar || (!ty.isAppOfArity ``Array 1 && (← heapArrElem? ty).isSome)
 
 @[command_elab cFixedArrayCmd] meta def elabFixedArrayCmd : CommandElab := fun stx => do
   let some (name, n, bytes) ← liftTermElabM do

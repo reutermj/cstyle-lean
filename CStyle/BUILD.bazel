@@ -142,3 +142,15 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "HeapArrays",
+    src = "HeapArrays.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyle.HeapArrays",
+    public_deps = [
+        ":Syntax",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)

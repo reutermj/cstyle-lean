@@ -286,7 +286,7 @@ int32_t total(const Node *list) {
 |---|---|
 | `T *p` | One object on the heap, or `NULL`: for a struct `T`, its own pointer type `T.«*»`, `NULL` or an object holding `T`'s members, one allocation as in C; for other types `Option T`. Both are `CPtr`s. |
 | `malloc(sizeof(T))`, `calloc(1, sizeof(T))` | a new `T`, all zeros |
-| `malloc(sizeof(T) * n)`, `calloc(n, sizeof(T))` | a heap array of `n` zeroed `T`s, `Array T`; `T *xs` holds it when initialized with it. `sizeof(T *)` allocates pointers. |
+| `malloc(sizeof(T) * n)`, `calloc(n, sizeof(T))` | a heap array of `n` zeroed `T`s (`CHeapArray`): a `ByteArray` for `uint8_t`, `CStyle.Int8Array` over one for `char`, a `FloatArray` for `double`, and under a compiler with `ByteArray.ugetU32` (the fork) `CStyle.U32Array` and the like for the other scalars, all keeping elements unboxed; an `Array T` otherwise. `T *xs` holds it when initialized with it. `sizeof(T *)` allocates pointers. |
 | `T *xs[N]` | an array of `N` pointers, `NULL` until set |
 | `T *f(...)` returning an array allocation, or what a function returning an array gives, directly or through a variable; a `T *p` parameter written `p[i]` | a heap array, `Array T`, returned or taken; `NULL` is the empty array, and `p == NULL` tests for it |
 | `p->x`, `(*p).x`, `*p` | the object's member or value; through `NULL`, zero |

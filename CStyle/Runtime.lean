@@ -117,6 +117,58 @@ instance [Inhabited α] : CArray (Array α) α where
 @[simp] theorem CArray.toArray_array [Inhabited α] (a : Array α) : CArray.toArray a = a := rfl
 @[simp] theorem CArray.size_array [Inhabited α] (a : Array α) : CArray.size a = a.size := rfl
 
+/--
+A heap array, `T *xs = calloc(n, sizeof(T))`: an array that can be allocated zeroed. For bytes it is
+a `ByteArray` (`char` an `Int8Array` over one) and for `double` a `FloatArray`, which keep their
+elements unboxed; for other types an `Array`.
+-/
+class CHeapArray (σ : Type) (α : outParam Type) extends CArray σ α where
+  /-- `n` zeroed elements. -/
+  zeros : Nat → σ
+
+instance [Inhabited α] : CHeapArray (Array α) α where
+  zeros n := Array.replicate n default
+
+instance : CHeapArray ByteArray UInt8 where
+  get a i := a.get! i
+  modify a i f := a.set! i (f (a.get! i))
+  -- Unboxed reads and writes, checked against the size.
+  getU a i := if h : i.toNat < a.size then a.uget i h else 0
+  modifyU a i f := if h : i.toNat < a.size then a.uset i (f (a.uget i h)) h else a
+  toArray a := a.data
+  size a := a.size
+  zeros n := ⟨Array.replicate n 0⟩
+
+instance : CHeapArray FloatArray Float where
+  get a i := a.get! i
+  modify a i f := a.set! i (f (a.get! i))
+  -- Unboxed reads and writes, checked against the size.
+  getU a i := if h : i.toNat < a.size then a.uget i h else 0
+  modifyU a i f := if h : i.toNat < a.size then a.uset i (f (a.uget i h)) h else a
+  toArray a := a.data
+  size a := a.size
+  zeros n := ⟨Array.replicate n 0⟩
+
+-- Structs holding heap arrays derive these.
+instance (priority := low) : BEq FloatArray := ⟨fun a b => a.data == b.data⟩
+instance (priority := low) : Repr FloatArray := ⟨fun a n => reprPrec a.data n⟩
+instance (priority := low) : Repr ByteArray := ⟨fun a n => reprPrec a.data n⟩
+
+/-- `char` elements, `Int8`s, kept as a `ByteArray` of their bits. -/
+structure CStyle.Int8Array where
+  bytes : ByteArray
+  deriving Inhabited, BEq, DecidableEq, Repr
+
+instance : CHeapArray CStyle.Int8Array Int8 where
+  get a i := (a.bytes.get! i).toInt8
+  modify a i f := ⟨a.bytes.set! i (f (a.bytes.get! i).toInt8).toUInt8⟩
+  getU a i := if h : i.toNat < a.bytes.size then (a.bytes.uget i h).toInt8 else 0
+  modifyU a i f :=
+    if h : i.toNat < a.bytes.size then ⟨a.bytes.uset i (f (a.bytes.uget i h).toInt8).toUInt8 h⟩ else a
+  toArray a := a.bytes.data.map (·.toInt8)
+  size a := a.bytes.size
+  zeros n := ⟨⟨Array.replicate n 0⟩⟩
+
 /-- `strnlen(s, n)`: the number of elements of `s` before its first zero, at most `n`. Read in
 place, so that a fixed array is not converted to an `Array` for it. -/
 @[inline] def strnlen [CArray σ α] [BEq α] [OfNat α 0] (s : σ) (n : size_t) : size_t :=

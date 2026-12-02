@@ -371,6 +371,38 @@ meta def ptrTarget? (ty : Expr) : Lean.Elab.Term.TermElabM (Option Expr) := do
   | .some _ => return some (← instantiateMVars α)
   | _ => return none
 
+/-- The element type of a heap array type `ty` (`CHeapArray`). -/
+meta def heapArrElem? (ty : Expr) : Lean.Elab.Term.TermElabM (Option Expr) := do
+  let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
+  unless ty.getAppFn.isConst do return none
+  let α ← Lean.Meta.mkFreshTypeMVar
+  match ← Lean.Meta.trySynthInstance (mkApp2 (mkConst ``CHeapArray) ty α) with
+  | .some _ => return some (← instantiateMVars α)
+  | _ => return none
+
+/-- The heap arrays of wider scalars kept in a `ByteArray`: the element type, the array's name, the
+element's width, the `ByteArray` read and write it uses, and how its value is that read's. -/
+meta def typedArrays : List (Name × Name) :=
+  [(``UInt16, `U16Array), (``Int16, `I16Array), (``UInt32, `U32Array), (``Int32, `I32Array),
+   (``UInt64, `U64Array), (``Int64, `I64Array), (``Float32, `F32Array)]
+
+/-- The type of a heap array of `α`s: one keeping them unboxed where there is one. -/
+meta def heapArrTypeOf (α : Expr) : Lean.Meta.MetaM Expr := do
+  let t ← Lean.Meta.whnfR (← instantiateMVars α)
+  if t.isConstOf ``UInt8 then return mkConst ``ByteArray
+  if t.isConstOf ``Int8 then return mkConst `CStyle.Int8Array
+  if t.isConstOf ``Float then return mkConst ``FloatArray
+  -- Wider scalars, where the compiler can read and write them in a `ByteArray` (`typedArrays`).
+  for (elem, arr) in typedArrays do
+    if t.isConstOf elem && (← getEnv).contains (`CStyle ++ arr) then return mkConst (`CStyle ++ arr)
+  return mkApp (mkConst ``Array [0]) α
+
+/-- `c_heaparr% (T)`: the type of a heap array of `T`s (`heapArrTypeOf`). -/
+syntax (name := cHeapArr) "c_heaparr%" "(" term ")" : term
+
+@[term_elab cHeapArr] meta def elabCHeapArr : Lean.Elab.Term.TermElab := fun stx _ => do
+  heapArrTypeOf (← Lean.Elab.Term.elabType stx[2])
+
 /-- The type of a pointer to `α`: the struct's own `α.«*»`, or `Option α`. -/
 meta def ptrTypeOf (α : Expr) : Lean.Meta.MetaM Expr := do
   if let .const n _ := (← Lean.Meta.whnfR (← instantiateMVars α)).getAppFn then
@@ -386,15 +418,15 @@ syntax (name := cIsNonNull) "c_isnonnull%" term:max : term
   let some ty := expected? | Lean.Elab.Term.tryPostpone; Lean.Elab.Term.elabTerm (← `(CPtr.null)) none
   let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
   if ty.getAppFn.isMVar then Lean.Elab.Term.tryPostpone
-  if ty.isAppOfArity ``Array 1 then return ← Lean.Elab.Term.elabTerm (← `(#[])) expected?
+  if (← heapArrElem? ty).isSome then return ← Lean.Elab.Term.elabTerm (← `(CHeapArray.zeros 0)) expected?
   Lean.Elab.Term.elabTerm (← `(CPtr.null)) expected?
 
 @[term_elab cIsNonNull] meta def elabCIsNonNull : Lean.Elab.Term.TermElab := fun stx expected? => do
   let e ← Lean.Elab.Term.elabTerm stx[1] none
   let ty ← Lean.Meta.whnfR (← instantiateMVars (← Lean.Meta.inferType e))
   if ty.getAppFn.isMVar then Lean.Elab.Term.tryPostpone
-  if ty.isAppOfArity ``Array 1 then
-    return ← Lean.Elab.Term.elabTerm (← `(!Array.isEmpty $(⟨stx[1]⟩))) expected?
+  if (← heapArrElem? ty).isSome then
+    return ← Lean.Elab.Term.elabTerm (← `(CArray.size $(⟨stx[1]⟩) != 0)) expected?
   Lean.Elab.Term.elabTerm (← `(CPtr.isSome $(⟨stx[1]⟩))) expected?
 
 /-- `c_retty% (T) f g`: the type a `T *` function returns: `Array T` if one of the functions it
@@ -411,8 +443,7 @@ syntax (name := cRetTy) "c_retty%" "(" term ")" ident* : term
       -- A function with references returns them after its result.
       let r ← Lean.Meta.whnfR r
       if r.isAppOfArity ``Prod 2 && !(← refsOf f).isEmpty then return r.appFn!.appArg! else return r
-    if (← Lean.Meta.whnfR ty).isAppOfArity ``Array 1 then
-      return mkApp (mkConst ``Array [0]) α
+    if (← heapArrElem? ty).isSome then return ← heapArrTypeOf α
   ptrTypeOf α
 
 /-- `c_ptrty% (T)`: the type of `T *` (`ptrTypeOf`). -/
@@ -469,7 +500,7 @@ meta def refTerm (refs : Array Nat) (j : Nat) (r : Term) : Lean.Elab.Term.TermEl
   let env ← getEnv
   let isPtr := (← ptrTarget? ty).isSome
   let whnf ← Lean.Meta.whnfR ty
-  let byRef := isPtr || whnf.isAppOfArity ``Array 1 ||
+  let byRef := isPtr || (← heapArrElem? whnf).isSome ||
     match whnf.getAppFn with
     | .const n _ => isStructure env n && !env.contains (n ++ `cLayout)
     | _ => false
@@ -548,9 +579,9 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
   catch _ => saved.restore
   let v ← Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTerm stx[4] none)
   let ty ← Lean.Meta.whnfR (← instantiateMVars (← Lean.Meta.inferType v))
-  if ty.isAppOfArity ``Array 1 then
-    unless ← Lean.Meta.isDefEq ty.appArg! α do
-      throwErrorAt stx[4] "a `{α} *` cannot hold an array of `{ty.appArg!}`"
+  if let some elem ← heapArrElem? ty then
+    unless ← Lean.Meta.isDefEq elem α do
+      throwErrorAt stx[4] "a `{α} *` cannot hold an array of `{elem}`"
     return v
   let v ← Lean.Elab.Term.ensureHasType pty v
   Lean.Elab.Term.ensureHasType expected? v
@@ -794,7 +825,7 @@ meta partial def transAlloc? (call : Syntax) : MacroM (Option Term) := do
     `((CPtr.new (default : $ty) : c_ptrty% ($ty)))
   let many (t n : Syntax) : MacroM Term := do
     let ty ← elem t
-    `((Array.replicate (CIndex.toNat $(← transExpr ⟨n⟩)) (default : $ty) : Array $ty))
+    `((CHeapArray.zeros (CIndex.toNat $(← transExpr ⟨n⟩)) : c_heaparr% ($ty)))
   match call[0].getId.eraseMacroScopes with
   | `malloc =>
     let [a] := args.toList | Macro.throwErrorAt call "`malloc` takes one size"
@@ -1735,7 +1766,7 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
   -- elaborating, one a function it calls returns.
   let retTy ← if (optional? d[3]).isSome then
       let elem ← transType ⟨d[2]⟩
-      if returnsArray (arrayPointers d[8]) d[8] then `(Array $elem)
+      if returnsArray (arrayPointers d[8]) d[8] then `(c_heaparr% ($elem))
       else
         let calls := (returnedCalls d[8]).filter (·.getId != name.getId)
         if calls.isEmpty then ptrType ⟨d[2]⟩ else `(c_retty% ($elem) $calls*)
@@ -1865,7 +1896,7 @@ meta def transStruct (name : Ident) (fields : Array Field) (selfNames : List Nam
     let (ty, dflt) ← match f.size with
       | some (some n) =>
         pure (← `(Array $ty), ← `(Array.replicate (CIndex.toNat $(← transExpr n)) default))
-      | some none => pure (← `(Array $ty), ← `(#[]))
+      | some none => pure (← `(c_heaparr% ($ty)), ← `(CHeapArray.zeros 0))
       | none => pure (ty, ← `(default))
     members := members.push (x, ty)
     binders := binders.push (← `(Lean.Parser.Command.structSimpleBinder| $x:ident : $ty := $dflt))
@@ -2126,6 +2157,54 @@ meta def makePartial (cmd : Syntax) : Syntax :=
   for (_, cs) in st.held do
     for c in cs do
       if c.isOfKind `CStyle.cMoves then Lean.Elab.Command.elabCommand c
+
+/-- `cstyle_typed_arrays%`: declares the heap arrays of wider scalars (`typedArrays`), each a
+`ByteArray` of its elements' bytes, where the compiler reads and writes them whole
+(`ByteArray.ugetU32` ...); without that, heap arrays of them are `Array`s. -/
+syntax (name := cTypedArrays) "cstyle_typed_arrays%" : command
+
+@[command_elab cTypedArrays] meta def elabCTypedArrays : Lean.Elab.Command.CommandElab := fun _ => do
+  unless (← getEnv).contains `ByteArray.ugetU32 do return
+  -- Each: name, element, width, the read and write, and the conversions from and to them.
+  let specs : List (String × String × Nat × String × String × String × String) := [
+    ("U16Array", "UInt16", 2, "ugetU16", "usetU16", "", ""),
+    ("I16Array", "Int16", 2, "ugetU16", "usetU16", ".toInt16", ".toUInt16"),
+    ("U32Array", "UInt32", 4, "ugetU32", "usetU32", "", ""),
+    ("I32Array", "Int32", 4, "ugetU32", "usetU32", ".toInt32", ".toUInt32"),
+    ("U64Array", "UInt64", 8, "ugetU64", "usetU64", "", ""),
+    ("I64Array", "Int64", 8, "ugetU64", "usetU64", ".toInt64", ".toUInt64"),
+    ("F32Array", "Float32", 4, "ugetF32", "usetF32", "", "")]
+  for (arr, elem, w, get, set, ofRaw, toRaw) in specs do
+    let src := s!"
+/-- A heap array of `{elem}`s, kept as the `ByteArray` of their bytes. -/
+public structure CStyle.{arr} where
+  bytes : ByteArray
+  deriving Inhabited, BEq, DecidableEq, Repr
+
+@[inline] public def CStyle.{arr}.getU (a : CStyle.{arr}) (i : USize) : {elem} :=
+  if h : i.toNat * {w} + {w} ≤ a.bytes.size then (a.bytes.{get} i h){ofRaw} else 0
+
+@[inline] public def CStyle.{arr}.modifyU (a : CStyle.{arr}) (i : USize) (f : {elem} → {elem}) :
+    CStyle.{arr} :=
+  if h : i.toNat * {w} + {w} ≤ a.bytes.size then
+    ⟨a.bytes.{set} i (f (a.bytes.{get} i h){ofRaw}){toRaw} h⟩
+  else a
+
+public instance : CHeapArray CStyle.{arr} {elem} where
+  get a i := a.getU i.toUSize
+  modify a i f := a.modifyU i.toUSize f
+  getU := CStyle.{arr}.getU
+  modifyU := CStyle.{arr}.modifyU
+  toArray a := (Array.range (a.bytes.size / {w})).map fun i => a.getU i.toUSize
+  size a := a.bytes.size / {w}
+  zeros n := ⟨⟨Array.replicate (n * {w}) 0⟩⟩
+"
+    -- The declarations, separated by blank lines, parsed and elaborated in order.
+    for part in src.splitOn "\n\n" do
+      if part.trimAscii.isEmpty then continue
+      match Lean.Parser.runParserCategory (← getEnv) `command part with
+      | .ok stx => Lean.Elab.Command.elabCommand stx
+      | .error e => throwError "cstyle_typed_arrays%: {e}"
 
 /-- `cstyle_moves% f`: checks the function `f`'s moves (CStyle.Moves). -/
 syntax (name := cMoves) "cstyle_moves%" cdecl : command

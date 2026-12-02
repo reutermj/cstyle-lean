@@ -79,7 +79,7 @@ member that does. -/
 meta partial def owns (ty : Expr) : MoveM Bool := do
   if (← (ptrTarget? ty : TermElabM _)).isSome then return true
   let ty ← whnfR (← instantiateMVars ty)
-  if ty.isAppOfArity ``Array 1 then return true
+  if ty.isAppOfArity ``Array 1 || (← (heapArrElem? ty : TermElabM _)).isSome then return true
   let .const n _ := ty.getAppFn | return false
   if let some b := (← get).owning[n]? then return b
   let env ← getEnv
