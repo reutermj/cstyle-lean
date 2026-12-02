@@ -1,4 +1,4 @@
-//@ n=2000000
+//@ n=20000000
 //@ desc=helper that writes a uint32_t[] parameter, called in a loop
 static void bump(uint32_t a[], uint32_t len, uint32_t k) {
   for (uint32_t i = 0; i < len; i++) {

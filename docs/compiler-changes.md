@@ -39,6 +39,7 @@ investigation, not proposed upstream). A ratio is the fork's after the change un
 | 32 | `lean_float_of_bits` canonicalizes NaN on the bits, an integer compare and select, before they become a float | the float NaN test and blend sat in the vector unit on the way to every use of a bit-cast float | union_pun 1.37 → 1.0 | 0b80f34a91 |
 | 33 | `c_call` also lowers `memcmp` and `strncmp` of byte arrays, the bound clamped to the arrays and the sign made -1, 0 or 1 | (CStyle's `memcmp`/`strncmp`, 98775fa) | | 8f1adf8818 |
 | 34 | `Bool` parameters are `_Bool` in C, and a test against tag 0 is `!x` | a loop's toggled `Bool` reached Clang as a byte compared with 0, which it did not merge with the index's parity as it does C's `bool` | bool_logic 1.48 → 1.0 | ca2f5f5c78 |
+| 35 | Local struct variables of 16 bytes or more are `_Alignas(16)`, as C aligns local arrays; the type stays 8-aligned | a vectorized loop over an 8-aligned array loaded with separate `movdqu` instead of folding aligned loads into its operations | array_param 1.10 → 1.0 | f1057cc566 |
 | 25 | An element write of an `[unboxed_array]` field makes the struct at once (`uarrSet`), whose field the written array is | after `proj[0] (S.mk d)` simplified to `d`, a read following a write was of a plain `Array`, converted from and back to the struct on every iteration | (needed by CStyle's proved accesses, fdf2750) | fae1d8d3a3 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
@@ -292,9 +293,10 @@ bounded by it: the loop went from 3.0× to vectorized. And invariant hoisting (6
 bound before a call as invariant, copying them into the wrapper: `strnlen s 44` stayed in the loop
 because its `44` was a let.
 
-What remains of strings (1.43×) is not `strnlen`: `count(c, s)` returns `s` with its result, as a
-loop's state does, so its two calls read two copies and Clang cannot share one length between
-them as C's does.
+What remained of strings (1.43×) was not `strnlen` but CStyle: passing an array on to a call
+counts as writing it, so `count(c, s)`, whose `strlen(s)` passes `s` on, returned `s` with its
+result, and the caller copied the array around each call. The C library's read-only functions
+(`strlen`, `strnlen`, `memcmp`, `strncmp`) no longer count: strings 0.88×.
 
 ### 31. Results since: what is left
 

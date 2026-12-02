@@ -945,6 +945,11 @@ meta def returnWith (ctx : Ctx) (v : Term) : MacroM (TSyntax `doElem) := do
   if ctx.refs.isEmpty then `(doElem| return $v)
   else `(doElem| return ($v, $(← mkPair (ctx.refs.map (⟨·.raw⟩)))))
 
+/-- The C library functions that only read the arrays passed to them (`CStyle.Runtime`). Passing
+an array on to any other call counts as writing it, since a call site cannot see the callee's
+declaration; counting these would return a read-only array parameter with every result. -/
+meta def readOnlyCalls : List Name := [`strlen, `strnlen, `memcmp, `strncmp]
+
 /-- Variables assigned anywhere in `s`, including through `&` and as arguments of calls, which
 may write them back. -/
 meta partial def assignedVars (s : Syntax) : Array Name :=
@@ -952,7 +957,7 @@ meta partial def assignedVars (s : Syntax) : Array Name :=
     if s.isOfKind ``assign || s.isOfKind ``compoundAssign || s.isOfKind ``postIncr then
       rootVar s[0]
     else if s.isOfKind ``preIncr || s.isOfKind ``eAddr then rootVar s[1]
-    else if s.isOfKind ``eCall then
+    else if s.isOfKind ``eCall && !readOnlyCalls.contains s[0].getId.eraseMacroScopes then
       s[2].getSepArgs.foldl (fun acc a => if a.isOfKind ``eVar then acc ++ rootVar a else acc) #[]
     else #[]
   s.getArgs.foldl (fun acc a => acc ++ assignedVars a) here

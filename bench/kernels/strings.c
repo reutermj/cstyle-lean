@@ -1,4 +1,4 @@
-//@ n=5000000
+//@ n=50000000
 //@ desc=char array: strlen and character counting
 static uint32_t count(char c, char s[]) {
   uint32_t k = 0;
