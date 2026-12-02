@@ -38,6 +38,7 @@ investigation, not proposed upstream). A ratio is the fork's after the change un
 | 30 | An array member projected from a struct rebuilt in place, written in place and put back at its offset, is the struct's field itself | `s.h[j] = v` copied the array out of the struct and back per write, a wide load after narrow stores | struct_arraymember 2.9 → 0.89 (with CStyle 011be45) | 3184d212fb |
 | 32 | `lean_float_of_bits` canonicalizes NaN on the bits, an integer compare and select, before they become a float | the float NaN test and blend sat in the vector unit on the way to every use of a bit-cast float | union_pun 1.37 → 1.0 | 0b80f34a91 |
 | 33 | `c_call` also lowers `memcmp` and `strncmp` of byte arrays, the bound clamped to the arrays and the sign made -1, 0 or 1 | (CStyle's `memcmp`/`strncmp`, 98775fa) | | 8f1adf8818 |
+| 34 | `Bool` parameters are `_Bool` in C, and a test against tag 0 is `!x` | a loop's toggled `Bool` reached Clang as a byte compared with 0, which it did not merge with the index's parity as it does C's `bool` | bool_logic 1.48 → 1.0 | ca2f5f5c78 |
 | 25 | An element write of an `[unboxed_array]` field makes the struct at once (`uarrSet`), whose field the written array is | after `proj[0] (S.mk d)` simplified to `d`, a read following a write was of a plain `Array`, converted from and back to the struct on every iteration | (needed by CStyle's proved accesses, fdf2750) | fae1d8d3a3 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
@@ -299,25 +300,20 @@ them as C's does.
 
 All kernels are within 1.6× of C. What remains, each looked at:
 
-- **bool_logic (1.5×).** LLVM's IndVarSimplify replaces C's toggled `flip` by the index's parity,
-  after which the loop unrolls by two without branches. Our loop reaches that pass with the same
-  IR but for one thing: InstCombine has made its phi `!flip` (starting `true`), since our
-  condition uses `flip` negated, and IndVarSimplify only merges recurrences that are identical,
-  not ones differing by a constant. Swapping the branches in the emitted C does not change it
-  (InstCombine canonicalizes them back), nor does stating that `flip` is 0 or 1
-  (`__builtin_assume`): the phi stays negated because every use of `flip` tests it against 0.
+- **bool_logic (1.0×, item 34).** LLVM's IndVarSimplify merges C's toggled `flip` with the
+  index's parity, after which the loop unrolls without branches. Ours was a byte compared with 0,
+  which it does not merge: a `_Bool` parameter tested with `!` is.
 - **switch_vm (1.46×).** C unrolls the 16 steps over its constant opcodes into straight-line
   code. Ours keeps the loop: with the table constant data, Clang folds `code[pc] == k` into bit
   tests on `pc` instead of unrolling (2.2×), so tables under 33 bytes stay filled in when read.
 - **union_pun (1.0×, item 32).** All of its 1.37× was NaN canonicalization (1.0× without it);
   done on the bits instead, it costs nothing measurable.
-- **int_narrow (1.22×).** Not branch layout (1.2× with `-mbranches-within-32B-boundaries`
-  too), and not the 8-bit registers it uses: timing the generated loop on its own (395 ms against
-  C's 320), declaring the narrow state `unsigned` changed nothing, and computing the narrow
-  operations in 32 bits with masks, the form C's promotions give, was slower (436). Forcing the
-  accumulator's two terms to be summed in 32 bits first, as C's IR does, changed nothing either.
-  Clang unrolls our loop by two and not C's; without unrolling it is 368. The rest is Clang's
-  choices on the same operations, which no general change to the emitted C found here moves.
+- **int_narrow (1.22×).** Not branch layout: timed on its own with loops and branches aligned,
+  the generated loop takes 382 ms (unrolling off) to C's 331. Not the 8-bit registers alone: the
+  narrow operations written as C's promotions give them, 32-bit and masked only where a value is
+  observed, produce C's instructions but for one sign extension, and take 397. Nor the
+  accumulator's order. The remaining difference is in how the same instructions run, which this
+  machine, without `perf`, cannot show.
 - **float_cast (1.2×).** The saturation Lean defines (item 12).
 - **sort (0.9–1.25×).** Branch layout: the same instructions run at 0.73× of C with
   `-mbranches-within-32B-boundaries`; which build is slower depends on where the inner loop's
