@@ -1661,6 +1661,11 @@ where
     | ``cfieldInit => return s.setArg 3 (← go s[3])
     | _ => return s.setArgs (← s.getArgs.mapM go)
 
+/-- `s` without the arguments of its calls. -/
+meta partial def withoutCallArgs (s : Syntax) : Syntax :=
+  if s.isOfKind ``eCall then s.setArg 2 Syntax.missing
+  else s.setArgs (s.getArgs.map withoutCallArgs)
+
 /-- Whether `s` calls the function `f`. -/
 meta partial def callsItself (f : Name) (s : Syntax) : Bool :=
   (s.isOfKind ``eCall && s[0].getId == f) || s.getArgs.any (callsItself f)
@@ -1714,8 +1719,11 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
       -- stores, is the function's own: the move check counts it as kept, so the caller has no
       -- object to see the writes in.
       let owned := pointer && ((assignedPlain d[8]).contains x.getId || (keptVars d[8]).contains x.getId)
-      if (isPtr || isArray) && through.contains x.getId && !owned then
-        if isConst then Macro.throwErrorAt p[3] s!"`{x.getId}` points to `const` data: it cannot be written through"
+      -- A `const` pointer or array is never written back: passing it on to a call passes it on
+      -- `const`, as C requires; writing through it here is an error.
+      if isConst && (writtenThrough (withoutCallArgs d[8])).contains x.getId then
+        Macro.throwErrorAt p[3] s!"`{x.getId}` points to `const` data: it cannot be written through"
+      if (isPtr || isArray) && through.contains x.getId && !owned && !isConst then
         refs := refs.push x
         refTypes := refTypes.push ty
         refIdx := refIdx.push k
