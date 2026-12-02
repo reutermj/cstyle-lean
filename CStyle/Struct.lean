@@ -2061,10 +2061,14 @@ meta def isCArrayParam (e : Expr) : MetaM Bool := do
   return (← whnfR (← instantiateMVars (← inferType e))).isFVar
 
 @[command_elab cFixedArrayCmd] meta def elabFixedArrayCmd : CommandElab := fun stx => do
-  let some (name, n) ← liftTermElabM do
+  let some (name, n, bytes) ← liftTermElabM do
       let some n ← evalLength? ⟨stx[2]⟩ | return none
-      let some name ← fixedArrayName? (← elabType stx[1]) n | return none
-      return some (name, n)
+      let elem ← elabType stx[1]
+      let some name ← fixedArrayName? elem n | return none
+      let bytes := match ← whnfR elem with
+        | .const c [] => c == ``UInt8 || c == ``Int8
+        | _ => false
+      return some (name, n, bytes)
     | return
   if (← getEnv).contains name then return
   let id := mkIdent name
@@ -2138,8 +2142,18 @@ meta def isCArrayParam (e : Expr) : MetaM Bool := do
       ← `(public instance : Inhabited $id := ⟨$(sub `ofArray) #[]⟩),
       ← `(public instance : Coe $id (Array $ty) := ⟨(·.data)⟩),
       ← `(public instance : Coe (Array $ty) $id := ⟨$(sub `ofArray)⟩),
+      -- A string's length, by C's `strnlen` where the compiler has `c_call`. Not inlined, which
+      -- would replace the call with the loop.
+      ← if bytes && isAttribute (← getEnv) `c_call then
+          `(@[noinline, c_call $(mkIdent `strnlen)] public def $(sub `strnlen) (a : $id) (n : USize) : USize :=
+              strnlenBy $(sub `getU) (fun _ => $nLit) a n)
+        else
+          `(@[expose, inline] public def $(sub `strnlen) [BEq $ty] [OfNat $ty 0] (a : $id) (n : USize) :
+              USize :=
+              strnlenBy $(sub `getU) (fun _ => $nLit) a n),
       ← `(public instance : CArray $id $ty :=
-            ⟨$(sub `get), $(sub `modify), $(sub `getU), $(sub `modifyU), (·.data), fun _ => $nLit⟩),
+            ⟨$(sub `get), $(sub `modify), $(sub `getU), $(sub `modifyU), (·.data), fun _ => $nLit,
+              fun s n => $(sub `strnlen) s n⟩),
       -- As a member of a typed struct: its elements, stored as an array member is.
       ← `(public theorem $(sub `data_ofArray) (xs : Array $ty) (h : xs.size = $nLit) :
             ($(sub `ofArray) xs).data = xs := by

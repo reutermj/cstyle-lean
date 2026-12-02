@@ -22,3 +22,7 @@ C syntax for Lean 4 (`CStyle/`), with proofs that structs with C's layout behave
 
 - Comments say why; doc comments say what. No `sorry`, and no `implemented_by` or axioms in
   `CStyle/`: what runs is what the proofs are about.
+- C library calls go through the compiler's `@[c_call]` on a function whose Lean definition says
+  what it computes, never `@[extern]`. Only functions with exact, locale-free results that read
+  at most a length they are given (the `n` variants: `strnlen`, not `strlen`), each checked
+  against its definition in `CStyleTest/Libc.lean`.

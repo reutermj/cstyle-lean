@@ -30,6 +30,7 @@ published). A ratio is the fork's after the change unless noted.
 | 11 | `Option` results of a scalar as a tag and a value; leaves of any scalar representation; inline wrappers left to inlining; NaN tested inline in float conversions | an early `return` in a loop exited through a heap `Option`; FlattenParams' wrapper got a worker of its own, called with the state boxed; a call per float-to-int conversion | early_exit 2.5 → 1.0, float_newton 3.3 → 1.0, array_param 6.6 → 1.1, float_cast 3.4 → 1.6, strings 11.6 → 1.5 (with CStyle 2f83c36, 82c8ff1) | d6fee25bf6 |
 | 23 | A struct a constructor builds and returns is built in `*_ret`; a struct passed back to a loop parameter shares its C variable | a loop's result tuple was built in a local and copied to `_ret`; the back edge copied the updated array into the parameter | sort 2.06 → 0.93, struct_small 1.9 → 0.97 | baba3fee53 |
 | 24 | A struct over 16 bytes rebuilt from one that is dead afterwards is built in its C variable, writing only the changed fields | `{ s with f := v }` zeroed a new struct and copied every field | struct_arraymember 4.6 → 2.8 (with CStyle e8ac437: typed structs hold array members as fixed arrays) | e34dae1198 |
+| 26 | `@[c_call strnlen]`: calls to a function of a byte array and a bound compile to C's `strnlen` on the array's bytes, stating its result ≤ the bound for Clang; hoisting takes literal arguments as invariant (see below) | `strlen` was a byte loop where C calls libc's vectorized one; `strnlen s 44` stayed in the loop, its `44` being a let | strings 1.6 → 1.43 (with CStyle's `CArray.strnlen`) | 6042140036 |
 | 25 | An element write of an `[unboxed_array]` field makes the struct at once (`uarrSet`), whose field the written array is | after `proj[0] (S.mk d)` simplified to `d`, a read following a write was of a plain `Array`, converted from and back to the struct on every iteration | (needed by CStyle's proved accesses, fdf2750) | fae1d8d3a3 |
 
 Each new pass has an option to switch it off: `compiler.contify`, `compiler.hoistInvariants`,
@@ -249,6 +250,33 @@ does not otherwise use that value: union-find over these edges, each class named
 function parameter or its join point parameter whose scope holds the others, the rest not declared
 and the jumps' assignments to themselves dropped. CStyle declares fixed arrays of typed structs
 (eda4293).
+
+### 26. C library calls for functions Lean defines (done for `strnlen`, 6042140036)
+
+**Gap.** `strlen` over a `char` array was a Lean loop, a byte at a time; C calls libc's, which
+reads a word or a vector at a time. Binding libc with `@[extern]` does not reach CStyle's arrays:
+under stock Lean a fixed array is an `Array` of boxed bytes, and the fork passes an unboxed array
+to an extern function as a struct copy. Only the compiler knows where the bytes are.
+
+**Change made.** `@[c_call f]`, for `f` in a fixed list of C library functions whose results are
+exactly specified and read only what a length bounds (`strnlen` so far: not `strlen`, which reads
+until it finds a zero), makes EmitC compile calls to the definition to `f` on the array's bytes.
+The definition is still the meaning: it is compiled as usual, for the interpreter and callers it
+does not reach, and `f` computing the same is trusted as an `@[extern]` is. CStyle gives
+`CArray` a `strnlen` method, `strnlenBy` over its elements, which fixed arrays of bytes implement by
+a `c_call` function when the compiler has the attribute (`strlen(s)` is `strnlen` bounded by the
+size, and `strnlen(s, n)` is available to C code). `CStyleTest/Libc.lean` checks it against
+`strnlenBy` on every zero position, none, and bounds below, at and past the size.
+
+Two compiler changes came with it. The call's result is stated to be at most its bound
+(`__builtin_unreachable` otherwise), which lets Clang drop the array's index check in a loop
+bounded by it: the loop went from 3.0× to vectorized. And invariant hoisting (6) treats literals
+bound before a call as invariant, copying them into the wrapper: `strnlen s 44` stayed in the loop
+because its `44` was a let.
+
+What remains of strings (1.43×) is not `strnlen`: `count(c, s)` returns `s` with its result, as a
+loop's state does, so its two calls read two copies and Clang cannot share one length between
+them as C's does.
 
 ## Structural limits
 

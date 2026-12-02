@@ -25,6 +25,28 @@ abbrev float := Float32
 abbrev double := Float
 
 /--
+C's `strnlen` over the elements `getU s i` of an array of `size` elements: the number before the
+first zero, counting at most `n` of them.
+-/
+@[specialize] def strnlenBy [BEq α] [OfNat α 0] (getU : σ → USize → α) (size : σ → Nat) (s : σ) (n : USize) :
+    size_t :=
+  go 0
+where
+  -- Counted in a `USize`, which compiles to a machine word, where a `Nat` would be checked for
+  -- overflow at every step; a loop, where `findIdx?` would allocate its `Option`.
+  go (i : USize) : size_t :=
+    if h : i < min n (size s).toUSize then
+      if getU s i == 0 then i else go (i + 1)
+    else min n (size s).toUSize
+  termination_by (min n (size s).toUSize).toNat - i.toNat
+  decreasing_by
+    have hlt : i.toNat < (min n (size s).toUSize).toNat := USize.lt_iff_toNat_lt.mp h
+    have hsz : (min n (size s).toUSize).toNat < 2 ^ System.Platform.numBits :=
+      (min n (size s).toUSize).toNat_lt_two_pow_numBits
+    rw [USize.toNat_add, USize.toNat_one, Nat.mod_eq_of_lt (by omega)]
+    omega
+
+/--
 What a C array parameter `T x[]` is: an `Array`, or a fixed array a caller declared (see
 `cstyle_fixed_array%`), which a call then passes as it is. Lean specializes the function for each
 instance its callers use, so a fixed array's elements are read and written in place.
@@ -36,6 +58,8 @@ class CArray (σ : Type) (α : outParam Type) where
   modifyU : σ → USize → (α → α) → σ
   toArray : σ → Array α
   size : σ → Nat
+  /-- `strnlenBy getU size`, which a fixed array of bytes computes with C's `strnlen`. -/
+  strnlen [BEq α] [OfNat α 0] : σ → USize → size_t := strnlenBy getU size
 
 instance [Inhabited α] : CArray (Array α) α where
   get a i := a[i]!
@@ -55,35 +79,14 @@ instance [Inhabited α] : CArray (Array α) α where
 @[simp] theorem CArray.toArray_array [Inhabited α] (a : Array α) : CArray.toArray a = a := rfl
 @[simp] theorem CArray.size_array [Inhabited α] (a : Array α) : CArray.size a = a.size := rfl
 
-/-- `strlen` of an `Array`. -/
-def strlenArray [BEq α] [OfNat α 0] (s : Array α) : size_t :=
-  go 0
-where
-  -- A loop over the elements, which compiles to one; `findIdx?` would allocate its `Option`.
-  go (i : Nat) : size_t :=
-    if h : i < s.size then
-      if s[i] == 0 then i.toUSize else go (i + 1)
-    else s.size.toUSize
-  termination_by s.size - i
-
-/-- `strlen(s)`: the number of elements of `s` before its first zero, or all of them. Read in
+/-- `strnlen(s, n)`: the number of elements of `s` before its first zero, at most `n`. Read in
 place, so that a fixed array is not converted to an `Array` for it. -/
-@[specialize] def strlen [CArray σ α] [BEq α] [OfNat α 0] (s : σ) : size_t :=
-  go 0
-where
-  -- Counted in a `USize`, which compiles to a machine word, where a `Nat` would be checked for
-  -- overflow at every step.
-  go (i : USize) : size_t :=
-    if h : i < (CArray.size s).toUSize then
-      if CArray.getU s i == 0 then i else go (i + 1)
-    else (CArray.size s).toUSize
-  termination_by (CArray.size s).toUSize.toNat - i.toNat
-  decreasing_by
-    have hlt : i.toNat < (CArray.size s).toUSize.toNat := USize.lt_iff_toNat_lt.mp h
-    have hsz : (CArray.size s).toUSize.toNat < 2 ^ System.Platform.numBits :=
-      (CArray.size s).toUSize.toNat_lt_two_pow_numBits
-    rw [USize.toNat_add, USize.toNat_one, Nat.mod_eq_of_lt (by omega)]
-    omega
+@[inline] def strnlen [CArray σ α] [BEq α] [OfNat α 0] (s : σ) (n : size_t) : size_t :=
+  CArray.strnlen s n
+
+/-- `strlen(s)`: the number of elements of `s` before its first zero, or all of them. -/
+@[inline] def strlen [CArray σ α] [BEq α] [OfNat α 0] (s : σ) : size_t :=
+  CArray.strnlen s (CArray.size s).toUSize
 
 namespace CStyle
 

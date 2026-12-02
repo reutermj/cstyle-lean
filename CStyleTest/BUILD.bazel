@@ -273,3 +273,22 @@ cstyle_c_structs(
         "Slot",
     ],
 )
+
+# C library functions that calls compile to, against their Lean definitions. Meaningful under a
+# compiler with fixed arrays and `c_call` (`--repo_env=RULES_LEAN_LEAN4_PATH=<fork>`).
+lean_test(
+    name = "libc_test",
+    main = ":Libc",
+)
+
+lean_module(
+    name = "Libc",
+    src = "Libc.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Libc",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
