@@ -1832,7 +1832,7 @@ meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array 
   for cmd in cmds do elabCommand cmd
 
 @[command_elab cdeclCmd] meta def elabCStructCmd : CommandElab := fun stx => do
-  let d := stx[0]
+  let d := normalizeNames stx[0]
   if d.isOfKind ``dStruct then
     elabCStruct ⟨d[2]⟩ (firstAtom? d[0] == some "packed") (d[4].getArgs.map parseField)
       (union := firstAtom? d[1] == some "union")

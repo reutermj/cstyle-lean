@@ -29,6 +29,8 @@ declare_syntax_cat cexpr (behavior := both)
 declare_syntax_cat csimple (behavior := both)
 declare_syntax_cat cstmt (behavior := both)
 declare_syntax_cat cdecl (behavior := both)
+/-- A C name: an identifier, or a word Lean reserves, such as `end` or `in`, which C does not. -/
+declare_syntax_cat cname (behavior := both)
 
 /-! ## Types -/
 
@@ -43,6 +45,9 @@ syntax (name := tyWords) (&"unsigned" <|> &"signed" <|> &"long" <|> &"short")
 syntax (name := tyStruct) (&"struct" <|> &"union") ident : ctype
 syntax (name := tyEnum) &"enum" ident : ctype
 
+syntax (name := cnameId) ident : cname
+syntax (name := cnameKw) ("in" <|> "at" <|> "by" <|> "do" <|> "end" <|> "fun" <|> "have" <|> "let" <|> "show" <|> "from" <|> "open" <|> "then" <|> "with" <|> "match" <|> "local" <|> "where" <|> "deriving" <|> "instance" <|> "structure" <|> "class" <|> "def" <|> "theorem" <|> "section" <|> "namespace" <|> "mutual" <|> "variable" <|> "universe" <|> "import" <|> "export" <|> "unless" <|> "calc" <|> "macro" <|> "syntax" <|> "private" <|> "public" <|> "protected" <|> "partial" <|> "abbrev" <|> "opaque" <|> "inductive" <|> "example" <|> "axiom" <|> "attribute" <|> "nomatch" <|> "nofun" <|> "try" <|> "catch" <|> "finally" <|> "mut") : cname
+
 /-! ## Expressions, with C's precedence -/
 
 syntax:max (name := eNum) num : cexpr
@@ -54,13 +59,13 @@ syntax:max (name := eSuffixed) (num <|> scientific) noWs ident : cexpr
 syntax:max (name := eChar) char : cexpr
 /-- A string literal is a `char` array: its UTF-8 bytes and a terminating zero. -/
 syntax:max (name := eStr) str : cexpr
-syntax:max (name := eVar) ident : cexpr
+syntax:max (name := eVar) cname : cexpr
 syntax:max (name := eParen) "(" cexpr ")" : cexpr
 syntax:max (name := eCall) ident "(" cexpr,* ")" : cexpr
 syntax:max (name := eIndex) cexpr:max "[" cexpr "]" : cexpr
-syntax:max (name := eMember) cexpr:max "." ident : cexpr
-syntax:max (name := eArrow) cexpr:max "->" ident : cexpr
-syntax cfieldInit := "." ident " = " cexpr
+syntax:max (name := eMember) cexpr:max "." cname : cexpr
+syntax:max (name := eArrow) cexpr:max "->" cname : cexpr
+syntax cfieldInit := "." cname " = " cexpr
 /-- `{ .x = 1, .y = 2 }` as a value, of the type its context expects: a member's, in a nested
 designated initializer. -/
 syntax:max (name := eBraceInit) "{" cfieldInit,+ "}" : cexpr
@@ -99,7 +104,7 @@ syntax:20 (name := eCond) cexpr:21 " ? " cexpr " : " cexpr:20 : cexpr
 /-! ## Statements -/
 
 syntax cinit := atomic("{" cexpr,* "}") <|> cexpr
-syntax cdeclarator := ("*")? ident ("[" (cexpr)? "]")? (" = " cinit)?
+syntax cdeclarator := ("*")? cname ("[" (cexpr)? "]")? (" = " cinit)?
 syntax cvardecl := (&"const")? ctype cdeclarator,+
 
 syntax (name := assign) cexpr " = " cexpr : csimple
@@ -131,8 +136,8 @@ syntax (name := sSwitch) &"switch" "(" cexpr ")" "{" ccase* "}" : cstmt
 
 /-! ## Declarations -/
 
-syntax cparam := (&"const")? ctype ("*")? (ident ("[" "]")?)?
-syntax cfield := ctype ("*")? (ident)? ("[" (cexpr)? "]")? (" : " num)? ";"
+syntax cparam := (&"const")? ctype ("*")? (cname ("[" "]")?)?
+syntax cfield := ctype ("*")? (cname)? ("[" (cexpr)? "]")? (" : " num)? ";"
 syntax cenumItem := ident (" = " cexpr)?
 
 syntax (name := dFun) (&"static")? (&"inline")? ctype ("*")? ident "(" cparam,* ")" cblock : cdecl
@@ -336,18 +341,19 @@ syntax (name := cRes) "c_res%" ident term:max : term
 take that argument by reference. -/
 syntax (name := cRef) "c_ref%" ident num term:max (term:max)? : term
 
+/-- The declaration `f.suffix` CStyle made for the function `f`. Looked up directly as well: inside
+the `mutual` block of functions calling each other, `f` names the function being defined, a local. -/
+meta def cDecl? (f : Syntax) (suffix : Name) : Lean.Elab.Term.TermElabM (Option ConstantInfo) := do
+  let env ← getEnv
+  if let some n ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo f catch _ => pure none) then
+    if let some c := env.find? (n ++ suffix) then return some c
+  let n := (← getCurrNamespace) ++ f.getId.eraseMacroScopes ++ suffix
+  return env.find? n <|> env.find? (mkPrivateName env n)
+
 /-- The parameters of `f` that are references. A function's own are declared before it, for its
 recursive calls. -/
 meta def refsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
-  let decl? ← try
-      let n ← Lean.Elab.realizeGlobalConstNoOverloadWithInfo f
-      pure ((← getEnv).find? (n ++ `cRefs))
-    catch _ =>
-      try
-        let n ← Lean.Elab.realizeGlobalConstNoOverloadWithInfo (mkIdentFrom f (f.getId ++ `cRefs))
-        pure ((← getEnv).find? n)
-      catch _ => pure none
-  let some (.defnInfo d) := decl? | return #[]
+  let some (.defnInfo d) ← cDecl? f `cRefs | return #[]
   let .lit (.strVal s) := d.value.consumeMData | return #[]
   return ((s.splitOn ",").filterMap String.toNat?).toArray
 
@@ -455,12 +461,9 @@ syntax (name := cPtrTy) "c_ptrty%" "(" term ")" : term
 /-- The parameters of `f` that are pointers, as `f.cPtrParams` lists them, declared before `f`
 so that its recursive calls see them. -/
 meta def ptrParamsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
-  try
-    let n ← Lean.Elab.realizeGlobalConstNoOverloadWithInfo (mkIdentFrom f (f.getId ++ `cPtrParams))
-    let some (.defnInfo d) := (← getEnv).find? n | return #[]
-    let .lit (.strVal s) := d.value.consumeMData | return #[]
-    return ((s.splitOn ",").filterMap String.toNat?).toArray
-  catch _ => return #[]
+  let some (.defnInfo d) ← cDecl? f `cPtrParams | return #[]
+  let .lit (.strVal s) := d.value.consumeMData | return #[]
+  return ((s.splitOn ",").filterMap String.toNat?).toArray
 
 /-- The new value of a reference after a call, `new`, for where `old` was: into the object `old`
 points to, when the callee took the value; the object's value, when it took a pointer. -/
@@ -774,6 +777,17 @@ meta def transBinary (op : String) (a b : Term) : MacroM Term :=
 meta def modifyName (field : Ident) : Ident :=
   mkIdentFrom field (.mkSimple s!"modify_{field.getId}")
 
+/-- `s` with each C name (`cname`) an identifier, a reserved word one of that name. The
+translation works on identifiers. -/
+meta partial def normalizeNames (s : Syntax) : Syntax :=
+  if s.isOfKind ``cnameId then s[0]
+  else if s.isOfKind ``cnameKw then
+    let a := if s[0].isAtom then s[0] else s[0][0]
+    mkIdentFrom s (.mkSimple a.getAtomVal)
+  else match s with
+    | .node info k args => .node info k (args.map normalizeNames)
+    | _ => s
+
 meta partial def unparen (e : Syntax) : Syntax := if e.isOfKind ``eParen then unparen e[1] else e
 
 /-- The variable a path of members, subscripts and dereferences starts from. -/
@@ -989,7 +1003,7 @@ end
 syntax "c!(" cexpr ")" : term
 
 macro_rules
-  | `(c!($e)) => transExpr e
+  | `(c!($e)) => transExpr ⟨normalizeNames e⟩
 
 /-- `v := g v` for the variable at the root of the lvalue `lv`, where `g` rewrites the part of `v`
 that `lv` names (see `c_update%`). -/
@@ -1539,14 +1553,17 @@ meta partial def arrayLocals (s : Syntax) : Array Name :=
     #[s[1].getId] else #[]
   s.getArgs.foldl (fun acc a => acc ++ arrayLocals a) here
 
-/-- Whether `s` uses the pointer `x` as a value: anything but `x->m`, `*x` and `x[i]`, such as
-comparing it with `NULL`, assigning it or passing it on. -/
+/-- Whether `s` uses the pointer `x` as a value: anything but `x->m`, `*x`, `x[i]` and passing it
+on to a call, such as comparing it with `NULL`, assigning it or returning it. -/
 meta partial def usesPointerValue (x : Name) (s : Syntax) : Bool :=
   let isX (e : Syntax) := (unparen e).isOfKind ``eVar && (unparen e)[0].getId == x
   match s.getKind with
   | ``eArrow => !isX s[0] && usesPointerValue x s[0]
   | ``eDeref => !isX s[1] && usesPointerValue x s[1]
   | ``eIndex => (!isX s[0] && usesPointerValue x s[0]) || usesPointerValue x s[2]
+  -- Passed on to a call, it is passed as it was taken: the call converts it if the callee takes a
+  -- pointer (`c_arg%`).
+  | ``eCall => s[2].getSepArgs.any fun a => !isX a && usesPointerValue x a
   | ``eVar => s[0].getId == x
   | _ => s.getArgs.any (usesPointerValue x)
 
@@ -2029,7 +2046,7 @@ meta def tagAlias (tag : Syntax) (name : Ident) (kw : String) :
   | none => return #[← spellingCmd name ["typedef"]]
 
 meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := do
-  let raw := d.raw
+  let raw := normalizeNames d.raw
   match raw.getKind with
   | ``dStruct =>
     let fields := raw[4].getArgs.map parseField
@@ -2143,12 +2160,15 @@ meta def makePartial (cmd : Syntax) : Syntax :=
   modifyEnv fun env => pendingExt.setState env st
   unless st.declared.isEmpty do return
   modifyEnv fun env => pendingExt.setState env {}
-  -- Each function's other declarations, then the definitions together, then the move checks.
-  let isDef (c : Syntax) := c.isOfKind ``Lean.Parser.Command.declaration || c.isOfKind ``cTotal
-  for (_, cs) in st.held do
+  -- Each function's other declarations (`f.cRefs`, ...), then the functions together, then the
+  -- move checks.
+  let declName (c : Syntax) : Name :=
+    if c.isOfKind ``Lean.Parser.Command.declaration then c[1][1][0].getId else .anonymous
+  let isDef (f : Name) (c : Syntax) := c.isOfKind ``cTotal || declName c == f
+  for (f, cs) in st.held do
     for c in cs do
-      unless isDef c || c.isOfKind `CStyle.cMoves do Lean.Elab.Command.elabCommand c
-  let defs := st.held.flatMap fun (_, cs) => (cs.filter isDef).map fun c =>
+      unless isDef f c || c.isOfKind `CStyle.cMoves do Lean.Elab.Command.elabCommand c
+  let defs := st.held.flatMap fun (f, cs) => (cs.filter (isDef f)).map fun c =>
     makePartial (if c.isOfKind ``cTotal then c[2] else c)
   if defs.size == 1 then Lean.Elab.Command.elabCommand defs[0]!
   else

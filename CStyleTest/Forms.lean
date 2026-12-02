@@ -83,3 +83,35 @@ uint32_t drain() {
 
 #guard short_circuit == 101000 + 0 + 3
 #guard drain == 5 + 40
+
+/-! Words Lean reserves but C does not, such as `in`, `end` and `open`, as C names. -/
+
+typedef struct { uint32_t from; uint32_t end; } Span;
+
+uint32_t keywords(uint32_t in, uint32_t end) {
+  uint32_t open = in;
+  uint32_t at = 0;
+  for (uint32_t from = open; from < end; from++) at += from;
+  Span s = { .from = in, .end = end };
+  return at + s.end - s.from;
+}
+
+#guard keywords 2 5 == 9 + 3
+
+/-! Static functions calling each other through a pointer they write through, which each hands
+back: the references of each are known inside the `mutual` block. -/
+
+typedef struct { uint32_t pos; } Cur;
+
+static uint32_t pv(Cur *c);
+static uint32_t pa(Cur *c) { c->pos += 1; uint32_t v = pv(c); return v + 1; }
+static uint32_t pv(Cur *c) { if (c->pos > 3) return c->pos * 10; return pa(c); }
+
+static uint32_t walk() {
+  Cur c = {0};
+  uint32_t r = pv(&c);
+  return r + c.pos;
+}
+
+-- pa runs 4 times: 40 + 4, then the cursor's 4.
+#guard walk == 48
