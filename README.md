@@ -67,7 +67,8 @@ and depend on `@cstyle_lean//:CStyle`.
 | `uint8_t` … `uint64_t`, `int8_t` … `int64_t`, `size_t`, `ssize_t`, `float`, `double`, `bool`, `void` | `UInt8` … `Int64`, `USize`, `ISize`, `Float32`, `Float`, `Bool`, `Unit`. Except `bool`, the C names are abbreviations, so they show up as `uint32_t` in signatures and proof goals. |
 | `char`, `short`, `int`, `long`, `long long`, with `signed` or `unsigned` | The fixed-width type of their size on x86-64 and ARM64 Linux and macOS: `int` is `int32_t`, `long` and `long long` are `int64_t`, `unsigned short` is `uint16_t`. `char` is `int8_t`. |
 | Literals: `42`, `0xff`, `1.5`, `'a'`, suffixes `1u`, `10UL`, `1LL`, `1.5f` | A literal without a suffix takes its type from where it is used. With one it has the suffix's type: `u` is `uint32_t`, `l` and `ll` are `int64_t`, `ul` and `ull` are `uint64_t`, `f` is `float`. `'a'` is the number 97. |
-| Functions | `def`, with the body in `Id.run do`. `static` makes the function `private`; `inline` adds `@[inline]`. A function calling itself is a `partial def`, which proofs cannot unfold: Lean cannot prove C's recursion ends. Functions calling each other are not supported. |
+| Functions | `def`, with the body in `Id.run do`. `static` makes the function `private`; `inline` adds `@[inline]`. A function calling itself is a `partial def`, which proofs cannot unfold: Lean cannot prove C's recursion ends. Functions calling each other, declared with a prototype `bool f(uint32_t n);` first, are `partial def`s declared together in a `mutual` block once all of them are defined. |
+| A local declared again in another scope, as `i` in two loops | Renamed within its scope (`i_1`): Lean allows one mutable variable of a name per function. |
 | Locals, assignment, `+=` and the other compound assignments, `x++`, `++x` | `let mut` and reassignment |
 | `if`/`else`, `while`, `do … while`, `for`, `break`, `continue`, `return` | Lean's `do` notation |
 | `switch` with `case`/`default` | An `if` chain. Each case must end in `break`, `return` or `continue`. Several labels may share a body. |
@@ -82,7 +83,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | Type names | As in C: a struct, union or enum is written with its keyword, `struct Point`, unless a `typedef` named it, and a `typedef` name without one. Anything else is an error that says how to write it. |
 | `const T NAME = …;` at the top level | A `def` |
 | `struct Point p = {1, 2};`, `struct Point p = { .y = 5 };`, `(struct Point){ .x = 1 }` | The struct with the members given, in order or by name, and the rest zero. |
-| Nested initializers: `{ .inner = { .b = 7 }, .n = 3 }` | A member's initializer may itself list members. |
+| Nested initializers: `{ .inner = { .b = 7 }, .n = 3 }`, `{ {1, 2}, 3 }` | A member's initializer may itself list members, by name or in order. |
 | Arrays: `T a[N];`, `T a[N] = {…};`, parameters `T a[]` | `Array T`. Reading out of bounds logs a panic and yields `0`; writing out of bounds does nothing. |
 | String literals: `"hello"`, `char s[] = "hi";`, `char name[8] = "bob";`, `strlen(s)` | A `char` array of the UTF-8 bytes and a terminating zero, of the element type the context expects (`uint8_t` too). A declared size pads with zeros. A `T a[]` parameter takes a literal. `strlen` counts the elements before the first zero. |
 | `(T)x` casts | Truncation and extension follow C's rules for integers. Converting a float to an integer saturates. |
@@ -314,7 +315,8 @@ pointer parameter compared with `NULL` or passed on is a pointer, `Option T`, wh
 list, is the function's own, and the call moves it. A pointer member or element passed to a call,
 `bump(n->next)`, `bump(buckets[h])`, is written back too: it is taken out of its struct or array for
 the call, so the callee writes it in place. A call that writes back may be part of an expression,
-`if (!bump(p))`, except on the right of `&&` or `||` or in a branch of `?:`.
+`if (!bump(p))`, `if (take(&a) && take(&b))`, `while (take(&a))`, running when C would run it,
+except in a branch of `?:`.
 
 ## How it differs from C
 

@@ -65,6 +65,9 @@ syntax cfieldInit := "." ident " = " cexpr
 designated initializer. -/
 syntax:max (name := eBraceInit) "{" cfieldInit,+ "}" : cexpr
 syntax:max (name := eCompound) "(" ctype ")" "{" cfieldInit,* "}" : cexpr
+/-- `{ 1, 2 }` as a value, of the type its context expects, its members in order: a member's, in a
+nested initializer. -/
+syntax:max (name := eBraceList) "{" cexpr,+ "}" : cexpr
 syntax:100 (name := eCast) "(" ctype ")" cexpr:100 : cexpr
 syntax:100 (name := eNeg) "-" cexpr:100 : cexpr
 syntax:100 (name := eNot) "!" cexpr:100 : cexpr
@@ -133,6 +136,8 @@ syntax cfield := ctype ("*")? (ident)? ("[" (cexpr)? "]")? (" : " num)? ";"
 syntax cenumItem := ident (" = " cexpr)?
 
 syntax (name := dFun) (&"static")? (&"inline")? ctype ("*")? ident "(" cparam,* ")" cblock : cdecl
+/-- A prototype, `bool is_even(uint32_t n);`: functions calling each other declare one first. -/
+syntax (name := dProto) (&"static")? (&"inline")? ctype ("*")? ident "(" cparam,* ")" ";" : cdecl
 syntax (name := dStruct) !(&"lean" &"union") (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 /-- A variant of a tagged union, with its members. -/
@@ -245,6 +250,9 @@ syntax (name := cDInit) "c_dinit%" "[" (ident " := " term),* "]" : term
     let x : Ident := ⟨item[0]⟩
     acc ← `($acc |>.$(mkIdentFrom x (.mkSimple s!"modify_{x.getId}")):ident (fun _ => $(⟨item[2]⟩)))
   Lean.Elab.Term.elabTerm acc expected?
+
+/-- `c_pinit% [a, b]`: the struct the context expects, its members in order set to `a`, `b`. -/
+syntax (name := cPInit) "c_pinit%" "[" term,* "]" : term
 
 /-- `c_case% s label`: whether `switch (s)` takes `case label`. For a tagged union the label is a
 variant's name and the test is on the tag; otherwise it is `s == label`. -/
@@ -684,6 +692,12 @@ meta def checkSpelling [Monad m] [MonadEnv m] [MonadError m] (ref : Syntax) (kw 
 /-- `c_init% (T) [a, b]`: the struct `T` with its members, in order, set to `a`, `b`. -/
 syntax (name := cInit) "c_init%" "(" term ")" "[" term,* "]" : term
 
+@[term_elab cPInit] meta def elabCPInit : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let ty ← Lean.Elab.Term.tryPostponeIfHasMVars expected? "a nested initializer needs its member's type"
+  let vals : Array Term := stx[2].getSepArgs.map (⟨·⟩)
+  Lean.Elab.Term.elabTerm (← `(c_init% ($(← Lean.Elab.Term.exprToSyntax ty)) [$vals,*])) expected?
+
+
 /-- Whether `t` is `float` or `double`, which have no decidable equality. -/
 meta def isFloatType (t : TSyntax `ctype) : Bool :=
   scalarName? t == some "float" || scalarName? t == some "double"
@@ -840,6 +854,9 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     let (base, steps) ← transPath e
     `(c_path% ($base) $steps*)
   | ``eBraceInit => fieldInitValue raw
+  | ``eBraceList =>
+    let vals ← raw[1].getSepArgs.mapM (transExpr ⟨·⟩)
+    `(c_pinit% [$vals,*])
   | ``eCompound => designatedInit (← transType ⟨raw[1]⟩) raw[4].getSepArgs
   | ``eCast =>
     let operand := raw[3]
@@ -1060,7 +1077,18 @@ meta partial def hoistNested (ctx : Ctx) (e : Syntax) : MacroM (Array (TSyntax `
   if let some op := binaryOp? ⟨e⟩ then
     if op == "&&" || op == "||" then
       let (pre, a) ← hoistNested ctx e[0]
-      return (pre, e.setArg 0 a)
+      let (preB, b) ← hoistNested ctx e[2]
+      if preB.isEmpty then return (pre, e.setArg 0 a)
+      -- The right side runs only when the left does not decide, so its calls do too.
+      let r ← withFreshMacroScope `(cond)
+      let ca ← transCond ⟨a⟩
+      let cb ← transCond ⟨b⟩
+      let assign ← `(doElem| $(⟨r⟩):ident := $cb)
+      let items := preB.push assign
+      let body ← `(Lean.Parser.Term.doSeq| $[$items:doElem]*)
+      let test ← if op == "&&" then `($(⟨r⟩)) else `(!$(⟨r⟩))
+      return (pre ++ #[← `(doElem| let mut $(⟨r⟩):ident : Bool := $ca),
+        ← `(doElem| if $test then $body)], Syntax.node .none ``eVar #[r])
   let mut pre := #[]
   let mut args := #[]
   for a in e.getArgs do
@@ -1328,10 +1356,17 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
     | some _ => return pre.push (← `(doElem| if h : $c then $t else $(← transBody ctx raw[5][1])))
     | none => return pre.push (← `(doElem| if h : $c then $t))
   | ``sWhile =>
+    let (pre, cond) ← hoistNested ctx raw[2]
+    let c ← transCond ⟨cond⟩
+    let body ← transBody ctx raw[4]
+    unless pre.isEmpty do
+      -- A condition calling functions that write back runs them at the top of each iteration.
+      let exit ← `(doElem| if !$c then break)
+      let rest ← `(doElem| if h : $c then $body)
+      let loop ← mkSeq (pre ++ #[exit, rest])
+      return #[← `(doElem| while true do $loop)]
     -- The loop stays `while c`, whose exit loop proofs rely on; the body tests `c` again for
     -- the hypothesis, which the C compiler sees is already known.
-    let c ← transCond ⟨raw[2]⟩
-    let body ← transBody ctx raw[4]
     return #[← `(doElem| while $c do if h : $c then $body)]
   | ``sDoWhile =>
     let body ← transBodyItems ctx raw[1]
@@ -1562,11 +1597,69 @@ meta partial def subscripts (x : Name) (s : Syntax) : Bool :=
   (s.isOfKind ``eIndex && (unparen s[0]).isOfKind ``eVar && (unparen s[0])[0].getId == x) ||
   s.getArgs.any (subscripts x)
 
+/-- What `renameShadowed` knows at a point in a function's body. -/
+structure RenameState where
+  /-- The names locals in scope are renamed to. -/
+  map : Std.HashMap Name Name := {}
+  /-- Every name declared so far in the function, in any scope. -/
+  seen : Std.HashSet Name := {}
+  /-- Every identifier in the function, which new names avoid. -/
+  taken : Std.HashSet Name := {}
+
+/-- The identifiers in `s`. -/
+meta partial def identsIn (s : Syntax) : Array Name :=
+  if s.isIdent then #[s.getId] else s.getArgs.foldl (fun acc a => acc ++ identsIn a) #[]
+
+/--
+`body` with each local declared again under a name already used in the function, as `i` in two
+loops, renamed within its scope. Lean's `do` notation does not let a mutable variable be declared
+twice in one function, even in sibling blocks, where C does.
+-/
+meta partial def renameShadowed (params : Array Name) (body : Syntax) : Syntax :=
+  let taken := (identsIn body ++ params).foldl (·.insert ·) {}
+  (go body).run' { seen := params.foldl (·.insert ·) {}, taken }
+where
+  go (s : Syntax) : StateM RenameState Syntax := do
+    match s.getKind with
+    | ``sBlock | ``sFor =>
+      -- A block's declarations, and a `for`'s variable, are its own.
+      let saved := (← get).map
+      let s ← s.setArgs <$> s.getArgs.mapM go
+      modify fun st => { st with map := saved }
+      return s
+    | ``cdeclarator =>
+      let s := s.setArg 3 (← go s[3])
+      let x := s[1].getId
+      let st ← get
+      let mut y := x
+      if st.seen.contains x then
+        let mut k := 1
+        while st.taken.contains (.mkSimple s!"{x}_{k}") do k := k + 1
+        y := .mkSimple s!"{x}_{k}"
+      modify fun st => { st with map := st.map.insert x y, seen := st.seen.insert x,
+                                 taken := st.taken.insert y }
+      return if y == x then s else s.setArg 1 (mkIdentFrom s[1] y)
+    | ``eVar =>
+      let n := s[0].getId
+      match n.components with
+      | root :: rest =>
+        match (← get).map.get? root with
+        | some y => if y == root then return s else
+          return s.setArg 0 (mkIdentFrom s[0] (rest.foldl (· ++ ·) y))
+        | none => return s
+      | [] => return s
+    | ``eArrow | ``eMember => return s.setArg 0 (← go s[0])
+    | ``eCall => return s.setArg 2 (← go s[2])
+    | ``cfieldInit => return s.setArg 3 (← go s[3])
+    | _ => return s.setArgs (← s.getArgs.mapM go)
+
 /-- Whether `s` calls the function `f`. -/
 meta partial def callsItself (f : Name) (s : Syntax) : Bool :=
   (s.isOfKind ``eCall && s[0].getId == f) || s.getArgs.any (callsItself f)
 
 meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
+  let paramNames := d[6].getSepArgs.filterMap fun p => (optional? p[3]).map (·.getId)
+  let d := d.setArg 8 (renameShadowed paramNames d[8])
   let isStatic := (optional? d[0]).isSome
   let isInline := (optional? d[1]).isSome
   let name : Ident := ⟨d[4]⟩
@@ -1920,7 +2013,13 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     return (← transStruct name fields tag (unboxed := !isLean)) ++ (← tagAlias raw[3] name "struct")
   | ``dConst =>
     return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← transExpr ⟨raw[4]⟩))]
-  | ``dFun => transFun raw
+  | ``dFun =>
+    -- Through `cstyle_fun%`, which holds a function back while the functions it may call
+    -- recursively are not all defined.
+    let cmds ← transFun raw
+    return #[⟨Syntax.node .none `CStyle.cFun #[Syntax.atom .none "cstyle_fun%", raw[4],
+      Syntax.node .none nullKind (cmds.map (·.raw))]⟩]
+  | ``dProto => return #[⟨Syntax.node .none `CStyle.cProto #[Syntax.atom .none "cstyle_proto%", raw[4]]⟩]
   | _ => Macro.throwErrorAt d "unsupported C declaration"
 
 -- Registered last: as a command alternative, `cdecl` would otherwise make the command quotations
@@ -1941,6 +2040,66 @@ syntax (name := cdeclCmd) cdecl : command
       let inner := attrs[0]
       pure (Lean.mkNullNode #[inner.setArg 1 (Lean.mkNullNode (Lean.mkSepArray (inner[1].getSepArgs.push attr.raw) (Lean.mkAtom ",")))])
   Lean.Elab.Command.elabCommand (cmd.setArg 0 (mods.setArg 1 attrs))
+
+/-! ### Functions calling each other
+
+C declares a function before it is defined, with a prototype, so that functions may call each
+other. Lean declares such functions together, in a `mutual` block, as `partial` definitions: Lean
+cannot prove that such recursion ends. A prototype makes its function pending; a function that is
+pending, or that calls one that is, is held back until no prototyped function is pending, and those
+held back are then declared together. -/
+
+/-- `cstyle_proto% f`: `f` is declared, and will be defined. -/
+syntax (name := cProto) "cstyle_proto%" ident : command
+/-- `cstyle_fun% f cmds`: the declarations of the function `f`. -/
+syntax (name := cFun) "cstyle_fun%" ident command* : command
+
+structure Pending where
+  /-- Functions declared by a prototype and not yet defined. -/
+  declared : Array Name := #[]
+  /-- The functions held back, with their declarations. -/
+  held : Array (Name × Array Syntax) := #[]
+
+meta instance : Inhabited Pending := ⟨{}⟩
+
+meta initialize pendingExt : Lean.EnvExtension Pending ← Lean.registerEnvExtension (pure {})
+
+@[command_elab cProto] meta def elabCProto : Lean.Elab.Command.CommandElab := fun stx => do
+  let f := stx[1].getId
+  modifyEnv fun env => pendingExt.modifyState env fun st =>
+    if st.declared.contains f then st else { st with declared := st.declared.push f }
+
+/-- `cmd`, a `def`, made `partial`. -/
+meta def makePartial (cmd : Syntax) : Syntax :=
+  let mods := cmd[0]
+  cmd.setArg 0 (mods.setArg 6 (Lean.mkNullNode
+    #[Syntax.node .none ``Lean.Parser.Command.partial #[Lean.mkAtom "partial"]]))
+
+@[command_elab cFun] meta def elabCFun : Lean.Elab.Command.CommandElab := fun stx => do
+  let f := stx[1].getId
+  let cmds := stx[2].getArgs
+  let st := pendingExt.getState (← getEnv)
+  let calls := cmds.any fun c => (identsIn c).any fun n => st.declared.contains n
+  if !st.declared.contains f && !calls then
+    for c in cmds do Lean.Elab.Command.elabCommand c
+    return
+  let st := { st with declared := st.declared.erase f, held := st.held.push (f, cmds) }
+  modifyEnv fun env => pendingExt.setState env st
+  unless st.declared.isEmpty do return
+  modifyEnv fun env => pendingExt.setState env {}
+  -- Each function's other declarations, then the definitions together, then the move checks.
+  let isDef (c : Syntax) := c.isOfKind ``Lean.Parser.Command.declaration
+  for (_, cs) in st.held do
+    for c in cs do
+      unless isDef c || c.isOfKind `CStyle.cMoves do Lean.Elab.Command.elabCommand c
+  let defs := st.held.flatMap fun (_, cs) => (cs.filter isDef).map makePartial
+  if defs.size == 1 then Lean.Elab.Command.elabCommand defs[0]!
+  else
+    Lean.Elab.Command.elabCommand (Syntax.node .none ``Lean.Parser.Command.mutual
+      #[Lean.mkAtom "mutual", Lean.mkNullNode defs, Lean.mkAtom "end"])
+  for (_, cs) in st.held do
+    for c in cs do
+      if c.isOfKind `CStyle.cMoves then Lean.Elab.Command.elabCommand c
 
 /-- `cstyle_moves% f`: checks the function `f`'s moves (CStyle.Moves). -/
 syntax (name := cMoves) "cstyle_moves%" cdecl : command
