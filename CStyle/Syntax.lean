@@ -62,6 +62,11 @@ syntax:max (name := eStr) str : cexpr
 syntax:max (name := eVar) cname : cexpr
 syntax:max (name := eParen) "(" cexpr ")" : cexpr
 syntax:max (name := eCall) ident "(" cexpr,* ")" : cexpr
+/-- `f<host>(x)`: a call of a function with model parameters, passing its model arguments first. A
+model argument is parsed above comparisons, so the `>` closing them is never a greater-than: one
+holding a comparison needs parentheses. C reads `a < b > (c)` as comparisons; here it is a call,
+and an error when `a` has no model parameters. -/
+syntax:max (name := eModelCall) atomic(ident "<" cexpr:56,+ ">" "(") cexpr,* ")" : cexpr
 syntax:max (name := eIndex) cexpr:max "[" cexpr "]" : cexpr
 syntax:max (name := eMember) cexpr:max "." cname : cexpr
 syntax:max (name := eArrow) cexpr:max "->" cname : cexpr
@@ -147,6 +152,16 @@ syntax cenumItem := ident (" = " cexpr)?
 syntax (name := dFun) (&"static")? (&"inline")? ctype ("*")* ident "(" cparam,* ")" cblock : cdecl
 /-- A prototype, `bool is_even(uint32_t n);`: functions calling each other declare one first. -/
 syntax (name := dProto) (&"static")? (&"inline")? ctype ("*")* ident "(" cparam,* ")" ";" : cdecl
+/-- `<nh_host *host>` after a function's name: its model parameters, which exist in specs and proofs
+only. The function takes them first; its C prototype leaves them out. -/
+syntax cmodelParams := "<" cparam,+ ">"
+/-- A function with model parameters, `nh_status claim<nh_host *host>(nh_device *dev) { ... }`. -/
+syntax (name := dModel) (&"static")? (&"inline")? ctype ("*")* ident cmodelParams "(" cparam,* ")"
+  (cblock <|> ";") : cdecl
+/-- `export`, part of the public API, whose C prototype goes in the generated header; or `extern`,
+a platform call, whose body is its model. -/
+syntax (name := dLinked) ("export" <|> &"extern") ctype ("*")* ident (cmodelParams)? "(" cparam,* ")"
+  (cblock <|> ";") : cdecl
 syntax (name := dStruct) !(&"lean" &"union") (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 /-- `struct T;`: an incomplete struct, whose pointers are opaque handles (`CHandle`). -/
@@ -362,6 +377,31 @@ meta def refsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
   let some (.defnInfo d) ← cDecl? f `cRefs | return #[]
   let .lit (.strVal s) := d.value.consumeMData | return #[]
   return ((s.splitOn ",").filterMap String.toNat?).toArray
+
+/-- The number of model parameters of `f`, as `f.cModelParams` records them: declared with its
+prototype, or before it, for its recursive calls. -/
+meta def modelParamsOf (f : Syntax) : Lean.Elab.Term.TermElabM Nat := do
+  let some (.defnInfo d) ← cDecl? f `cModelParams | return 0
+  let .lit (.strVal s) := d.value.consumeMData | return 0
+  return s.toNat?.getD 0
+
+/-- Why a call of `f` passing `n` model arguments is wrong, when `f` has `has` model parameters. -/
+meta def modelArgsError? (f : Name) (has n : Nat) : Option String :=
+  if has == n then none
+  else if has == 0 then some s!"`{f}` has no model parameters, so `{f}<...>(...)` cannot call it; C's \
+    comparisons `a < b > (c)` need parentheses: `(a < b) > (c)`"
+  else if n == 0 then some s!"`{f}` takes {has} model argument{if has == 1 then "" else "s"} first: \
+    call it `{f}<...>(...)`"
+  else some s!"`{f}` takes {has} model argument{if has == 1 then "" else "s"}, not {n}"
+
+/-- `c_modelcheck% f n e`: `e`, a call of `f` passing `n` model arguments, which must be how many
+model parameters `f` has. -/
+syntax (name := cModelCheckTerm) "c_modelcheck%" ident num term:max : term
+
+@[term_elab cModelCheckTerm] meta def elabCModelCheckTerm : Lean.Elab.Term.TermElab := fun stx expected? => do
+  if let some msg := modelArgsError? stx[1].getId (← modelParamsOf stx[1]) (stx[2].isNatLit?.getD 0) then
+    throwErrorAt stx[1] msg
+  Lean.Elab.Term.elabTerm stx[3] expected?
 
 @[term_elab cCall] meta def elabCCall : Lean.Elab.Term.TermElab := fun stx expected? => do
   if !(← refsOf stx[1]).isEmpty then
@@ -851,6 +891,13 @@ meta partial def sizeofType? (e : Syntax) : Option Syntax :=
   else if e.isOfKind choiceKind then e.getArgs.findSome? sizeofType?
   else if e.isOfKind ``eSizeof then some e else none
 
+/-- `f<a>(x)`, a call passing model arguments, as the call `f(a, x)`: a function takes its model
+parameters first. -/
+meta def modelCallAsCall (e : Syntax) : Syntax :=
+  let args := e[2].getSepArgs ++ e[5].getSepArgs
+  Syntax.node .none ``eCall #[e[0], mkAtomFrom e[4] "(", mkNullNode (mkSepArray args (mkAtom ",")),
+    mkAtomFrom e[6] ")"]
+
 mutual
 
 /-- `{ .x = 1, .y = 2 }` of type `ty`: the default value, with the members given. -/
@@ -952,6 +999,9 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     if let some t ← transAlloc? raw then return t
     let args ← raw[2].getSepArgs.mapM (transExpr ⟨·⟩)
     `(c_call% $f $args*)
+  | ``eModelCall =>
+    let n := Syntax.mkNumLit (toString raw[2].getSepArgs.size)
+    `(c_modelcheck% $(⟨raw[0]⟩) $n ($(← transExpr ⟨modelCallAsCall raw⟩)))
   | ``eDeref =>
     let (base, steps) ← transPath e
     `(c_path% ($base) $steps*)
@@ -2187,8 +2237,115 @@ meta partial def checkPointerDepth (s : Syntax) : MacroM Unit := do
     Macro.throwErrorAt s "a parameter points to at most a pointer: `T **p`"
   s.getArgs.forM checkPointerDepth
 
+/-! ### Model parameters
+
+`nh_status claim<nh_host *host>(nh_device *dev)` declares a function whose spec runs over `host`, a
+model of the state its C API keeps out of view. The model parameters exist in specs and proofs
+only: the function is a Lean function taking them first, `claim host dev`, and its C prototype,
+`nh_status claim(nh_device *dev);`, leaves them out. A call passes them the same way,
+`claim<host>(dev)`. -/
+
+/-- The C text of `s`, its tokens separated by spaces. -/
+meta partial def cTokens (s : Syntax) : List String :=
+  if s.isAtom then (if s.getAtomVal.isEmpty then [] else [s.getAtomVal])
+  else if s.isIdent then [s.getId.eraseMacroScopes.toString (escape := false)]
+  else s.getArgs.toList.flatMap cTokens
+
+/-- A parameter as C writes it, `const nh_core **out`. -/
+meta def cParamText (p : Syntax) : String :=
+  let quals := if (optional? p[0]).isSome then "const " else ""
+  let stars := String.join (p[2].getArgs.toList.map fun st =>
+    if (optional? st[1]).isSome then "*const " else "*")
+  let name := match optional? p[3] with
+    | some x => " ".intercalate (cTokens x) |>.replace " [ ]" "[]"
+    | none => ""
+  let decl := stars ++ name
+  s!"{quals}{" ".intercalate (cTokens p[1])}{if decl.isEmpty then "" else " " ++ decl}"
+
+/-- The C prototype of a function, without its model parameters: what C code calls. -/
+meta def abiSignature (ret : Syntax) (stars : Nat) (name : Syntax) (params : Array Syntax) : String :=
+  let ps := if params.isEmpty then "void" else ", ".intercalate (params.toList.map cParamText)
+  s!"{" ".intercalate (cTokens ret)} {"".pushn '*' stars}{name.getId.eraseMacroScopes.toString (escape := false)}({ps});"
+
+/-- `cstyle_model% f n kind sig`: records that the function `f` has `n` model parameters
+(`f.cModelParams`), and for `kind` `export` or `extern` its C prototype `sig` (`f.cExport`,
+`f.cExtern`). A function's definition and its prototype both record them; the second checks that
+they agree. -/
+syntax (name := cModelDecl) "cstyle_model%" ident num str str : command
+/-- `cstyle_model_check% f n`: a call of `f` passes `n` model arguments, as many as it has model
+parameters. -/
+syntax (name := cModelCheck) "cstyle_model_check%" ident num : command
+
+/-- `s` with each call passing model arguments, `f<a>(x)`, the call `f(a, x)`, and the calls in it,
+each with the number of model arguments it passes, to be checked against the callee once it is
+declared. Calls of `self`, which has `selfModel` model parameters, are checked here. -/
+meta partial def modelCalls (self : Name) (selfModel : Nat) (s : Syntax) :
+    StateT (Array (Syntax × Nat)) MacroM Syntax := do
+  if s.isOfKind ``eCall || s.isOfKind ``eModelCall then
+    let (n, call) := if s.isOfKind ``eModelCall then (s[2].getSepArgs.size, modelCallAsCall s) else (0, s)
+    if s[0].getId == self then
+      if let some msg := modelArgsError? self selfModel n then Macro.throwErrorAt s[0] msg
+    else modify (·.push (s[0], n))
+    return call.setArg 2 (← modelCalls self selfModel call[2])
+  match s with
+  | .node info k args => return .node info k (← args.mapM (modelCalls self selfModel))
+  | _ => return s
+
+/-- A function declaration as the `dFun` or `dProto` it amounts to, its model parameters first;
+how many model parameters it has; `export`, `extern`, `static` or `""`; and its C prototype. -/
+meta def asFunction? (raw : Syntax) : MacroM (Option (Syntax × Nat × String × String)) := do
+  let kw (s : Syntax) := if (optional? s).isSome then "static" else ""
+  match raw.getKind with
+  | ``dFun | ``dProto =>
+    return some (raw, 0, kw raw[0], abiSignature raw[2] raw[3].getNumArgs raw[4] raw[6].getSepArgs)
+  | ``dModel | ``dLinked =>
+    -- `dLinked` starts with one keyword, where `dModel` has two optional ones.
+    let linked := raw.isOfKind ``dLinked
+    let (mods, kind) := if linked then
+        (#[mkNullNode, mkNullNode], (firstAtom? raw[0]).getD "")
+      else (#[raw[0], raw[1]], kw raw[0])
+    let model := if linked then (optional? raw[4]).map (·[1].getSepArgs) |>.getD #[]
+      else raw[5][1].getSepArgs
+    let ps := raw[if linked then 6 else 7]
+    let body := raw[if linked then 8 else 9]
+    let (ret, stars, name) := if linked then (raw[1], raw[2], raw[3]) else (raw[2], raw[3], raw[4])
+    let sig := abiSignature ret stars.getNumArgs name ps.getSepArgs
+    let all := mkNullNode (mkSepArray (model ++ ps.getSepArgs) (mkAtom ","))
+    let k := if body.isOfKind ``cblock then ``dFun else ``dProto
+    let fn := Syntax.node .none k (mods ++ #[ret, stars, name, mkAtom "(", all, mkAtom ")", body])
+    return some (fn, model.size, kind, sig)
+  | _ => return none
+
+/-- A function, or its prototype, with `n` model parameters, first among its parameters (see
+`asFunction?`). -/
+meta def transFunction (d : Syntax) (n : Nat) (kind sig : String) : MacroM (Array (TSyntax `command)) := do
+  let name : Ident := ⟨d[4]⟩
+  let model ← `(command| cstyle_model% $name $(Syntax.mkNumLit (toString n))
+    $(Syntax.mkStrLit kind) $(Syntax.mkStrLit sig))
+  let model := if n > 0 || kind == "export" || kind == "extern" then #[model] else #[]
+  if d.isOfKind ``dProto then
+    if kind == "extern" then
+      Macro.throwErrorAt d[4] "an `extern` function's body is its model: it needs one"
+    return #[⟨Syntax.node .none `CStyle.cProto #[Syntax.atom .none "cstyle_proto%", d[4]]⟩] ++ model
+  let (body, calls) ← (modelCalls name.getId n d[8]).run #[]
+  let cmds ← transFun (d.setArg 8 body)
+  -- Each callee once, by its name and the number of model arguments passed.
+  let mut checks : Array (TSyntax `command) := #[]
+  let mut seen : Array (Name × Nat) := #[]
+  for (f, k) in calls do
+    if seen.contains (f.getId, k) then continue
+    seen := seen.push (f.getId, k)
+    checks := checks.push (← `(command| cstyle_model_check% $(⟨f⟩) $(Syntax.mkNumLit (toString k))))
+  -- Through `cstyle_fun%`, which holds a function back while the functions it may call
+  -- recursively are not all defined.
+  return #[⟨Syntax.node .none `CStyle.cFun #[Syntax.atom .none "cstyle_fun%", d[4],
+    Syntax.node .none nullKind ((checks ++ model ++ cmds).map (·.raw))]⟩]
+
 meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := do
   let raw := normalizeNames d.raw
+  if let some (fn, n, kind, sig) ← asFunction? raw then
+    checkPointerDepth fn
+    return ← transFunction fn n kind sig
   checkPointerDepth raw
   match raw.getKind with
   | ``dStruct =>
@@ -2236,13 +2393,6 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     return (← transStruct name fields tag (unboxed := !isLean)) ++ (← tagAlias raw[3] name "struct")
   | ``dConst =>
     return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← transExpr ⟨raw[4]⟩))]
-  | ``dFun =>
-    -- Through `cstyle_fun%`, which holds a function back while the functions it may call
-    -- recursively are not all defined.
-    let cmds ← transFun raw
-    return #[⟨Syntax.node .none `CStyle.cFun #[Syntax.atom .none "cstyle_fun%", raw[4],
-      Syntax.node .none nullKind (cmds.map (·.raw))]⟩]
-  | ``dProto => return #[⟨Syntax.node .none `CStyle.cProto #[Syntax.atom .none "cstyle_proto%", raw[4]]⟩]
   | _ => Macro.throwErrorAt d "unsupported C declaration"
 
 -- Registered last: as a command alternative, `cdecl` would otherwise make the command quotations
@@ -2298,9 +2448,45 @@ meta def makePartial (cmd : Syntax) : Syntax :=
   cmd.setArg 0 (mods.setArg 6 (Lean.mkNullNode
     #[Syntax.node .none ``Lean.Parser.Command.partial #[Lean.mkAtom "partial"]]))
 
+@[command_elab cModelDecl] meta def elabCModelDecl : Lean.Elab.Command.CommandElab := fun stx => do
+  let f : Ident := ⟨stx[1]⟩
+  let n := stx[2].isNatLit?.getD 0
+  let (some kind, some sig) := (stx[3].isStrLit?, stx[4].isStrLit?) | Lean.Elab.throwUnsupportedSyntax
+  let record (suffix : Name) (value : String) : Lean.Elab.Command.CommandElabM Unit := do
+    let x := mkIdentFrom f (f.getId ++ suffix)
+    let lit := Syntax.mkStrLit value
+    Lean.Elab.Command.elabCommand (← if kind == "static" then `(command| private def $x : String := $lit)
+      else `(command| @[expose] public def $x : String := $lit))
+  -- A prototype recorded them first: the definition must agree.
+  let declared ← Lean.Elab.Command.liftTermElabM (cDecl? f `cModelParams)
+  if declared.isSome then
+    let m ← Lean.Elab.Command.liftTermElabM (modelParamsOf f)
+    unless m == n do
+      throwErrorAt f "`{f.getId}` has {n} model parameters here, but {m} in its prototype"
+  else if n > 0 then record `cModelParams (toString n)
+  for (k, suffix) in [("export", `cExport), ("extern", `cExtern)] do
+    if kind == k && (← Lean.Elab.Command.liftTermElabM (cDecl? f suffix)).isNone then
+      record suffix sig
+
+@[command_elab cModelCheck] meta def elabCModelCheck : Lean.Elab.Command.CommandElab := fun stx => do
+  let has ← Lean.Elab.Command.liftTermElabM (modelParamsOf stx[1])
+  if let some msg := modelArgsError? stx[1].getId has (stx[2].isNatLit?.getD 0) then
+    throwErrorAt stx[1] msg
+
 @[command_elab cFun] meta def elabCFun : Lean.Elab.Command.CommandElab := fun stx => do
   let f := stx[1].getId
-  let cmds := stx[2].getArgs
+  -- Its calls pass as many model arguments as their callees have model parameters, or the
+  -- function is not declared: an error in its body would only repeat the mistake.
+  let (checks, cmds) := stx[2].getArgs.partition (·.isOfKind ``cModelCheck)
+  -- Its model parameters are recorded at once, even when it is held back, for the calls of the
+  -- functions it calls each other with.
+  let (models, cmds) := cmds.partition (·.isOfKind ``cModelDecl)
+  for c in models do Lean.Elab.Command.elabCommand c
+  for c in checks do
+    try elabCModelCheck c
+    catch ex =>
+      modifyEnv fun env => pendingExt.modifyState env fun st => { st with declared := st.declared.erase f }
+      throw ex
   let st := pendingExt.getState (← getEnv)
   let calls := cmds.any fun c => (identsIn c).any fun n => st.declared.contains n
   if !st.declared.contains f && !calls then
