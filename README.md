@@ -82,6 +82,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `packed`, `lean`, `enum`, `union`, `lean union`, `tagged union`) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
 | Type names | As in C: a struct, union or enum is written with its keyword, `struct Point`, unless a `typedef` named it, and a `typedef` name without one. Anything else is an error that says how to write it. |
 | `const T NAME = …;` at the top level | A `def` |
+| `/** … */` before a declaration, a struct member or an enumerator | Its doc comment, with the `*` starting each line dropped. A prototype's documents the function once it is defined. The C header of a struct shared with C keeps them. |
 | `struct Point p = {1, 2};`, `struct Point p = { .y = 5 };`, `(struct Point){ .x = 1 }` | The struct with the members given, in order or by name, and the rest zero. |
 | Nested initializers: `{ .inner = { .b = 7 }, .n = 3 }`, `{ {1, 2}, 3 }` | A member's initializer may itself list members, by name or in order. |
 | Arrays: `T a[N];`, `T a[N] = {…};`, parameters `T a[]` | `Array T`. Reading out of bounds logs a panic and yields `0`; writing out of bounds does nothing. |
@@ -329,7 +330,8 @@ except in a branch of `?:`.
 - **No implicit conversions.** Mixing `uint32_t` and `uint64_t` needs a cast.
 - **Defined overflow.** Every integer operation wraps, including signed ones, and division by
   zero gives 0.
-- **Comments are Lean's** `--` and `/- -/`. As a result `x--` cannot be written; use `x -= 1`.
+- **Comments are Lean's** `--` and `/- -/`, except doc comments `/** … */`. As a result `x--`
+  cannot be written; use `x -= 1`.
 - **`(x) - y`** is a subtraction when `x` is a variable and a cast of `-y` when `x` names a type,
   as in C; elaboration decides, since the parser cannot.
 - **No preprocessor.** Use `const` for constants.

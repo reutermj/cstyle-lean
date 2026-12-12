@@ -134,11 +134,61 @@ syntax (name := sDoWhile) "do" cstmt "while" "(" cexpr ")" ";" : cstmt
 syntax (name := sFor) "for" "(" (cforinit)? ";" (cexpr)? ";" csimple,* ")" cstmt : cstmt
 syntax (name := sSwitch) &"switch" "(" cexpr ")" "{" ccase* "}" : cstmt
 
+/-! ## Doc comments
+
+`/** ... */` before a declaration, a struct member or an enumerator is its Lean doc comment. It is a
+token, not whitespace: other C comments are not parsed. -/
+
+/-- The rest of a doc comment after its `/**`, through its `*/`. -/
+meta partial def cDocBodyFn : Parser.ParserFn := fun c s =>
+  let i := s.pos
+  if h : c.atEnd i then s.mkUnexpectedError "unterminated doc comment"
+  else
+    let curr := c.get' i h
+    let s := s.next' c i h
+    if curr == '*' && c.get s.pos == '/' then s.next c s.pos else cDocBodyFn c s
+
+/-- The text of a doc comment, through its `*/`, as one atom. -/
+meta def cDocBody : Parser.Parser where
+  fn := Parser.rawFn cDocBodyFn (trailingWs := true)
+
+@[combinator_formatter cDocBody] meta def cDocBody.formatter : PrettyPrinter.Formatter :=
+  PrettyPrinter.Formatter.visitAtom .anonymous
+@[combinator_parenthesizer cDocBody] meta def cDocBody.parenthesizer : PrettyPrinter.Parenthesizer :=
+  PrettyPrinter.Parenthesizer.visitToken
+
+/-- `/** ... */`, a doc comment. -/
+meta def cDocComment : Parser.Parser :=
+  Parser.node `CStyle.cDocComment (Parser.symbol "/**" >> cDocBody)
+
+/-- The text of the doc comment `/** ... */` whose text after `/**` is `raw`: each line without the
+`*` that starts it, and without the blank lines around them. -/
+meta def cDocText (raw : String) : String :=
+  let body := raw.toList.take (raw.length - 2)
+  let lines := (String.ofList body).splitOn "\n" |>.map fun l =>
+    let cs := l.toList.dropWhile (· == ' ')
+    let cs := if cs.head? == some '*' then cs.tail else cs
+    let cs := if cs.head? == some ' ' then cs.tail else cs
+    String.ofList (cs.reverse.dropWhile Char.isWhitespace).reverse
+  let lines := lines.dropWhile (·.isEmpty) |>.reverse |>.dropWhile (·.isEmpty) |>.reverse
+  "\n".intercalate lines
+
+/-- `text` as a C doc comment, each line indented by `indent`, and a newline. -/
+meta def cDocLines (text : String) (indent := "") : String :=
+  match text.splitOn "\n" with
+  | [line] => s!"{indent}/** {line} */\n"
+  | lines => s!"{indent}/**\n" ++ String.join (lines.map fun l =>
+      if l.isEmpty then s!"{indent} *\n" else s!"{indent} * {l}\n") ++ s!"{indent} */\n"
+
+/-- The text of an optional doc comment, `(cDocComment)?`. -/
+meta def docText? (doc : Syntax) : Option String :=
+  if doc.getNumArgs == 0 then none else some (cDocText doc[0][1].getAtomVal)
+
 /-! ## Declarations -/
 
 syntax cparam := (&"const")? ctype ("*")? (cname ("[" "]")?)?
-syntax cfield := ctype ("*")? (cname)? ("[" (cexpr)? "]")? (" : " num)? ";"
-syntax cenumItem := ident (" = " cexpr)?
+syntax cfield := (cDocComment)? ctype ("*")? (cname)? ("[" (cexpr)? "]")? (" : " num)? ";"
+syntax cenumItem := (cDocComment)? ident (" = " cexpr)?
 
 syntax (name := dFun) (&"static")? (&"inline")? ctype ("*")? ident "(" cparam,* ")" cblock : cdecl
 /-- A prototype, `bool is_even(uint32_t n);`: functions calling each other declare one first. -/
@@ -1851,6 +1901,8 @@ structure Field where
   /-- `[N]`, or `[]` (`some none`). -/
   size : Option (Option (TSyntax `cexpr))
   width : Option NumLit
+  /-- Its doc comment's text. -/
+  doc : Option String := none
 
 /-- A member `type name : width;`, for declarations that make up their own members. -/
 meta def mkField (ref : Syntax) (type : TSyntax `ctype) (name : Ident) (width : Option NumLit := none) :
@@ -1858,9 +1910,9 @@ meta def mkField (ref : Syntax) (type : TSyntax `ctype) (name : Ident) (width : 
   { ref, type, name := some name, size := none, width }
 
 meta def parseField (f : Syntax) : Field :=
-  { ref := f, type := ⟨f[0]⟩, pointer := (optional? f[1]).isSome, name := (optional? f[2]).map (⟨·⟩),
-    size := (optional? f[3]).map fun _ => (optional? f[3][1]).map (⟨·⟩),
-    width := (optional? f[4]).map fun _ => ⟨f[4][1]⟩ }
+  { ref := f, type := ⟨f[1]⟩, pointer := (optional? f[2]).isSome, name := (optional? f[3]).map (⟨·⟩),
+    size := (optional? f[4]).map fun _ => (optional? f[4][1]).map (⟨·⟩),
+    width := (optional? f[5]).map fun _ => ⟨f[5][1]⟩, doc := docText? f[0] }
 
 /-- `T.«*»`, the type of a pointer to the struct `T`: `NULL` or an object holding the struct's
 members, one allocation as C's is (an `Option T` would be two, the option's and the struct's). -/
@@ -2038,9 +2090,9 @@ meta def transEnum (name : Ident) (items : Array Syntax) :
   let mut cmds := #[← `(command| public abbrev $name := int32_t)]
   let mut next ← `(0)
   for item in items do
-    let x : Ident := ⟨item[0]⟩
-    let value ← match optional? item[1] with
-      | some _ => transExpr ⟨item[1][1]⟩
+    let x : Ident := ⟨item[1]⟩
+    let value ← match optional? item[2] with
+      | some _ => transExpr ⟨item[2][1]⟩
       | none => pure next
     cmds := cmds.push (← `(command| public abbrev $x : $name := c_enumval% ($value)))
     next ← `($x + 1)
@@ -2106,9 +2158,39 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
   | ``dProto => return #[⟨Syntax.node .none `CStyle.cProto #[Syntax.atom .none "cstyle_proto%", raw[4]]⟩]
   | _ => Macro.throwErrorAt d "unsupported C declaration"
 
+/-- The `cstyle_doc%` commands giving the declarations `d` makes the doc comments written in it: its
+own, `doc`, and its members' and enumerators'. `d` has its names normalized (`normalizeNames`). -/
+meta def docCmds (doc : Syntax) (d : Syntax) : Array Syntax := Id.run do
+  let mk (x : Syntax) (n : Name) (text : String) : Syntax :=
+    Syntax.node .none `CStyle.cDoc #[Syntax.atom .none "cstyle_doc%", mkIdentFrom x n,
+      Syntax.mkStrLit text]
+  let members (name : Syntax) (fields : Array Syntax) := fields.filterMap fun f =>
+    match docText? f[0], optional? f[3] with
+    | some text, some x => some (mk x (name.getId ++ x.getId) text)
+    | _, _ => none
+  let items (its : Array Syntax) := its.filterMap fun i =>
+    (docText? i[0]).map (mk i[1] i[1].getId)
+  -- Variants' members belong to their payloads, `T.V.Payload`.
+  let variants (name : Syntax) (vs : Array Syntax) := vs.flatMap fun v =>
+    match optional? v[1] with
+    | some _ => members (mkIdentFrom v[0] (name.getId ++ v[0].getId ++ `Payload)) v[1][1].getArgs
+    | none => #[]
+  let (name, rest) := match d.getKind with
+    | ``dStruct => (d[2], members d[2] d[4].getArgs)
+    | ``dTypedefStruct => (d[7], members d[7] d[5].getArgs)
+    | ``dEnum => (d[1], items d[3].getSepArgs)
+    | ``dTypedefEnum => (d[6], items d[4].getSepArgs)
+    | ``dTagged => (d[2], variants d[2] d[5].getArgs)
+    | ``dTypedefTagged => (d[8], variants d[8] d[6].getArgs)
+    | ``dFun | ``dProto => (d[4], #[])
+    | ``dTypedef | ``dConst => (d[2], #[])
+    | _ => (.missing, #[])
+  if name.isMissing then return rest
+  return ((docText? doc).map (mk name name.getId)).toArray ++ rest
+
 -- Registered last: as a command alternative, `cdecl` would otherwise make the command quotations
 -- above ambiguous.
-syntax (name := cdeclCmd) cdecl : command
+syntax (name := cdeclCmd) (cDocComment)? cdecl : command
 
 @[command_elab cUnboxed] meta def elabCUnboxed : Lean.Elab.Command.CommandElab := fun stx => do
   let cmd := stx[1]
@@ -2143,6 +2225,8 @@ structure Pending where
   declared : Array Name := #[]
   /-- The functions held back, with their declarations. -/
   held : Array (Name × Array Syntax) := #[]
+  /-- Doc comments of functions not yet defined, with the functions' full names. -/
+  docs : Array (Name × String) := #[]
 
 meta instance : Inhabited Pending := ⟨{}⟩
 
@@ -2152,6 +2236,28 @@ meta initialize pendingExt : Lean.EnvExtension Pending ← Lean.registerEnvExten
   let f := stx[1].getId
   modifyEnv fun env => pendingExt.modifyState env fun st =>
     if st.declared.contains f then st else { st with declared := st.declared.push f }
+
+/-- `cstyle_doc% x "text"`: `text` is the doc comment of `x`; of a function declared by a prototype,
+once it is defined. -/
+syntax (name := cDoc) "cstyle_doc%" ident str : command
+
+@[command_elab cDoc] meta def elabCDoc : Lean.Elab.Command.CommandElab := fun stx => do
+  let x := stx[1].getId
+  let full := (← getCurrNamespace) ++ x
+  let some text := stx[2].isStrLit? | Lean.Elab.throwUnsupportedSyntax
+  if (← getEnv).contains full then return ← addDocStringCore full text
+  let st := pendingExt.getState (← getEnv)
+  unless st.declared.contains x || st.held.any (·.1 == x) do
+    throwErrorAt stx[1] "no declaration `{x}` to document"
+  modifyEnv fun env => pendingExt.setState env { st with docs := st.docs.push (full, text) }
+
+/-- Gives the functions now defined their pending doc comments. -/
+meta def flushDocs : Lean.Elab.Command.CommandElabM Unit := do
+  let env ← getEnv
+  let st := pendingExt.getState env
+  let (ready, docs) := st.docs.partition fun (n, _) => env.contains n
+  modifyEnv fun env => pendingExt.setState env { st with docs }
+  for (n, text) in ready do addDocStringCore n text
 
 /-- `cmd`, a `def`, made `partial`. -/
 meta def makePartial (cmd : Syntax) : Syntax :=
@@ -2170,7 +2276,7 @@ meta def makePartial (cmd : Syntax) : Syntax :=
   let st := { st with declared := st.declared.erase f, held := st.held.push (f, cmds) }
   modifyEnv fun env => pendingExt.setState env st
   unless st.declared.isEmpty do return
-  modifyEnv fun env => pendingExt.setState env {}
+  modifyEnv fun env => pendingExt.setState env { docs := st.docs }
   -- Each function's other declarations (`f.cRefs`, ...), then the functions together, then the
   -- move checks.
   let declName (c : Syntax) : Name :=
@@ -2188,6 +2294,7 @@ meta def makePartial (cmd : Syntax) : Syntax :=
   for (_, cs) in st.held do
     for c in cs do
       if c.isOfKind `CStyle.cMoves then Lean.Elab.Command.elabCommand c
+  flushDocs
 
 /-- `cstyle_typed_arrays%`: declares the heap arrays of wider scalars (`typedArrays`), each a
 `ByteArray` of its elements' bytes, where the compiler reads and writes them whole
@@ -2240,9 +2347,9 @@ public instance : CHeapArray CStyle.{arr} {elem} where
 /-- `cstyle_moves% f`: checks the function `f`'s moves (CStyle.Moves). -/
 syntax (name := cMoves) "cstyle_moves%" cdecl : command
 
-@[macro cdeclCmd] meta def expandCDecl : Macro
-  | `(command| $d:cdecl) => return mkNullNode (← transDecl d)
-  | _ => Macro.throwUnsupported
+@[macro cdeclCmd] meta def expandCDecl : Macro := fun stx => do
+  let cmds ← transDecl ⟨stx[1]⟩
+  return mkNullNode (cmds.map (·.raw) ++ docCmds stx[0] (normalizeNames stx[1]))
 
 end CStyle
 

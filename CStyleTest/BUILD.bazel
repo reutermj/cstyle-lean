@@ -37,6 +37,7 @@ build_test(
     name = "basics_test",
     targets = [
         ":Basics",
+        ":Docs",
         ":Everyday",
         ":Heap",
         ":Large",
@@ -299,4 +300,32 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Docs",
+    src = "Docs.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Docs",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+# The header carries the doc comments, and C compiles it.
+cstyle_c_structs(
+    name = "docs_structs",
+    module = ":Docs",
+    module_name = "CStyleTest.Docs",
+    structs = [
+        "GridPoint",
+        "Blob.Round.Payload",
+        "Blob.Flat.Payload",
+        "Blob",
+    ],
 )
