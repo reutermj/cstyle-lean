@@ -81,7 +81,7 @@ syntax:100 (name := eNot) "!" cexpr:100 : cexpr
 syntax:100 (name := eCompl) "~" cexpr:100 : cexpr
 syntax:100 (name := eDeref) "*" cexpr:100 : cexpr
 syntax:100 (name := eAddr) "&" cexpr:100 : cexpr
-syntax:max (name := eSizeof) &"sizeof" "(" ctype ("*")? ")" : cexpr
+syntax:max (name := eSizeof) &"sizeof" "(" ctype ("*")* ")" : cexpr
 syntax:70 cexpr:70 " * " cexpr:71 : cexpr
 syntax:70 cexpr:70 " / " cexpr:71 : cexpr
 syntax:70 cexpr:70 " % " cexpr:71 : cexpr
@@ -106,7 +106,7 @@ syntax:20 (name := eCond) cexpr:21 " ? " cexpr " : " cexpr:20 : cexpr
 /-! ## Statements -/
 
 syntax cinit := atomic("{" cexpr,* "}") <|> cexpr
-syntax cdeclarator := ("*")? cname ("[" (cexpr)? "]")? (" = " cinit)?
+syntax cdeclarator := ("*")* cname ("[" (cexpr)? "]")? (" = " cinit)?
 syntax cvardecl := (&"const")? ctype cdeclarator,+
 
 syntax (name := assign) cexpr " = " cexpr : csimple
@@ -138,13 +138,15 @@ syntax (name := sSwitch) &"switch" "(" cexpr ")" "{" ccase* "}" : cstmt
 
 /-! ## Declarations -/
 
-syntax cparam := (&"const")? ctype ("*")? (cname ("[" "]")?)?
-syntax cfield := ctype ("*")? (cname)? ("[" (cexpr)? "]")? (" : " num)? ";"
+/-- A `*` in a parameter, `const` when what it points to cannot be assigned: `T *const *p`. -/
+syntax cstar := "*" (&"const")?
+syntax cparam := (&"const")? ctype (cstar)* (cname ("[" "]")?)?
+syntax cfield := ctype ("*")* (cname)? ("[" (cexpr)? "]")? (" : " num)? ";"
 syntax cenumItem := ident (" = " cexpr)?
 
-syntax (name := dFun) (&"static")? (&"inline")? ctype ("*")? ident "(" cparam,* ")" cblock : cdecl
+syntax (name := dFun) (&"static")? (&"inline")? ctype ("*")* ident "(" cparam,* ")" cblock : cdecl
 /-- A prototype, `bool is_even(uint32_t n);`: functions calling each other declare one first. -/
-syntax (name := dProto) (&"static")? (&"inline")? ctype ("*")? ident "(" cparam,* ")" ";" : cdecl
+syntax (name := dProto) (&"static")? (&"inline")? ctype ("*")* ident "(" cparam,* ")" ";" : cdecl
 syntax (name := dStruct) !(&"lean" &"union") (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 /-- `struct T;`: an incomplete struct, whose pointers are opaque handles (`CHandle`). -/
@@ -879,6 +881,8 @@ meta partial def transAlloc? (call : Syntax) : MacroM (Option Term) := do
   let args := call[2].getSepArgs
   -- The type `sizeof` names: a pointer for `sizeof(T *)`.
   let elem (t : Syntax) : MacroM Term := do
+    if t[3].getNumArgs > 1 then
+      Macro.throwErrorAt t "a pointer to a pointer is supported only as a parameter"
     if t[3].getNumArgs > 0 then `(c_ptrty% ($(← transType ⟨t[2]⟩))) else transType ⟨t[2]⟩
   let one (t : Syntax) : MacroM Term := do
     let ty ← `(c_complete% ($(← elem t)))
@@ -1775,9 +1779,37 @@ meta partial def withoutCallArgs (s : Syntax) : Syntax :=
 meta partial def callsItself (f : Name) (s : Syntax) : Bool :=
   (s.isOfKind ``eCall && s[0].getId == f) || s.getArgs.any (callsItself f)
 
+/-- The out-parameters among `params`: `T **p`, a reference to the caller's `T *`. -/
+meta def outParams (params : Array Syntax) : Array Name :=
+  params.filterMap fun p => if p[2].getNumArgs == 2 then (optional? p[3]).map (·.getId) else none
+
+/-- `s` with each out-parameter `p` read as the caller's pointer it refers to: `*p` is that
+pointer, and `p` passed on to a call is passed as `&` of it. Any other use of `p` itself is an
+error: what it refers to is never `NULL`, and cannot be kept. -/
+meta partial def outParamBody (outs : Array Name) (s : Syntax) : MacroM Syntax := do
+  let isOut (e : Syntax) := (unparen e).isOfKind ``eVar && outs.contains (unparen e)[0].getId
+  match s.getKind with
+  | ``eDeref => if isOut s[1] then return unparen s[1] else return s.setArg 1 (← outParamBody outs s[1])
+  | ``eCall =>
+    let args ← s[2].getArgs.mapM fun a => do
+      if isOut a then return Syntax.node .none ``eAddr #[mkAtomFrom a "&", unparen a]
+      else outParamBody outs a
+    return s.setArg 2 (s[2].setArgs args)
+  | ``eVar =>
+    let x := s[0].getId
+    if outs.contains x then
+      Macro.throwErrorAt s s!"`{x}` refers to the caller's pointer, which is never `NULL` and \
+        cannot be kept: use `*{x}`, or pass `{x}` on to a call"
+    return s
+  | _ => return s.setArgs (← s.getArgs.mapM (outParamBody outs))
+
 meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
   let paramNames := d[6].getSepArgs.filterMap fun p => (optional? p[3]).map (·.getId)
   let d := d.setArg 8 (renameShadowed paramNames d[8])
+  -- An out-parameter `T **p` is the caller's `T *`, which the function may assign through `*p`:
+  -- from here on it is that pointer, `p`, handed back as a reference.
+  let outs := outParams d[6].getSepArgs
+  let d := d.setArg 8 (← outParamBody outs d[8])
   let isStatic := (optional? d[0]).isSome
   let isInline := (optional? d[1]).isSome
   let name : Ident := ⟨d[4]⟩
@@ -1803,11 +1835,17 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
     match optional? p[3] with
     | some _ =>
       let x : Ident := ⟨p[3][0]⟩
+      let isOut := outs.contains x.getId
+      if isOut && p[3][1].getNumArgs > 0 then
+        Macro.throwErrorAt p "an array of pointers as a parameter is not supported"
+      -- `T *const *p`: the caller's pointer cannot be assigned.
+      if isOut && (optional? p[2][0][1]).isSome && (assignedPlain d[8]).contains x.getId then
+        Macro.throwErrorAt p[3] s!"`*{x.getId}` is `const`: it cannot be assigned"
       -- `T *p` subscripted, `p[i]`, is an array, as `T p[]` is.
-      let isArray := p[3][1].getNumArgs > 0 || (isPtr && subscripts x.getId d[8])
+      let isArray := !isOut && (p[3][1].getNumArgs > 0 || (isPtr && subscripts x.getId d[8]))
       -- A pointer used only through `x->m`, `*x` and `x[i]` takes the value; one used as a
       -- pointer, compared with `NULL`, assigned or passed on, is one.
-      let pointer := isPtr && !isArray && usesPointerValue x.getId d[8]
+      let pointer := isOut || (isPtr && !isArray && usesPointerValue x.getId d[8])
       if pointer then ptrIdx := ptrIdx.push k
       let mut ty ← if pointer then ptrType t
         else if isPtr && !isArray then `(c_valty% ($(← transType t))) else transType t
@@ -1829,7 +1867,10 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
       -- `const`, as C requires; writing through it here is an error.
       if isConst && (writtenThrough (withoutCallArgs d[8])).contains x.getId then
         Macro.throwErrorAt p[3] s!"`{x.getId}` points to `const` data: it cannot be written through"
-      if (isPtr || isArray) && through.contains x.getId && !owned && !isConst then
+      -- An out-parameter the function assigns or writes through goes back to the caller, even
+      -- `const T **p`, whose `*p` the function may point at other `const` data.
+      if isOut && (assigned.contains x.getId || through.contains x.getId) ||
+          (isPtr || isArray) && through.contains x.getId && !owned && !isConst && !isOut then
         refs := refs.push x
         refTypes := refTypes.push ty
         refIdx := refIdx.push k
@@ -2128,8 +2169,22 @@ meta def incompleteDecls (name : Ident) : MacroM (Array (TSyntax `command)) := d
 `struct Tag` if it is declared, and otherwise names the incomplete struct `Tag` (`incompleteDecls`). -/
 syntax (name := cTypedefTag) "cstyle_typedef_tag%" str ident ident : command
 
+/-- Rejects `T **` where it has no meaning: a pointer to a pointer is a parameter, a reference to
+the caller's pointer (`outParamBody`), and nothing else. -/
+meta partial def checkPointerDepth (s : Syntax) : MacroM Unit := do
+  let deep :=
+    (s.isOfKind ``cdeclarator && s[0].getNumArgs > 1) || (s.isOfKind ``cfield && s[1].getNumArgs > 1) ||
+    ((s.isOfKind ``dFun || s.isOfKind ``dProto) && s[3].getNumArgs > 1)
+  if deep then
+    Macro.throwErrorAt (if s.isOfKind ``cfield || s.isOfKind ``cdeclarator then s else s[4])
+      "a pointer to a pointer is supported only as a parameter"
+  if s.isOfKind ``cparam && s[2].getNumArgs > 2 then
+    Macro.throwErrorAt s "a parameter points to at most a pointer: `T **p`"
+  s.getArgs.forM checkPointerDepth
+
 meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := do
   let raw := normalizeNames d.raw
+  checkPointerDepth raw
   match raw.getKind with
   | ``dStruct =>
     let fields := raw[4].getArgs.map parseField

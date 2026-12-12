@@ -71,6 +71,8 @@ structure MState where
   calls. -/
   self : Name := .anonymous
   selfConsumes : Array Nat := #[]
+  /-- Out-parameters, `T **p`: the caller's pointers, handed back when the function returns. -/
+  handedBack : Array Name := #[]
 
 abbrev MoveM := StateT MState TermElabM
 
@@ -283,6 +285,15 @@ meta def checkSimple (moved : Moved) (s : Syntax) : MoveM Moved := do
   | ``preIncr => useExpr moved s[1]
   | _ => return moved
 
+/-- Checks that the function can hand back its out-parameters where it returns: none was moved. -/
+meta def handBack (moved : Moved) : MoveM Unit := do
+  for x in (← get).handedBack do
+    if let some (q, at_) := moved.find? (·.1.head? == some x) then
+      let what := if q.length == 1 then s!"`*{x}`" else s!"Part of `*{x}`"
+      throwErrorAt at_ "{what} is moved here, but `*{x}` is the caller's pointer, handed \
+        back when the function returns. Assign it a new value first, or copy from it into a \
+        `const` view instead of moving it"
+
 mutual
 
 /-- The paths moved after the statements, `none` if control does not reach their end. -/
@@ -335,7 +346,10 @@ meta partial def checkStmt (moved : Moved) (s : Syntax) : MoveM (Option Moved) :
   | ``sSimple => some <$> checkSimple moved s[0]
   | ``sExpr => some <$> useExpr moved s[0]
   | ``sReturn =>
-    if let some e := optional? s[1] then discard <| moveExpr moved e
+    let moved ← match optional? s[1] with
+      | some e => moveExpr moved e
+      | none => pure moved
+    handBack moved
     return none
   | ``sBreak =>
     modify fun st => { st with breaks := moved :: st.breaks }
@@ -393,18 +407,21 @@ end
 meta def checkMoves (d : Syntax) : CommandElabM Unit := do
   let name : Ident := ⟨d[4]⟩
   let isStatic := (optional? d[0]).isSome
+  let outs := outParams d[6].getSepArgs
   let consumed ← liftTermElabM do
     let mut vars : Std.HashMap Name MVar := {}
     for (p, k) in d[6].getSepArgs.zipIdx do
       let some _ := optional? p[3] | continue
       let x := p[3][0].getId
       let isPtr := (optional? p[2]).isSome
-      let isArray := p[3][1].getNumArgs > 0 || (isPtr && subscripts x d[8])
+      let isArray := !outs.contains x && (p[3][1].getNumArgs > 0 || (isPtr && subscripts x d[8]))
       let elemTy ← quietType p[1]
       -- A parameter used only through `->` takes the value, which owns what it holds.
       let ty := if isArray then mkApp (mkConst ``Array [0]) elemTy
         else elemTy
       let ty ← if !isArray && isPtr && usesPointerValue x d[8] then ptrTypeOf elemTy else pure ty
+      -- An out-parameter is the caller's pointer (`outParamBody`).
+      let ty ← if outs.contains x then ptrTypeOf elemTy else pure ty
       vars := vars.insert x { type := ty, isView := isPtr && (optional? p[0]).isSome, param? := some k }
     -- A pointer parameter written through but not handed back (`cRefs`, as `transFun` decided)
     -- is the function's own.
@@ -416,8 +433,10 @@ meta def checkMoves (d : Syntax) : CommandElabM Unit := do
     -- Recursive calls keep what the function keeps: iterated until that settles.
     let mut consumed := owned
     for _ in [0:4] do
-      let (_, st) ← (checkStmts [] d[8][1].getArgs).run
-        { vars, self := name.getId, selfConsumes := consumed }
+      let check := do
+        if let some moved ← checkStmts [] d[8][1].getArgs then handBack moved
+      let (_, st) ← check.run
+        { vars, self := name.getId, selfConsumes := consumed, handedBack := outs }
       let next := owned ++ st.consumed.filter (!owned.contains ·)
       if next.size == consumed.size then break
       consumed := next

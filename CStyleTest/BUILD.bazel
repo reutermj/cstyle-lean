@@ -42,6 +42,7 @@ build_test(
         ":Heap",
         ":Large",
         ":Loops",
+        ":OutParams",
         ":Pointers",
         ":Tagged",
         ":Typedefs",
@@ -310,6 +311,21 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     module = "CStyleTest.Forms",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "OutParams",
+    src = "OutParams.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.OutParams",
     public_deps = [
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",

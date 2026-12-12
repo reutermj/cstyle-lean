@@ -162,12 +162,37 @@ Interactions with the rest of this design:
   assigning it, storing it or passing it copies it.
 - **`const`** changes nothing: `const T *h` is the same handle.
 - **References** do not apply: a handle parameter is never written through, so it is passed as
-  it is, never as a reference. An out-parameter, `T **out`, is a reference to a handle, which is
-  separate work on pointers to pointers.
+  it is, never as a reference. An out-parameter, `T **out`, is a reference to a handle (see
+  "Pointers to pointers").
 - **Completing** an incomplete struct later, `struct T { ... };`, is an error rather than turning
   handles back into objects.
 - **Layout:** a struct holding handles is a struct holding pointers, as far as the parser can
   tell, so it is a Lean structure (unboxed under the fork) rather than a `struct` with C's layout.
+
+### Pointers to pointers
+
+`T **p` is a parameter only: a reference to the caller's `T *`, as `T *p` written through is a
+reference to the caller's `T`. It is how C returns an object through an out-parameter,
+`nh_status nh_claim_core(nh_device *device, nh_core **out)`, and how a list is changed through a
+link, `insert(&n->next, v)`.
+
+| C | Meaning |
+|---|---|
+| `*p`, `*p == NULL`, `(*p)->x` | the caller's pointer, whether it is `NULL`, its object's member |
+| `*p = q` | the caller's pointer now holds `q`, which moves into it |
+| `f(&q)`, `f(&n->next)` | `q` or `n->next` taken out for the call, and the pointer `f` leaves put back |
+| `g(p)`, `g` taking a `T **` | the same caller's pointer, passed on |
+| `const T **p` | the caller's view (`const T *`), which `*p = v` points at other `const` data |
+| `T *const *p` | the caller's pointer, which cannot be assigned but can be written through |
+
+`p` itself is never `NULL` and cannot be stored or returned, so `p == NULL` is an error rather than
+a test that would always be false. This is part of an API's contract: a function with an
+out-parameter requires its callers to pass a non-`NULL` pointer, and a C caller passing `NULL`
+breaks it, as in C it would crash on `*p = q`. An API whose C version checks `out == NULL` and
+returns an error code is modelled without that check. `*p` cannot be moved out (`T *n = *p;`),
+because the caller gets it back: in C both would point to one object, and here they would be two.
+A handle is copied, not moved, so `nh_core *c = *out;` is fine. A `T **` local,
+member or result, and `T ***`, have no meaning without addresses of variables, and are errors.
 
 ## Layout
 
