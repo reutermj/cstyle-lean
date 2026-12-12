@@ -72,5 +72,15 @@ static uint32_t peek() {
 
 #guard peek == 0
 
+-- A member written last and never read again is no unused variable either.
+#guard_msgs in
+static uint32_t poke() {
+  struct Large s;
+  s.m32 = 3;
+  return 1;
+}
+
+#guard poke == 1
+
 example (s : Large) (f : uint64_t → uint64_t) : (s.modify_m3 f).m9 = s.m9 := by simp
 example (s : Large) : (CStyle.CCast.cast s.storage : Large) = s := Large.cast_self _ s.wf
