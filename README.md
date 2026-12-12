@@ -288,6 +288,7 @@ int32_t total(const Node *list) {
 | `malloc(sizeof(T))`, `calloc(1, sizeof(T))` | a new `T`, all zeros |
 | `malloc(sizeof(T) * n)`, `calloc(n, sizeof(T))` | a heap array of `n` zeroed `T`s (`CHeapArray`): a `ByteArray` for `uint8_t`, `CStyle.Int8Array` over one for `char`, a `FloatArray` for `double`, and under a compiler with `ByteArray.ugetU32` (the fork) `CStyle.U32Array` and the like for the other scalars, all keeping elements unboxed; an `Array T` otherwise. `T *xs` holds it when initialized with it. `sizeof(T *)` allocates pointers. |
 | `T *xs[N]` | an array of `N` pointers, `NULL` until set |
+| `T **p` parameter | the caller's `T *`, passed `&q`: an out-parameter (see References) |
 | `T *f(...)` returning an array allocation, or what a function returning an array gives, directly or through a variable; a `T *p` parameter written `p[i]` | a heap array, `Array T`, returned or taken; `NULL` is the empty array, and `p == NULL` tests for it |
 | `p->x`, `(*p).x`, `*p` | the object's member or value; through `NULL`, zero |
 | `p->x = v`, `*p = v` | a write to the object, in place while `p` is its only reference; through `NULL`, nothing |
@@ -318,6 +319,18 @@ list, is the function's own, and the call moves it. A pointer member or element 
 the call, so the callee writes it in place. A call that writes back may be part of an expression,
 `if (!bump(p))`, `if (take(&a) && take(&b))`, `while (take(&a))`, running when C would run it,
 except in a branch of `?:`.
+
+**Out-parameters.** A `T **p` parameter is a reference to the caller's pointer, as C APIs return
+the objects they make: `int claim(Core **out)` called `claim(&c)`. The function reads it as `*p`,
+tests `*p == NULL`, assigns `*p = q` and writes through `(*p)->x`, and the call writes the pointer
+back into `c`, or into `n->next` for `insert(&n->next, v)`. `p` itself is never `NULL`, so
+`p == NULL` is an error: an API with out-parameters must require its callers to pass a non-`NULL`
+pointer, as one that tests `out == NULL` and returns an error code cannot be written. `p` cannot be
+kept either: it can only be passed on to a call taking a `T **`. `*p` cannot be moved, since it goes
+back to the caller, except for a [handle](#handles), which is copied. An out-parameter of a handle
+type, `nh_core **out`, is how a library hands out the objects it keeps. `const T **p` points the caller's view at `const` data; `T *const *p` cannot
+be assigned, but what it points to can be written. A pointer to a pointer is only a parameter:
+`T **` locals, members and results, and `T ***`, are errors.
 
 ### Handles
 
@@ -355,6 +368,7 @@ A model of the library mints handles from its own indices and keeps the state ea
 `release` does above; the handle itself carries nothing. Compiled, a handle is one `uint64_t`,
 passed and returned as C passes a pointer. Once a struct is incomplete it stays so: a later
 `struct T { ... };` is an error.
+
 
 ## How it differs from C
 
