@@ -387,15 +387,18 @@ meta def extDecls (name : Ident) (gs : Array GMember)
           (congrArg (fun s : $name => s.storage.data) ($castSelf _ $wfZero)))]
   return (before, cmds)
 
-/-- `S.cast_self : (CCast.cast x : S) = ⟨x, h⟩`: converting well-formed storage gives it back.
+/-- `S.y_ofRaw : (S.ofRaw x).y = …read x off` for storage `x` of the struct's capacity, and from
+them `S.cast_self : (CCast.cast x : S) = ⟨x, h⟩`: converting well-formed storage gives it back.
 Conversion sets each member in turn, so member `y` of the result is reached through the
 `S.y_modify_x` lemmas of the members set after it: a chain of `Eq.trans` per member, built as a
 term because `simp` took most of a struct's time doing the same for n² rewrites. -/
-meta def addCastSelf (self : Name) (gs : Array GMember) : TermElabM Unit := do
+meta def addCastSelf (self : Name) (gs : Array GMember) (cap : Nat) : TermElabM Unit := do
   let n (suffix : String) : Name := self ++ .mkSimple suffix
   let S := Lean.mkConst self
   let storageTy := (← inferType (Lean.mkConst (n "storage"))).bindingBody!
-  withLocalDeclD `x storageTy fun x => withLocalDeclD `h (mkApp (Lean.mkConst (n "WF")) x) fun h => do
+  -- `S.x_ofRaw`: converting storage of the struct's capacity reads each member from it.
+  withLocalDeclD `x storageTy fun x => do
+  withLocalDeclD `hcap (← mkEq (← mkAppM ``LawfulCStorage.capacity #[x]) (mkNatLit cap)) fun hcap => do
     let cast ← mkAppOptM ``CCast.cast #[storageTy, S, none, x]
     -- Conversion is `default |>.modify_m0 (fun _ => ...) |>.modify_m1 ...`; collect the struct
     -- before each step and its function.
@@ -408,8 +411,7 @@ meta def addCastSelf (self : Name) (gs : Array GMember) : TermElabM Unit := do
       steps := steps.push (e.appFn!.appArg!, e.appArg!)
       e := e.appFn!.appArg!
     steps := steps.reverse
-    let hcap ← mkAppM ``And.left #[h]
-    let proofs ← gs.zipIdx.mapM fun (g, i) => do
+    for (g, i) in gs.zipIdx do
       let (before, f) := steps[i]!
       let same := Lean.mkConst (n s!"{g.m.name}_modify_{g.m.name}")
       let framedTy ← inferType (Lean.mkConst (n s!"framed_{g.m.name}"))
@@ -437,7 +439,18 @@ meta def addCastSelf (self : Name) (gs : Array GMember) : TermElabM Unit := do
         if k > i then
           let (before', f') := steps[k]!
           p ← mkEqTrans (mkApp2 (Lean.mkConst (n s!"{g.m.name}_modify_{g'.m.name}")) before' f') p
-      return p
+      let get := Lean.mkConst (n g.m.name)
+      let read ← mkAppOptM ``CValue.read #[α, framedTy.appArg!, storageTy, none, x,
+        mkNatLit g.m.offset]
+      let type ← mkForallFVars #[x, hcap]
+        (← mkEq (mkApp get (mkApp (Lean.mkConst (n "ofRaw")) x)) read)
+      addDecl (.thmDecl { name := n s!"{g.m.name}_ofRaw", levelParams := [], type,
+                          value := ← mkLambdaFVars #[x, hcap] p })
+  -- `S.cast_self`: well-formed storage converts to itself.
+  withLocalDeclD `x storageTy fun x => withLocalDeclD `h (mkApp (Lean.mkConst (n "WF")) x) fun h => do
+    let cast ← mkAppOptM ``CCast.cast #[storageTy, S, none, x]
+    let hcap ← mkAppM ``And.left #[h]
+    let proofs := gs.map fun g => mkApp2 (Lean.mkConst (n s!"{g.m.name}_ofRaw")) x hcap
     let self' := mkApp2 (Lean.mkConst (n "mk")) x h
     let type ← mkForallFVars #[x, h] (← mkEq cast self')
     let value ← mkLambdaFVars #[x, h] (mkAppN (Lean.mkConst (n "ext")) (#[cast, self'] ++ proofs))
@@ -1522,6 +1535,14 @@ meta def elabTypedStruct (name : Ident) (self : Name) (layout : Layout)
   liftTermElabM do
     addTypedModifyLemmas self layout
     addTypedRawLemmas self layout cap allZero
+  -- `S.x_read`, as for structs stored as their bytes: the raw form is the copied bytes.
+  let (st, o, h) := (mkIdent `st, mkIdent `o, mkIdent `h)
+  elabCmds <| ← (xs.zip (tys.zip (vals.zip offs))).mapM fun (x, ty, v, off) =>
+    `(public theorem $(sub s!"{x.getId}_read") {σ : Type} [CStorage σ] [LawfulCStorage σ]
+        ($st : σ) ($o : Nat) ($h : $o + $(numLit (8 * size)) ≤ capacity $st) :
+        $(mkIdentFrom name (name.getId ++ x.getId)) (CValue.read $st $o : $name) =
+          ($v).read $st ($o + $off) :=
+      read_of_copied (FramedCValue.framed (α := $ty)) $sizeLit $zero rfl $st $o $off rfl $h)
   let hm := mkIdent `hm
   let allZeroAll ← if size ≤ 8 then `($(mkCIdent allZeroName) 0 $capLit)
     else `(allZero_words (σ := $wordsTy) 0 $capLit)
@@ -1787,8 +1808,39 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   else
     liftTermElabM <| addStorageExt self gs cap
     elabAll beforeCast
-    liftTermElabM <| addCastSelf self gs
+    liftTermElabM <| addCastSelf self gs cap
   if small || words then liftTermElabM <| addAboveLemma self gs (8 * size)
+  -- `S.x_read`: member `x` of a `S` read from other storage is read straight from that storage,
+  -- as C reads `s.a.x` for a member `a` of type `S`.
+  let (st, o, h) := (mkIdent `st, mkIdent `o, mkIdent `h)
+  let raw ← if small then `((CBitField.ofBits 64 (CStorage.readBits $st $o $bitsLit) : $storage))
+    else if words then `(copyBits $zero 0 $st $o ($sizeLit * 8) (($sizeLit + 7) / 8))
+    else `(ByteArray.mk ((arrayValue (inferInstance : CValue UInt8) $sizeLit).read $st $o))
+  let rawCap ← if small || words then `(rfl) else `(capacity_bytes_read $sizeLit $st $o)
+  let rawBound ← if small || words then `(Nat.le_of_ble_eq_true rfl)
+    else `(by rw [capacity_bytes_read]; decide)
+  let mut readCmds := #[]
+  for g in gs do
+    let x := g.m.name
+    let framed := sub s!"framed_{x}"
+    let fromRaw ← if small then
+        `(read_of_word $framed $bitsLit rfl
+            $(mkCIdent (.str `CStyle s!"readBit_ofBits_{backingLean}")) rfl (fun _ => rfl) $st $o
+            $(g.off) rfl $h)
+      else if words then `(read_of_copied $framed $sizeLit $zero rfl $st $o $(g.off) rfl $h)
+      else `(read_of_bytes $framed $sizeLit $st $o $(g.off) rfl $h)
+    -- A union's conversion copies the bytes once more.
+    let proof ← if union then
+        `((read_of_unionCopy $framed $unionBytes rfl $zero $raw rfl
+            $rawBound $(g.off) rfl).trans $fromRaw)
+      else `(($(sub s!"{x}_ofRaw") $raw $rawCap).trans $fromRaw)
+    let W := if small then bitsLit else numLit (8 * size)
+    readCmds := readCmds.push (← `(
+      public theorem $(sub s!"{x}_read") {σ : Type} [CStorage σ] [LawfulCStorage σ] ($st : σ)
+          ($o : Nat) ($h : $o + $W ≤ capacity $st) :
+          $(sub x) (CValue.read $st $o : $name) = ($(g.val)).read $st ($o + $(g.off)) :=
+        $proof))
+  elabAll readCmds
   structTail afterCast name self layout members typedef kw tag small size backingC storage zero
     packed extraC words spelling
 where
