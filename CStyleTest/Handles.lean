@@ -171,14 +171,12 @@ uint32_t whole(void) {
   return 0;
 }
 
-/--
-error: `nh_core` is an incomplete struct, which has no values: only a pointer to it, a handle, can be declared
----
-error: `nh_core` is an incomplete struct, which has no values: only a pointer to it, a handle, can be declared
--/
+-- A parameter keeps `make` a function: as a constant, its value (`sorry`, after the error) would
+-- be computed when a program that imports this module starts.
+/-- error: `nh_core` is an incomplete struct, which has no values: only a pointer to it, a handle, can be declared -/
 #guard_msgs in
-void make(void) {
-  nh_core *c = malloc(sizeof(nh_core));
+void make(uint32_t n) {
+  nh_core *c = malloc(n * sizeof(nh_core));
 }
 
 /-! An incomplete struct stays incomplete. -/
