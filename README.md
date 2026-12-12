@@ -442,6 +442,11 @@ For members `x` and `y` of a struct `s`:
 - For an array member `xs[N]`: `(s.modifyElem_xs i f).xs = s.xs.modify i f`, writing an element
   leaves every other member unchanged, and C's `s.xs[i]` (a read of the element's own bits) is
   `s.xs[i]!`.
+- For a member of a nested struct: C's `s.a.b` and `s.xs[i].b`, and deeper paths such as
+  `s.a.ys[j].c`, read the outer struct's storage at the sum of the offsets, and are
+  `s.a.b`, `s.xs[i]!.b` and so on. With one subscript and an integer or `bool` member, C's bounds
+  check is covered too. These rest on `T.b_read`, generated for each member `b` of each struct
+  `T`: `b` of a `T` read from other storage is read straight from that storage.
 
 ```lean
 theorem translate_zero (p : Point) : translate p 0 0 = p :=

@@ -194,6 +194,15 @@ cstyle_c_structs(
         "Grid",
         "Person",
         "Huge",
+        "Dot",
+        "Box",
+        "Bins",
+        "Mode",
+        "Cell",
+        "Pane",
+        "Blob",
+        "Layer",
+        "Archive",
     ],
 )
 

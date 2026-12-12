@@ -1562,6 +1562,113 @@ where
     let some last := ts.back? | `(False)
     ts.pop.foldrM (fun t acc => `($t ∨ $acc)) last
 
+/-- A path into a struct through a nested struct, as `walk` folds it into one read: where it ends,
+the read's offset, the subscripts and their bounds, the value Lean reads it as, and the rewrites
+from that value to the read. -/
+structure PathLemma where
+  name : String
+  /-- The struct's own member it goes through. -/
+  top : String
+  /-- The nested struct whose member `member` is; `none` for the struct's own members. -/
+  owner : Option Name := none
+  /-- `T.xs_size` for the array the last subscript is into. -/
+  size? : Option Ident := none
+  member : Member
+  isElement : Bool
+  offset : Nat
+  /-- Each subscript: its variable, the element's bits, and the array's length. -/
+  subs : Array (Ident × Nat × Nat)
+  rhs : Term
+  rewrites : Array Term
+  /-- Field steps past the struct's own member. -/
+  depth : Nat
+  /-- In a typed struct, whose array members are fixed arrays rather than `Array`s. -/
+  inTyped : Bool
+
+/-- `S.read_a_b`, `S.read_xs_elem_b`, and so on for deeper paths: C's read of a member of a
+nested struct (or of an element of an array in one) is a single read of `S`'s storage at the sum
+of the offsets. Each lemma rewrites that read to the member of the member, through the inner
+structs' `T.x_read` and `arrayValue_getElem_bits`. A path with one subscript also gets a
+`_checked` form, with C's bounds check, when its member is an integer or `bool`, whose zero
+reads as `default`. -/
+meta def pathReadLemmas (env : Environment) (name : Ident) (layout : Layout) (capLit : NumLit) :
+    CommandElabM (Array (TSyntax `command)) := do
+  let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
+  let s := mkIdent `s
+  let idx (k : Nat) : Ident :=
+    mkIdent (.mkSimple (#["i", "j", "k", "l"][k]?.getD s!"i{k}"))
+  let hIdx (k : Nat) : Ident := mkIdent (.mkSimple s!"h{(idx k).getId}")
+  -- Paths are expanded breadth first; each pass extends the last ones by one step.
+  let mut todo : Array PathLemma ← layout.members.mapM fun m =>
+    return { name := m.name, top := m.name, member := m, isElement := false, offset := m.offset,
+             subs := #[], rhs := ← `($(sub m.name) $s), rewrites := #[], depth := 0,
+             inTyped := false }
+  let mut done : Array PathLemma := #[]
+  while !todo.isEmpty do
+    let mut next := #[]
+    for p in todo do
+      match p.member.count, p.isElement with
+      | some n, false =>
+        -- A typed struct's array member is a fixed array, which `walk` reads as an `Array`.
+        if p.inTyped then continue
+        let k := p.subs.size
+        let i := idx k
+        next := next.push { p with
+          name := p.name ++ "_elem", isElement := true,
+          subs := p.subs.push (i, p.member.bits, n), rhs := ← `(($(p.rhs))[$i]!),
+          size? := some <| match p.owner with
+            | some t => mkCIdent (t ++ .mkSimple s!"{p.member.name}_size")
+            | none => sub s!"{p.member.name}_size",
+          rewrites := p.rewrites.push
+            (← `(arrayValue_getElem_bits _ _ _ _ _ $(hIdx k) $(numLit p.member.bits) rfl)) }
+      | _, _ =>
+        let some inner := getLayout? env p.member.type | continue
+        for m in inner.members do
+          let get := mkCIdent (p.member.type ++ .mkSimple m.name)
+          next := next.push { p with
+            name := p.name ++ "_" ++ m.name, owner := some p.member.type, member := m,
+            isElement := false,
+            offset := p.offset + m.offset, rhs := ← `($get $(p.rhs)),
+            rewrites := p.rewrites.push (mkCIdent (p.member.type ++ .mkSimple s!"{m.name}_read")),
+            depth := p.depth + 1, inTyped := inner.isTyped }
+    done := done ++ next.filter (·.depth ≥ 1)
+    todo := next
+  let mut cmds := #[]
+  for p in done do
+    if p.inTyped && p.member.count.isSome && !p.isElement then continue
+    -- The offset as `walk` builds it and `simp` leaves it: `0 + i * b` becomes `i * b`.
+    let dyn ← p.subs.mapM fun (i, b, _) => `($i * $(numLit b))
+    let offset ← if p.offset == 0 && !dyn.isEmpty then
+        dyn[1:].foldlM (fun acc t => `($acc + $t)) dyn[0]!
+      else dyn.foldlM (fun acc t => `($acc + $t)) (numLit p.offset)
+    let read ← `(($(← memberValue p.member p.isElement)).read ($s).storage $offset)
+    let binders ← p.subs.zipIdx.mapM fun ((i, _, n), k) =>
+      `(Lean.Parser.Term.bracketedBinderF| ($(hIdx k) : $i < $(numLit n)))
+    let idxBinders ← p.subs.mapM fun (i, _, _) => `(Lean.Parser.Term.bracketedBinderF| ($i : Nat))
+    let thmName := sub s!"read_{p.name}"
+    cmds := cmds.push (← `(
+      @[simp] public theorem $thmName ($s : $name) $idxBinders* $binders* : $read = $(p.rhs) := by
+        have : capacity ($s).storage = $capLit := ($s).wf.1
+        unfold $(sub p.top):ident
+        rw [$[$(p.rewrites):term],*]
+        all_goals first | omega | (congr 1 <;> omega)))
+    -- With C's bounds check: past the end it reads zero, which is the member's `default`.
+    if let (#[(i, _, n)], some size) := (p.subs, p.size?) then
+      if (p.member.count.isNone || p.isElement) && !p.member.isBitField &&
+          isInteger p.member.type then
+        cmds := cmds.push (← `(
+          @[simp] public theorem $(sub s!"read_{p.name}_checked") ($s : $name) ($i : Nat) :
+              (if $i < $(numLit n) then $read else default) = $(p.rhs) := by
+            split
+            · exact $thmName $s $i ‹_›
+            · rw [getElem!_neg _ _ (by rw [$size:ident]; assumption)]
+              all_goals first | rfl | decide))
+  return cmds
+where
+  /-- A fixed-width integer or `bool`, whose zero the kernel decides is `default`. -/
+  isInteger (n : Name) : Bool :=
+    (scalarOfName? (resolveType env n)).any (· ∉ ["float", "double", "size_t", "ssize_t"])
+
 /-- The struct's definitions and proofs. -/
 meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     (typedef : Option (Option Ident) := none) (union := false) (cTag : Option String := none)
@@ -1819,6 +1926,8 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   let rawCap ← if small || words then `(rfl) else `(capacity_bytes_read $sizeLit $st $o)
   let rawBound ← if small || words then `(Nat.le_of_ble_eq_true rfl)
     else `(by rw [capacity_bytes_read]; decide)
+  let zeroBound ← if small || words then `(Nat.le_of_ble_eq_true rfl)
+    else `(by rw [capacity_zeroBytes]; decide)
   let mut readCmds := #[]
   for g in gs do
     let x := g.m.name
@@ -1831,7 +1940,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
       else `(read_of_bytes $framed $sizeLit $st $o $(g.off) rfl $h)
     -- A union's conversion copies the bytes once more.
     let proof ← if union then
-        `((read_of_unionCopy $framed $unionBytes rfl $zero $raw rfl
+        `((read_of_unionCopy $framed $unionBytes rfl $zero $raw $zeroBound
             $rawBound $(g.off) rfl).trans $fromRaw)
       else `(($(sub s!"{x}_ofRaw") $raw $rawCap).trans $fromRaw)
     let W := if small then bitsLit else numLit (8 * size)
@@ -1841,6 +1950,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
           $(sub x) (CValue.read $st $o : $name) = ($(g.val)).read $st ($o + $(g.off)) :=
         $proof))
   elabAll readCmds
+  elabAll (← pathReadLemmas (← getEnv) name layout capLit)
   structTail afterCast name self layout members typedef kw tag small size backingC storage zero
     packed extraC words spelling
 where
