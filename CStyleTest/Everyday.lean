@@ -114,6 +114,74 @@ theorem sample_y_eq (s : Samples) (i : uint32_t) :
     sample_y s i = (s.ys : Array Int32)[i.toNat]! := by
   simp [sample_y]
 
+-- C reads a member of a nested struct, `s.a.b` or `s.xs[i].b`, from the outer struct's storage at
+-- the sum of the offsets; proofs see it as the member of the member. Each way a struct is stored
+-- nests: in a word (`Dot`), as a Lean structure (`Box`, `Pane`), in words (`Bins`, the union
+-- `Cell`), and in bytes (`Blob`).
+struct Dot { int32_t x; int32_t y; };
+struct Box { int32_t x; int32_t y; int32_t w; int32_t h; };
+struct Bins { uint16_t bins[8]; };
+struct Mode { uint8_t kind : 3; bool on : 1; };
+union Cell { uint64_t raw; uint32_t halves[2]; int32_t low; };
+struct Pane { struct Box box; struct Dot dot; };
+struct Blob { uint8_t data[300]; uint32_t tag; };
+
+struct Layer {
+  uint32_t count;
+  struct Dot dots[4];
+  struct Box boxes[2];
+  struct Bins hist;
+  struct Mode mode;
+  union Cell cell;
+  struct Pane holder;
+  struct Bins hists[2];
+};
+
+struct Archive {
+  uint8_t version;
+  struct Blob blob;
+};
+
+static int32_t dot_x(struct Layer l, uint32_t i) { return l.dots[i].x; }
+static int32_t box_h(struct Layer l, uint32_t i) { return l.boxes[i].h; }
+static uint16_t hist_bin(struct Layer l, uint32_t i) { return l.hist.bins[i]; }
+static bool mode_on(struct Layer l) { return l.mode.on; }
+static uint8_t mode_kind(struct Layer l) { return l.mode.kind; }
+static int32_t cell_low(struct Layer l) { return l.cell.low; }
+static uint32_t cell_half(struct Layer l, uint32_t i) { return l.cell.halves[i]; }
+static int32_t holder_w(struct Layer l) { return l.holder.box.w; }
+static int32_t holder_y(struct Layer l) { return l.holder.dot.y; }
+static struct Box holder_box(struct Layer l) { return l.holder.box; }
+static uint16_t hists_bin(struct Layer l, uint32_t i, uint32_t j) { return l.hists[i].bins[j]; }
+static uint32_t blob_tag(struct Archive a) { return a.blob.tag; }
+static uint8_t blob_byte(struct Archive a, uint32_t i) { return a.blob.data[i]; }
+
+theorem dot_x_eq (l : Layer) (i : uint32_t) : dot_x l i = ((l.dots : Array Dot)[i.toNat]!).x := by
+  simp [dot_x]
+theorem box_h_eq (l : Layer) (i : uint32_t) : box_h l i = ((l.boxes : Array Box)[i.toNat]!).h := by
+  simp [box_h]
+theorem hist_bin_eq (l : Layer) (i : uint32_t) :
+    hist_bin l i = (l.hist.bins : Array UInt16)[i.toNat]! := by
+  simp [hist_bin]
+theorem mode_on_eq (l : Layer) : mode_on l = l.mode.on := by simp [mode_on]
+theorem mode_kind_eq (l : Layer) : mode_kind l = l.mode.kind := by simp [mode_kind]
+theorem cell_low_eq (l : Layer) : cell_low l = l.cell.low := by simp [cell_low]
+theorem cell_half_eq (l : Layer) (i : uint32_t) :
+    cell_half l i = (l.cell.halves : Array UInt32)[i.toNat]! := by
+  simp [cell_half]
+theorem holder_w_eq (l : Layer) : holder_w l = l.holder.box.w := by simp [holder_w]
+theorem holder_y_eq (l : Layer) : holder_y l = l.holder.dot.y := by simp [holder_y]
+theorem holder_box_eq (l : Layer) : holder_box l = l.holder.box := by simp [holder_box]
+-- Two subscripts have no checked form: past the end of the outer array the inner read is not
+-- `default`. With the bounds known, the read is the element of the element.
+theorem hists_bin_eq (l : Layer) (i j : uint32_t) (hi : i.toNat < 2) (hj : j.toNat < 8) :
+    hists_bin l i j = (((l.hists : Array Bins)[i.toNat]!).bins : Array UInt16)[j.toNat]! := by
+  simp [hists_bin, hi, hj]
+theorem blob_tag_eq (a : Archive) : blob_tag a = a.blob.tag := by simp [blob_tag]
+theorem blob_byte_eq (a : Archive) (i : uint32_t) :
+    blob_byte a i = (a.blob.data : Array UInt8)[i.toNat]! := by
+  simp [blob_byte]
+
 #guard c!((uint8_t)-1) == 255
 
 -- Every member type reads back what was written, so every struct gets extensionality and nests.

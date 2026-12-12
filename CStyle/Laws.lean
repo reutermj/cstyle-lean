@@ -2464,11 +2464,10 @@ theorem read_of_bytes {c : CValue α} (hc : c.Framed) (n : Nat) (st : σ) (o m :
 /-- A member of a union reads the same from the bytes the union's conversion copies as from the
 storage they were copied from. -/
 theorem read_of_unionCopy {c : CValue α} (hc : c.Framed) (k : Nat) (hk : Nat.ble 1 k = true)
-    (z R : ρ) (hz : Nat.ble (k * 8) (capacity z) = true) (hR : k * 8 ≤ capacity R) (m : Nat)
+    (z R : ρ) (hz : k * 8 ≤ capacity z) (hR : k * 8 ≤ capacity R) (m : Nat)
     (hm : Nat.ble (m + c.bits) (k * 8) = true) :
     c.read ((arrayValue (inferInstance : CValue UInt8) k).write z 0
       ((arrayValue (inferInstance : CValue UInt8) k).read R 0)) m = c.read R m := by
-  have hz := Nat.le_of_ble_eq_true hz
   have ha := arrayValue_framed (inferInstance : CValue UInt8) FramedCValue.framed k
     (Nat.le_of_ble_eq_true hk)
   have hcanon : (arrayValue (inferInstance : CValue UInt8) k).write R 0
