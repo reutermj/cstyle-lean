@@ -386,6 +386,9 @@ For members `x` and `y` of a struct `s`:
   declared length). A bit field reads back `f s.x` truncated to its width, as in C.
 - `s.xs.size = N` for an array member `xs[N]`.
 - `S.ext` and `S.ext_iff`: structs with equal members are equal.
+- For an array member `xs[N]`: `(s.modifyElem_xs i f).xs = s.xs.modify i f`, writing an element
+  leaves every other member unchanged, and C's `s.xs[i]` (a read of the element's own bits) is
+  `s.xs[i]!`.
 
 ```lean
 theorem translate_zero (p : Point) : translate p 0 0 = p :=

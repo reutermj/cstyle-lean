@@ -1715,6 +1715,59 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     addSelfLemmas self gs cap
     -- A union's members overlap, so writing one changes the others.
     unless union do addDisjointLemmas self gs cap
+  -- Writing one element of an array member, `modifyElem_x`: it changes that element of `x` as
+  -- `Array.modify` would, and (outside unions) no other member. Few structs have arrays, so these
+  -- are elaborated rather than built as terms.
+  let mut elemCmds := #[]
+  for g in gs do
+    let some _ := g.m.count | continue
+    let x := g.m.name
+    let get := sub x
+    let modifyElem := sub s!"modifyElem_{x}"
+    let ebits := sub s!"ebits_{x}"
+    let size := sub s!"{x}_size"
+    let elem ← typeTerm g.m.type
+    -- The element's offset as simp leaves the compiled read: `0 + i * eb` becomes `i * eb`.
+    let at_ ← if g.m.offset == 0 then `(i * $(g.eb)) else `($(g.off) + i * $(g.eb))
+    let getElem ← `(by
+      have h := arrayValue_getElem! $(g.ev) $(numLit g.m.count.get!) s.storage $(g.off) i ‹_›
+      try simp only [Nat.zero_add] at h
+      exact h.symm)
+    -- C's `s.x[i]` reads the element's bits directly; proofs see it as an element of `s.x`.
+    elemCmds := elemCmds.push (← `(
+      @[simp] public theorem $(sub s!"read_{x}_elem") (s : $name) (i : Nat) (hi : i < $(numLit g.m.count.get!)) :
+          ($(g.ev)).read s.storage $at_ = ($get s)[i]! :=
+        $getElem))
+    -- The read as C does it, with its bounds check: past the end it reads zero.
+    elemCmds := elemCmds.push (← `(
+      @[simp] public theorem $(sub s!"read_{x}_elem_checked") (s : $name) (i : Nat) :
+          (if i < $(numLit g.m.count.get!) then ($(g.ev)).read s.storage $at_
+            else default) = ($get s)[i]! := by
+        split
+        · exact $getElem
+        · rw [getElem!_neg _ _ (by rw [$size:ident]; assumption)] <;> rfl))
+    elemCmds := elemCmds.push (← `(
+      @[simp] public theorem $(sub s!"{x}_modifyElem_{x}") (s : $name) (i : Nat) (f : $elem → $elem) :
+          $get ($modifyElem s i f) = ($get s).modify i f := by
+        unfold $modifyElem:ident
+        split
+        · exact arrayValue_read_writeElem _ FramedCValue.framed LawfulCValue.roundTrip _ _ _ _ ‹_› f
+            (arr_bnd s.wf.1 $ebits:ident rfl)
+        · exact (modify_of_not_lt _ _ _ (by rw [$size:ident]; assumption)).symm))
+    if union then continue
+    for gy in gs do
+      if gy.m.name == x then continue
+      let y := gy.m.name
+      elemCmds := elemCmds.push (← `(
+        @[simp] public theorem $(sub s!"{y}_modifyElem_{x}") (s : $name) (i : Nat) (f : $elem → $elem) :
+            $(sub y) ($modifyElem s i f) = $(sub y) s := by
+          unfold $modifyElem:ident
+          split
+          · exact read_writeElem_disjoint FramedCValue.framed $(sub s!"framed_{y}"):ident _ _ _ _ _ ‹_› _
+              (by (try simp only [$ebits:ident, $(sub s!"bits_{y}"):ident]); decide)
+              (arr_bnd s.wf.1 $ebits:ident rfl) (bnd s.wf.1 $(sub s!"bits_{y}"):ident rfl)
+          · rfl))
+  elabAll elemCmds
   let (beforeCast, afterCast) ← extDecls name gs wfZero small sizeLit bitsLit backingLean
     (if words then some (wordsTy, capLit) else none)
   if union then
