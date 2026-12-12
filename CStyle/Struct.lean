@@ -1833,6 +1833,14 @@ meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array 
 
 @[command_elab cdeclCmd] meta def elabCStructCmd : CommandElab := fun stx => do
   let d := normalizeNames stx[0]
+  -- C completes a struct declared without members; here its pointers are already handles.
+  let names := if d.isOfKind ``dStruct then #[d[2]]
+    else if d.isOfKind ``dTypedefStruct then #[d[7]] ++ (optional? d[3]).toArray else #[]
+  for x in names do
+    let some n ← (try some <$> liftCoreM (resolveGlobalConstNoOverload x) catch _ => pure none)
+      | continue
+    if (← liftTermElabM (incompleteType? (mkConst n))).isSome then
+      throwErrorAt x "`{x.getId}` was declared incomplete, so pointers to it are handles: it cannot be given members"
   if d.isOfKind ``dStruct then
     elabCStruct ⟨d[2]⟩ (firstAtom? d[0] == some "packed") (d[4].getArgs.map parseField)
       (union := firstAtom? d[1] == some "union")
@@ -1927,6 +1935,12 @@ meta def pointee? (e : Expr) : TermElabM (Option Expr) := do
   ptrTarget? (← inferType e)
 
 meta def isPointer (e : Expr) : TermElabM Bool := return (← pointee? e).isSome
+
+/-- Fails if `e` is a handle (`CHandle`), which has no object behind it to read or write. -/
+meta def checkNotHandle (e : Expr) : TermElabM Unit := do
+  let ty ← instantiateMVars (← inferType e)
+  if ← isHandle ty then
+    throwError "`{e}` is a pointer to an incomplete struct, a handle: it cannot be dereferenced or subscripted"
 
 /-! ## Fixed arrays
 
@@ -2196,6 +2210,7 @@ meta def isCArrayParam (e : Expr) : TermElabM Bool := do
 meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr := do
   if steps.isEmpty then return base
   let s ← exprToSyntax base
+  if steps matches .deref :: _ | .index _ :: _ then checkNotHandle base
   match steps with
   | .deref :: rest =>
     -- A reference is already the value; a pointer's object is read, zero for `NULL`.
@@ -2238,6 +2253,7 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
   let s ← exprToSyntax base
   if steps.isEmpty then
     return (← elabTermEnsuringType (← `($g $s)) ty).headBeta
+  if steps matches .deref :: _ | .index _ :: _ then checkNotHandle base
   if let .deref :: rest := steps then
     -- A write through a pointer updates its object, and does nothing to `NULL`.
     if let some α := ← pointee? base then

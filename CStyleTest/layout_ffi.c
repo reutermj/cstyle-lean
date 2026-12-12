@@ -28,3 +28,8 @@ lean_obj_res c_track(b_lean_obj_arg raw) {
   t.p.x = -1.0;
   return Tracker_to_lean(t);
 }
+
+// A handle is its identity, as a C library's pointer to an incomplete struct is an address.
+uint64_t c_next_core(uint64_t core) {
+  return core + 1;
+}
