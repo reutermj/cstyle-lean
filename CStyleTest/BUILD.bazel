@@ -29,7 +29,10 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
-    deps = [":Basics"],
+    deps = [
+        ":Basics",
+        ":Handles",
+    ],
 )
 
 # The `#guard`s and theorems run while Lean compiles the module.

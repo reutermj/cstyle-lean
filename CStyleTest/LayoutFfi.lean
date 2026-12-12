@@ -2,6 +2,7 @@ module
 
 public import CStyle
 import CStyleTest.Basics
+import CStyleTest.Handles
 
 /-! Structs with C's layout passed to C code that reads and writes them as C structs. -/
 
@@ -10,10 +11,8 @@ import CStyleTest.Basics
 @[extern "c_kick"] opaque cKick (p : @& Particle) : Particle
 @[extern "c_track"] opaque cTrack (t : @& Tracker) : Tracker
 
-typedef struct ffi_core ffi_core;
-
 -- A handle crosses as a pointer-sized integer, its identity.
-@[extern "c_next_core"] opaque cNextCore : ffi_core.«*» → ffi_core.«*»
+@[extern "c_next_core"] opaque cNextCore : nh_core.«*» → nh_core.«*»
 
 public def main : IO UInt32 := do
   let h := cBumpVersion (make_header 513)
