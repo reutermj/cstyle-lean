@@ -1068,12 +1068,15 @@ meta def transUpdateParts (lv : TSyntax `cexpr) (g : Term → MacroM Term) :
   let (base, steps) ← transPath lv
   unless base.raw.isIdent do Macro.throwErrorAt lv "expression is not assignable"
   let root : Ident := ⟨base.raw⟩
-  -- `p.x.y` is one identifier token: the variable `p`, then members.
-  let (root, steps) ← match root.getId.components with
+  -- `p.x.y` is one identifier token: the variable `p`, then members. Each part keeps its own source
+  -- position, so the unused-variable linter counts the read of `p` as a use.
+  -- A hygienic name is one variable; splitting it would erase its macro scopes.
+  let parts := if root.getId.hasMacroScopes then [root.raw] else root.raw.identComponents
+  let (root, steps) ← match parts with
     | [_] => pure (root, steps)
     | r :: fields =>
-      let fieldSteps ← fields.toArray.mapM fun f => `(cpathStep| . $(mkIdentFrom root f):ident)
-      pure (mkIdentFrom root r, fieldSteps ++ steps)
+      let fieldSteps ← fields.toArray.mapM fun f => `(cpathStep| . $(⟨f⟩):ident)
+      pure (⟨r⟩, fieldSteps ++ steps)
     | [] => Macro.throwUnsupported
   if steps.isEmpty then
     return (root, ← g root)
