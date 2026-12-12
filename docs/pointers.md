@@ -137,6 +137,38 @@ References are unchanged: a `T *p` or `T a[]` parameter that the function writes
 `&v`, `&s.points[i]` or an array. A pointer passed where a reference is expected passes the
 object it points to: the callee's writes land in the object, in place when it is unique.
 
+### Handles
+
+A pointer to an incomplete struct, `struct T;` or `typedef struct T T;` with no members given, is
+an opaque handle: what a C library gives its callers for objects it owns (`nh_core *`), which they
+keep, compare and pass back, and which the library looks up. As a heap object such a pointer would
+not work: assigning it moves it, so `*out = <a core the library holds>` takes the core out of the
+library, or with `const` gives a snapshot; there is no identity, so `a != b` has no meaning; and
+`release(c)` cannot find "the same" core.
+
+So a handle is an identity, not an object: `T.«*»` holds `id : uintptr_t`, with `NULL` as 0. It is
+copied freely and never moved (it owns nothing), compares with `==`, and cannot be dereferenced.
+`T` itself has no values, so `T v;` and `malloc(sizeof(T))` are errors, as in C. Handles are minted
+by a cast, `(T *)(uintptr_t)n`, the usual C idiom, and `(uintptr_t)h` gives the identity back.
+
+A model of the library keeps the map from handle to state itself (`host->cores[id - 1]`). Compiled,
+a handle is a pointer-sized integer, which is how C passes the pointer. An implementation in C can
+use real pointers as handles; relating its pointers to the model's identities is part of showing
+that it refines the model, which waits for the implementation's own state to be modelled.
+
+Interactions with the rest of this design:
+
+- **Moves** do not apply: a handle owns nothing (`owns` in CStyle.Moves is false for it), so
+  assigning it, storing it or passing it copies it.
+- **`const`** changes nothing: `const T *h` is the same handle.
+- **References** do not apply: a handle parameter is never written through, so it is passed as
+  it is, never as a reference. An out-parameter, `T **out`, is a reference to a handle, which is
+  separate work on pointers to pointers.
+- **Completing** an incomplete struct later, `struct T { ... };`, is an error rather than turning
+  handles back into objects.
+- **Layout:** a struct holding handles is a struct holding pointers, as far as the parser can
+  tell, so it is a Lean structure (unboxed under the fork) rather than a `struct` with C's layout.
+
 ## Layout
 
 A struct keeps C's layout whether or not it has pointer members. A pointer member is 8 bytes at
@@ -172,7 +204,7 @@ Each waits for a program that needs it:
   through `p` into nodes that `head` owns. The way to write it is recursion with a reference,
   `void bump(Node *n) { if (n != NULL) { n->value++; bump(n->next); } }`, which needs recursion
   in CStyle.
-- **Pointer arithmetic,** pointer comparison other than with `NULL`, pointers to stack variables
+- **Pointer arithmetic,** pointer comparison other than with `NULL` (except between handles), pointers to stack variables
   outside call arguments, `realloc` and `free`.
 
 ## What goes away

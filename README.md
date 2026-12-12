@@ -293,6 +293,7 @@ int32_t total(const Node *list) {
 | `p->x = v`, `*p = v` | a write to the object, in place while `p` is its only reference; through `NULL`, nothing |
 | `p == NULL`, `p != NULL`, `if (p)` | whether there is an object |
 | A struct with a pointer, or a heap array member `T xs[]` | a Lean structure; under a compiler with `[unboxed_struct]` holding objects (the fork), a value with C's layout whose pointer members it owns. Its heap objects, `T.«*»`, are Lean constructor objects. |
+| `struct T;`, or `typedef struct T T;` with no `struct T {...}` before it; `T *h` | an incomplete struct, and a handle to one: see [Handles](#handles) |
 | `free`, `realloc`, `malloc(16)` | errors |
 
 **Moves.** Assigning a pointer, passing it to a function that keeps it, or returning it moves it:
@@ -318,10 +319,48 @@ the call, so the callee writes it in place. A call that writes back may be part 
 `if (!bump(p))`, `if (take(&a) && take(&b))`, `while (take(&a))`, running when C would run it,
 except in a branch of `?:`.
 
+### Handles
+
+A C library hands out pointers to objects it keeps, of a struct type its callers never see
+complete: `typedef struct nh_core nh_core;` and `nh_core *claim(nh_host *host);`. Callers keep the
+pointers, compare them and pass them back, and the library finds the object each stands for. In
+CStyle a pointer to an incomplete struct is such a handle: an identity, with no object behind it.
+
+```lean
+typedef struct nh_core nh_core;
+
+nh_core *core_handle(uint32_t i) {
+  return (nh_core *)(uintptr_t)(i + 1);
+}
+
+bool release(host *h, nh_core *c) {
+  uintptr_t id = (uintptr_t)c;
+  if (id == 0 || id > (uintptr_t)h->num_cores) return false;
+  h->cores[id - 1].claimed = false;
+  return true;
+}
+```
+
+| C | Lean |
+|---|---|
+| `struct T;`, `typedef struct T T;` | `T`, a type with no values, and `T.«*»`, a structure holding `id : uintptr_t` (`CHandle`) |
+| `T *h` | a handle: copied freely, never moved; in a struct, an array, a parameter or a result |
+| `NULL` | the handle whose `id` is 0 |
+| `a == b`, `a != b`, `h == NULL`, `if (h)` | whether two handles are the same (`DecidableEq`) |
+| `(T *)n`, with `n` a `uintptr_t` | the handle whose `id` is `n` |
+| `(uintptr_t)h` | its `id` |
+| `h->x`, `*h`, `h[i]`, `malloc(sizeof(T))`, `T v;` | errors: there is no object |
+
+A model of the library mints handles from its own indices and keeps the state each stands for, as
+`release` does above; the handle itself carries nothing. Compiled, a handle is one `uint64_t`,
+passed and returned as C passes a pointer. Once a struct is incomplete it stays so: a later
+`struct T { ... };` is an error.
+
 ## How it differs from C
 
 - **Memory is Lean's** ([Pointers](#pointers)). There is no `free`; assigning a pointer moves it;
-  there is no pointer arithmetic, and pointers compare only with `NULL`. Shared mutable state,
+  there is no pointer arithmetic, and pointers compare only with `NULL`, except
+  [handles](#handles), which compare with each other. Shared mutable state,
   cycles, and writing through a cursor into a structure another pointer owns are not supported. A
   call passing references must be a statement, an assignment, an initializer or a `return`.
   Arrays are passed by reference, as in C; one passed on to another call counts as written.
