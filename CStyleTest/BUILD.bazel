@@ -40,6 +40,7 @@ build_test(
         ":Everyday",
         ":Handles",
         ":Heap",
+        ":Imports",
         ":Large",
         ":Loops",
         ":OutParams",
@@ -326,6 +327,49 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     module = "CStyleTest.OutParams",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Imports",
+    src = "Imports.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+        ":Basics",
+        ":Handles",
+        ":ImportsA",
+        ":ImportsB",
+    ],
+    module = "CStyleTest.Imports",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "ImportsA",
+    src = "ImportsA.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.ImportsA",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "ImportsB",
+    src = "ImportsB.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.ImportsB",
     public_deps = [
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",

@@ -1156,14 +1156,14 @@ meta def structTail (cmds : Array (TSyntax `command)) (name : Ident) (self : Nam
     let (null, mk) := (sub `null, sub `mk)
     cmds := cmds ++ #[
       ← `(public inductive $ptr where | $(mkIdent `null):ident | $(mkIdent `mk):ident ($v : $name)),
-      ← `(public instance : Inhabited $ptr := ⟨$null⟩),
+      ← `(public instance $(sub `instInhabited):ident : Inhabited $ptr := ⟨$null⟩),
       ← `(@[expose, inline, simp] public def $(sub `isSome) (p : $ptr) : Bool :=
             match p with | $null:ident => false | $mk:ident _ => true),
       ← `(@[expose, inline, simp] public def $(sub `get) (p : $ptr) : $name :=
             match p with | $null:ident => default | $mk:ident $v => $v),
       ← `(@[expose, inline] public def $(sub `modify) (p : $ptr) (g : $name → $name) : $ptr :=
             match p with | $null:ident => $null | $mk:ident $v => $mk (g $v)),
-      ← `(public instance : CPtr $ptr $name :=
+      ← `(public instance $(sub `instCPtr):ident : CPtr $ptr $name :=
             ⟨$null, $(sub `isSome), $(sub `get), $(sub `modify), $mk⟩)]
   -- How C may spell the type: by its tag with the keyword, by a typedef name without.
   if spelling then

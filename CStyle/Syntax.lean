@@ -1958,12 +1958,14 @@ members, one allocation as C's is (an `Option T` would be two, the option's and 
 meta def ptrDecls (_name ptr : Ident) (members : Array (Ident × Term)) :
     MacroM (Array (TSyntax `command)) := do
   let binders ← members.mapM fun (x, ty) => `(Lean.Parser.Term.bracketedBinderF| ($x : $ty))
-  -- The constructors' names are the pointer type's own, not hygienic ones.
+  let sub (s : Name) : Ident := mkIdentFrom ptr (ptr.getId ++ s)
+  -- The constructors' names are the pointer type's own, not hygienic ones. The instance is named
+  -- as `incompleteDecls`'s are: Lean's name for it would end in `«*»` and clash between modules.
   return #[
     ← `(command| public inductive $ptr where
           | $(mkIdent `null):ident
           | $(mkIdent `mk):ident $binders* deriving Repr, BEq),
-    ← `(command| public instance : Inhabited $ptr := ⟨$(mkIdentFrom ptr (ptr.getId ++ `null))⟩)]
+    ← `(command| public instance $(sub `instInhabited):ident : Inhabited $ptr := ⟨$(sub `null)⟩)]
 
 /-- The pointer operations of `T.«*»` (`CPtr`), once `T` is declared. -/
 meta def ptrOps (name ptr : Ident) (members : Array (Ident × Term)) :
@@ -1983,7 +1985,7 @@ meta def ptrOps (name ptr : Ident) (members : Array (Ident × Term)) :
           | $null:ident => $null
           | $mk:ident $xs* => let $s:ident := g ⟨$xs,*⟩; $mk $fieldsOf*),
     ← `(command| @[expose, inline] public def $(sub `new) ($s : $name) : $ptr := $mk $fieldsOf*),
-    ← `(command| public instance : CPtr $ptr $name :=
+    ← `(command| public instance $(sub `instCPtr):ident : CPtr $ptr $name :=
           ⟨$null, $(sub `isSome), $(sub `get), $(sub `modify), $(sub `new)⟩)]
 
 /-- Whether a struct with these members owns heap memory: a pointer, or a heap array `T xs[]`. -/
