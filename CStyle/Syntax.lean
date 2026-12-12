@@ -74,6 +74,8 @@ syntax:max (name := eCompound) "(" ctype ")" "{" cfieldInit,* "}" : cexpr
 nested initializer. -/
 syntax:max (name := eBraceList) "{" cexpr,+ "}" : cexpr
 syntax:100 (name := eCast) "(" ctype ")" cexpr:100 : cexpr
+/-- `(T *)n`: a cast to a pointer, which makes a handle (`CHandle`) from its identity. -/
+syntax:100 (name := ePtrCast) "(" (&"const")? ctype "*" ")" cexpr:100 : cexpr
 syntax:100 (name := eNeg) "-" cexpr:100 : cexpr
 syntax:100 (name := eNot) "!" cexpr:100 : cexpr
 syntax:100 (name := eCompl) "~" cexpr:100 : cexpr
@@ -145,6 +147,8 @@ syntax (name := dFun) (&"static")? (&"inline")? ctype ("*")? ident "(" cparam,* 
 syntax (name := dProto) (&"static")? (&"inline")? ctype ("*")? ident "(" cparam,* ")" ";" : cdecl
 syntax (name := dStruct) !(&"lean" &"union") (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
+/-- `struct T;`: an incomplete struct, whose pointers are opaque handles (`CHandle`). -/
+syntax (name := dIncomplete) (&"struct" <|> &"union") ident ";" : cdecl
 /-- A variant of a tagged union, with its members. -/
 syntax cvariant := ident ("{" cfield* "}")? ";"
 /-- A tagged union's tag, `uint64_t tag : 2;`: its type and, as a bit field, its width. -/
@@ -409,6 +413,12 @@ syntax (name := cHeapArr) "c_heaparr%" "(" term ")" : term
 @[term_elab cHeapArr] meta def elabCHeapArr : Lean.Elab.Term.TermElab := fun stx _ => do
   heapArrTypeOf (← Lean.Elab.Term.elabType stx[2])
 
+/-- Whether `ty` is a pointer to an incomplete struct, an opaque handle (`CHandle`). -/
+meta def isHandle (ty : Expr) : Lean.Meta.MetaM Bool := do
+  let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
+  unless ty.getAppFn.isConst do return false
+  return (← Lean.Meta.trySynthInstance (mkApp (mkConst ``CHandle) ty)) matches .some _
+
 /-- The type of a pointer to `α`: the struct's own `α.«*»`, or `Option α`. -/
 meta def ptrTypeOf (α : Expr) : Lean.Meta.MetaM Expr := do
   if let .const n _ := (← Lean.Meta.whnfR (← instantiateMVars α)).getAppFn then
@@ -425,6 +435,7 @@ syntax (name := cIsNonNull) "c_isnonnull%" term:max : term
   let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
   if ty.getAppFn.isMVar then Lean.Elab.Term.tryPostpone
   if (← heapArrElem? ty).isSome then return ← Lean.Elab.Term.elabTerm (← `(CHeapArray.zeros 0)) expected?
+  if ← isHandle ty then return ← Lean.Elab.Term.elabTerm (← `(CHandle.ofId 0)) expected?
   Lean.Elab.Term.elabTerm (← `(CPtr.null)) expected?
 
 @[term_elab cIsNonNull] meta def elabCIsNonNull : Lean.Elab.Term.TermElab := fun stx expected? => do
@@ -433,6 +444,7 @@ syntax (name := cIsNonNull) "c_isnonnull%" term:max : term
   if ty.getAppFn.isMVar then Lean.Elab.Term.tryPostpone
   if (← heapArrElem? ty).isSome then
     return ← Lean.Elab.Term.elabTerm (← `(CArray.size $(⟨stx[1]⟩) != 0)) expected?
+  if ← isHandle ty then return ← Lean.Elab.Term.elabTerm (← `(CHandle.id $(⟨stx[1]⟩) != 0)) expected?
   Lean.Elab.Term.elabTerm (← `(CPtr.isSome $(⟨stx[1]⟩))) expected?
 
 /-- `c_retty% (T) f g`: the type a `T *` function returns: `Array T` if one of the functions it
@@ -457,6 +469,34 @@ syntax (name := cPtrTy) "c_ptrty%" "(" term ")" : term
 
 @[term_elab cPtrTy] meta def elabCPtrTy : Lean.Elab.Term.TermElab := fun stx _ => do
   ptrTypeOf (← Lean.Elab.Term.elabType stx[2])
+
+/-- The incomplete struct `ty` names, if it names one: a type with no values whose pointer is a
+handle (`incompleteDecls`). -/
+meta def incompleteType? (ty : Expr) : Lean.Meta.MetaM (Option Name) := do
+  let .const n _ := (← Lean.Meta.whnfR (← instantiateMVars ty)).getAppFn | return none
+  let env ← getEnv
+  let some (.inductInfo i) := env.find? n | return none
+  return if i.ctors.isEmpty && env.contains (n ++ `«*») then some n else none
+
+/-- `c_complete% (T)`: the type `T`, which must not be an incomplete struct: a variable or an
+allocation needs a value of it. -/
+syntax (name := cComplete) "c_complete%" "(" term ")" : term
+
+@[term_elab cComplete] meta def elabCComplete : Lean.Elab.Term.TermElab := fun stx _ => do
+  let α ← Lean.Elab.Term.elabType stx[2]
+  if let some n ← incompleteType? α then
+    throwError "`{n}` is an incomplete struct, which has no values: only a pointer to it, a handle, can be declared"
+  return α
+
+/-- `c_valty% (T)`: the type of a `T *p` parameter used only through its object: `T`, or for an
+incomplete `T`, whose pointer is a handle with no object, the handle `T *`. -/
+syntax (name := cValTy) "c_valty%" "(" term ")" : term
+
+@[term_elab cValTy] meta def elabCValTy : Lean.Elab.Term.TermElab := fun stx _ => do
+  let α ← Lean.Elab.Term.elabType stx[2]
+  let p ← ptrTypeOf α
+  if ← isHandle p then return p
+  return α
 
 /-- The parameters of `f` that are pointers, as `f.cPtrParams` lists them, declared before `f`
 so that its recursive calls see them. -/
@@ -630,6 +670,7 @@ meta def scalarInfo : String → Option (Name × Option Nat)
   | "int64_t" => some (``int64_t, some 64)
   | "size_t" => some (``size_t, some 64)
   | "ssize_t" => some (``ssize_t, some 64)
+  | "uintptr_t" => some (``uintptr_t, some 64)
   | "float" => some (``float, some 32)
   | "double" => some (``double, some 64)
   -- C's integer types, by their size on the supported targets. `char` is signed, as on x86-64 and
@@ -840,10 +881,10 @@ meta partial def transAlloc? (call : Syntax) : MacroM (Option Term) := do
   let elem (t : Syntax) : MacroM Term := do
     if t[3].getNumArgs > 0 then `(c_ptrty% ($(← transType ⟨t[2]⟩))) else transType ⟨t[2]⟩
   let one (t : Syntax) : MacroM Term := do
-    let ty ← elem t
+    let ty ← `(c_complete% ($(← elem t)))
     `((CPtr.new (default : $ty) : c_ptrty% ($ty)))
   let manyOf (t : Syntax) (count : Term) : MacroM Term := do
-    let ty ← elem t
+    let ty ← `(c_complete% ($(← elem t)))
     `((CHeapArray.zeros $count : c_heaparr% ($ty)))
   let many (t n : Syntax) : MacroM Term := do manyOf t (← `(CIndex.toNat $(← transExpr ⟨n⟩)))
   match call[0].getId.eraseMacroScopes with
@@ -941,6 +982,10 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
       `(c_first% $cast $difference)
     else
       return cast
+  | ``ePtrCast =>
+    let ty ← `(c_ptrty% ($(← transType ⟨raw[2]⟩)))
+    if isNull raw[5] then return ← `((c_null% : $ty))
+    `((CCast.cast $(← transExpr ⟨raw[5]⟩) : $ty))
   | ``eNeg =>
     if raw[1].isOfKind ``eNum then `(c_ilit% - $(⟨raw[1][0]⟩):num)
     else `(-$(← transExpr ⟨raw[1]⟩))
@@ -1214,7 +1259,7 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
         if init.isSome then Macro.throwErrorAt decl "an array of pointers starts `NULL`; set its elements"
         let n ← transExpr ⟨n⟩
         out := out.push (← `(doElem| let mut $x:ident : Array (c_ptrty% ($ty)) :=
-          Array.replicate (CIndex.toNat $n) CPtr.null))
+          Array.replicate (CIndex.toNat $n) c_null%))
         continue
       let value ← match init with
         | some i =>
@@ -1223,9 +1268,10 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
           let (pre, v) ← transValue ctx i
           out := out ++ pre
           `(c_ptr% ($ty) $v)
-        | none => `((CPtr.null : c_ptrty% ($ty)))
+        | none => `((c_null% : c_ptrty% ($ty)))
       out := out.push (← `(doElem| let mut $x:ident := $value))
       continue
+    let ty ← `(c_complete% ($ty))
     -- `[N]` or `[]`: the size is the second of three arguments.
     let arr := decl[2].getArgs
     let size ← (if arr.size == 3 then optional? arr[1]! else none).mapM (transExpr ⟨·⟩)
@@ -1763,7 +1809,8 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
       -- pointer, compared with `NULL`, assigned or passed on, is one.
       let pointer := isPtr && !isArray && usesPointerValue x.getId d[8]
       if pointer then ptrIdx := ptrIdx.push k
-      let mut ty ← if pointer then ptrType t else transType t
+      let mut ty ← if pointer then ptrType t
+        else if isPtr && !isArray then `(c_valty% ($(← transType t))) else transType t
       -- An array is whatever storage the caller has (`CArray`), so a fixed array is passed as it is.
       if isArray then
         let σ := mkIdentFrom x (.mkSimple s!"__{x.getId.toString}_storage")
@@ -2056,6 +2103,31 @@ meta def tagAlias (tag : Syntax) (name : Ident) (kw : String) :
       ← spellingCmd ⟨t⟩ [kw], ← spellingCmd name ["typedef"]]
   | none => return #[← spellingCmd name ["typedef"]]
 
+/-- `struct T;`: the incomplete struct `T`, which has no values, and `T.«*»`, a pointer to it: an
+opaque handle, an identity with `NULL` as 0 (`CHandle`). -/
+meta def incompleteDecls (name : Ident) : MacroM (Array (TSyntax `command)) := do
+  let ptr := mkIdentFrom name (name.getId ++ `«*»)
+  -- The member's and constructor's names are the handle type's own, not hygienic ones.
+  let (id, mk) := (mkIdent `id, mkIdent `mk)
+  let sub (s : Name) : Ident := mkIdentFrom ptr (ptr.getId ++ s)
+  -- The instances are named: Lean's names for them end in the type's last component, `«*»`,
+  -- which every handle type shares, and would clash between modules.
+  return #[
+    ← `(command| public inductive $name:ident : Type),
+    ← `(command| public structure $ptr where $mk:ident :: $id:ident : uintptr_t),
+    ← `(command| public instance $(sub `instInhabited):ident : Inhabited $ptr := ⟨⟨0⟩⟩),
+    ← `(command| public instance $(sub `instDecidableEq):ident : DecidableEq $ptr := fun a b =>
+          if h : a.$id:ident = b.$id:ident then isTrue (by cases a; cases b; cases h; rfl)
+          else isFalse (fun e => h (e ▸ rfl))),
+    ← `(command| public instance $(sub `instHashable):ident : Hashable $ptr := ⟨fun h => hash h.$id:ident⟩),
+    ← `(command| public instance $(sub `instRepr):ident : Repr $ptr :=
+          ⟨fun h _ => Std.Format.text "⟨" ++ repr h.$id:ident ++ Std.Format.text "⟩"⟩),
+    ← `(command| public instance $(sub `instCHandle):ident : CHandle $ptr := ⟨$(sub `id), $(sub `mk)⟩)]
+
+/-- `cstyle_typedef_tag% kw Tag Name`: `typedef struct Tag Name;`. `Name` is another name for
+`struct Tag` if it is declared, and otherwise names the incomplete struct `Tag` (`incompleteDecls`). -/
+syntax (name := cTypedefTag) "cstyle_typedef_tag%" str ident ident : command
+
 meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := do
   let raw := normalizeNames d.raw
   match raw.getKind with
@@ -2082,7 +2154,14 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     return (← transTagged name raw[6].getArgs) ++ (← tagAlias raw[3] name "union")
   | ``dTypedef =>
     let name : Ident := ⟨raw[2]⟩
+    -- `struct Tag` may not be declared yet, making it incomplete: only the environment knows.
+    if raw[1].isOfKind ``tyStruct then
+      let kw := Syntax.mkStrLit (typeKeyword ⟨raw[1]⟩)
+      return #[← `(command| cstyle_typedef_tag% $kw $(⟨raw[1][1]⟩) $name)]
     return #[← `(command| public abbrev $name := $(← transType ⟨raw[1]⟩))]
+  | ``dIncomplete =>
+    let name : Ident := ⟨raw[1]⟩
+    return (← incompleteDecls name).push (← spellingCmd name [(firstAtom? raw[0]).getD "struct"])
   | ``dTypedefEnum =>
     let name : Ident := ⟨raw[6]⟩
     let cmds ← transEnum name raw[4].getSepArgs
@@ -2236,6 +2315,21 @@ public instance : CHeapArray CStyle.{arr} {elem} where
       match Lean.Parser.runParserCategory (← getEnv) `command part with
       | .ok stx => Lean.Elab.Command.elabCommand stx
       | .error e => throwError "cstyle_typed_arrays%: {e}"
+
+@[command_elab cTypedefTag] meta def elabCTypedefTag : Lean.Elab.Command.CommandElab := fun stx => do
+  let some kw := stx[1].isStrLit? | Lean.Elab.throwUnsupportedSyntax
+  let (tag, name) : Ident × Ident := (⟨stx[2]⟩, ⟨stx[3]⟩)
+  let declared ← Lean.Elab.Command.liftCoreM do
+    try
+      discard <| Lean.resolveGlobalConstNoOverload tag
+      pure true
+    catch _ => pure false
+  let cmds ← if declared then
+      pure #[← `(command| public abbrev $name := c_type% $(Syntax.mkStrLit kw) $tag)]
+    else
+      Lean.Elab.liftMacroM do
+        return (← incompleteDecls name) ++ (← tagAlias (mkNullNode #[tag]) name kw)
+  for c in cmds do Lean.Elab.Command.elabCommand c
 
 /-- `cstyle_moves% f`: checks the function `f`'s moves (CStyle.Moves). -/
 syntax (name := cMoves) "cstyle_moves%" cdecl : command

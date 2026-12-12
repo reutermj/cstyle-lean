@@ -21,6 +21,8 @@ abbrev int32_t := Int32
 abbrev int64_t := Int64
 abbrev size_t := USize
 abbrev ssize_t := ISize
+/-- An integer that holds a pointer: a handle's identity (`CHandle`). -/
+abbrev uintptr_t := UInt64
 abbrev float := Float32
 abbrev double := Float
 
@@ -229,6 +231,25 @@ instance [Inhabited α] : CPtr (Option α) α where
 
 /-- A pointer is true when it is not `NULL`. -/
 instance [CPtr P T] : CCond P := ⟨CPtr.isSome⟩
+
+/--
+A pointer `T *` to an incomplete struct `T`, declared `struct T;` without members: an opaque
+handle. A library hands such pointers out, and its callers keep them, compare them and pass them
+back without ever seeing the object. Here there is no object: a handle is an identity, `id`, with
+`NULL` as 0. It is copied freely rather than moved, compares with `==`, and cannot be
+dereferenced. A model of the library mints handles, `(T *)(uintptr_t)n`, and keeps what each
+stands for itself.
+-/
+class CHandle (P : Type) where
+  id : P → uintptr_t
+  ofId : uintptr_t → P
+
+/-- A handle is true when it is not `NULL`. -/
+instance [CHandle P] : CCond P := ⟨(CHandle.id · != 0)⟩
+/-- `(uintptr_t)h`: the handle's identity. -/
+instance [CHandle P] : CCast P uintptr_t := ⟨CHandle.id⟩
+/-- `(T *)n`: the handle whose identity is `n`. -/
+instance [CHandle P] : CCast uintptr_t P := ⟨CHandle.ofId⟩
 
 @[simp] theorem CCond.isTrue_option [Inhabited α] (p : Option α) : CCond.isTrue p = p.isSome := rfl
 

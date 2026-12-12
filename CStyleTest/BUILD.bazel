@@ -38,6 +38,7 @@ build_test(
     targets = [
         ":Basics",
         ":Everyday",
+        ":Handles",
         ":Heap",
         ":Large",
         ":Loops",
@@ -104,6 +105,21 @@ cstyle_c_structs(
         "Ctrl",
         "Shape",
     ],
+)
+
+lean_module(
+    name = "Handles",
+    src = "Handles.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Handles",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
 )
 
 lean_module(
