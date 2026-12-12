@@ -374,6 +374,19 @@ instance : CIndex Int16 := ⟨(·.toInt.toNat)⟩
 instance : CIndex Int32 := ⟨(·.toInt.toNat)⟩
 instance : CIndex Int64 := ⟨(·.toInt.toNat)⟩
 instance : CIndex ISize := ⟨(·.toInt.toNat)⟩
+
+-- Proofs see an index as the type's own `toNat`, as the lemmas about it are stated.
+@[simp] theorem CIndex.toNat_uint8 (x : UInt8) : CIndex.toNat x = x.toNat := rfl
+@[simp] theorem CIndex.toNat_uint16 (x : UInt16) : CIndex.toNat x = x.toNat := rfl
+@[simp] theorem CIndex.toNat_uint32 (x : UInt32) : CIndex.toNat x = x.toNat := rfl
+@[simp] theorem CIndex.toNat_uint64 (x : UInt64) : CIndex.toNat x = x.toNat := rfl
+@[simp] theorem CIndex.toNat_usize (x : USize) : CIndex.toNat x = x.toNat := rfl
+@[simp] theorem CIndex.toNat_int8 (x : Int8) : CIndex.toNat x = x.toInt.toNat := rfl
+@[simp] theorem CIndex.toNat_int16 (x : Int16) : CIndex.toNat x = x.toInt.toNat := rfl
+@[simp] theorem CIndex.toNat_int32 (x : Int32) : CIndex.toNat x = x.toInt.toNat := rfl
+@[simp] theorem CIndex.toNat_int64 (x : Int64) : CIndex.toNat x = x.toInt.toNat := rfl
+@[simp] theorem CIndex.toNat_isize (x : ISize) : CIndex.toNat x = x.toInt.toNat := rfl
+
 instance : CBitField UInt8 := ⟨(·.toUInt64), fun _ x => x.toUInt8⟩
 instance : CBitField UInt16 := ⟨(·.toUInt64), fun _ x => x.toUInt16⟩
 instance : CBitField UInt32 := ⟨(·.toUInt64), fun _ x => x.toUInt32⟩
