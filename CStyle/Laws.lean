@@ -525,6 +525,19 @@ theorem readBits_zeroBytes (n o w : Nat) (hw : w ≤ 64) : getByteBits (zeroByte
 
 /-! ## Members -/
 
+/-- Storages that agree bit for bit on two ranges, even of different types and at different
+offsets, read them the same. -/
+theorem readBits_shift {σ τ : Type} [CStorage σ] [LawfulCStorage σ] [CStorage τ] [LawfulCStorage τ]
+    (X : σ) (Y : τ) (o o' w : Nat) (hw : w ≤ 64) (hX : o + w ≤ capacity X)
+    (hY : o' + w ≤ capacity Y)
+    (h : ∀ i, i < w → CStorage.readBits X (o + i) 1 = CStorage.readBits Y (o' + i) 1) :
+    CStorage.readBits X o w = CStorage.readBits Y o' w := by
+  apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  rw [LawfulCStorage.readBits_bit X o w i hw hX, LawfulCStorage.readBits_bit Y o' w i hw hY]
+  by_cases hiw : i < w
+  · simp [hiw, h i hiw]
+  · simp [hiw]
+
 /-- `c` reads only its own `c.bits` bits and writes only them. -/
 structure CValue.Framed (c : CValue α) : Prop where
   bits_pos : 0 < c.bits
@@ -532,6 +545,13 @@ structure CValue.Framed (c : CValue α) : Prop where
     (∀ o' w', o ≤ o' → o' + w' ≤ o + c.bits → 0 < w' → w' ≤ 64 →
       CStorage.readBits st o' w' = CStorage.readBits st' o' w') →
     c.read st o = c.read st' o
+  /-- A read depends only on the bits it covers, wherever they lie and whatever holds them: a
+  member of a struct reads the same from the struct's raw form as from where the struct lies in
+  other storage. -/
+  read_shift : ∀ {σ τ : Type} [CStorage σ] [LawfulCStorage σ] [CStorage τ] [LawfulCStorage τ]
+    (X : σ) (Y : τ) (o o' : Nat), o + c.bits ≤ capacity X → o' + c.bits ≤ capacity Y →
+    (∀ i, i < c.bits → CStorage.readBits X (o + i) 1 = CStorage.readBits Y (o' + i) 1) →
+    c.read X o = c.read Y o'
   write_frame : ∀ {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o : Nat) (v : α)
     (o' w' : Nat), o + c.bits ≤ capacity st → o' + w' ≤ capacity st → 0 < w' → w' ≤ 64 →
     (o' + w' ≤ o ∨ o + c.bits ≤ o') →
@@ -571,6 +591,9 @@ theorem bitsValue_framed (w : Nat) (enc : α → UInt64) (dec : UInt64 → α) (
   read_congr st st' o hagree := by
     show dec _ = dec _
     rw [hagree o w (Nat.le_refl _) (Nat.le_refl _) h0 h]
+  read_shift X Y o o' hX hY hagree := by
+    show dec _ = dec _
+    rw [readBits_shift X Y o o' w h hX hY hagree]
   write_frame st o v o' w' hb hb' hw0 hw hd :=
     LawfulCStorage.readBits_writeBits_disjoint st o w (enc v) o' w' h0 hw0 h hw hb hb'
       (hd.elim Or.inr Or.inl)
@@ -878,6 +901,16 @@ theorem arrayValue_framed [Inhabited α] (c : CValue α) (hc : c.Framed) (n : Na
     intro o' w' h1 h2 h3 h4
     have := elem_le n c.bits i.val i.isLt
     exact hagree o' w' (by omega) (by show _ ≤ o + n * c.bits; omega) h3 h4
+  read_shift X Y o o' hX hY hagree := by
+    change o + n * c.bits ≤ _ at hX
+    change o' + n * c.bits ≤ _ at hY
+    change ∀ i, i < n * c.bits → _ at hagree
+    show Array.ofFn _ = Array.ofFn _
+    congr 1
+    funext i
+    have := elem_le n c.bits i.val i.isLt
+    exact hc.read_shift X Y _ _ (by omega) (by omega) fun k hk => by
+      rw [Nat.add_assoc, Nat.add_assoc]; exact hagree _ (by omega)
   write_frame st o v o' w' hb hb' hw0 hw hd :=
     (foldl_write_frame hc o n _ (List.range n) (fun i hi => by simp at hi; omega) st hb).2
       o' w' hb' hw0 hw hd
@@ -982,6 +1015,7 @@ theorem mapValue_framed (c : CValue β) (hc : c.Framed) (to : α → β) (of : �
   read_congr st st' o h := by
     show of (c.read st o) = of (c.read st' o)
     rw [hc.read_congr st st' o h]
+  read_shift X Y o o' hX hY h := congrArg of (hc.read_shift X Y o o' hX hY h)
   write_frame st o v o' w' := hc.write_frame st o (to v) o' w'
   capacity_write st o v := hc.capacity_write st o (to v)
   write_overwrite st st' o v j := hc.write_overwrite st st' o (to v) j
@@ -1856,12 +1890,8 @@ struct's bits in the union's storage, so the union's tag then reads the struct's
 theorem readBits_congr {σ τ : Type} [CStorage σ] [LawfulCStorage σ] [CStorage τ] [LawfulCStorage τ]
     (X : σ) (Y : τ) (o w : Nat) (hw : w ≤ 64) (hX : o + w ≤ capacity X) (hY : o + w ≤ capacity Y)
     (h : ∀ i, i < w → CStorage.readBits X (o + i) 1 = CStorage.readBits Y (o + i) 1) :
-    CStorage.readBits X o w = CStorage.readBits Y o w := by
-  apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
-  rw [LawfulCStorage.readBits_bit X o w i hw hX, LawfulCStorage.readBits_bit Y o w i hw hY]
-  by_cases hiw : i < w
-  · simp [hiw, h i hiw]
-  · simp [hiw]
+    CStorage.readBits X o w = CStorage.readBits Y o w :=
+  readBits_shift X Y o o w hw hX hY h
 
 /-- Writing a struct stored in a word puts its bits in the storage. -/
 theorem bit_write_word {σ τ S : Type} [CStorage σ] [LawfulCStorage σ] [CStorage τ] [CBitField τ]
@@ -2061,6 +2091,27 @@ theorem copyBits_congr (dst : τ) (o' : Nat) (src src' : σ) (o bits c : Nat)
       rw [h o (min 64 bits) (Nat.le_refl _) (by omega) (by omega) (by omega)]
       exact ih _ _ _ _ fun o'' w' h1 h2 h3 h4 => h o'' w' (by omega) (by omega) h3 h4
 
+omit [LawfulCStorage σ] [LawfulCStorage τ] in
+/-- A copy reads only the copied bits of its source, wherever they lie and whatever holds them. -/
+theorem copyBits_shift {ρ : Type} [CStorage ρ] (dst : τ) (d : Nat) (X : σ) (Y : ρ)
+    (o o' bits c : Nat)
+    (h : ∀ k w', k + w' ≤ bits → 0 < w' → w' ≤ 64 →
+      CStorage.readBits X (o + k) w' = CStorage.readBits Y (o' + k) w') :
+    copyBits dst d X o bits c = copyBits dst d Y o' bits c := by
+  induction c generalizing dst d o o' bits with
+  | zero => rfl
+  | succ c ih =>
+    unfold copyBits
+    split
+    · rfl
+    · rename_i h0
+      dsimp only
+      have h1 := h 0 (min 64 bits) (by omega) (by omega) (by omega)
+      simp only [Nat.add_zero] at h1
+      rw [h1]
+      exact ih _ _ _ _ _ fun k w' h2 h3 h4 => by
+        rw [Nat.add_assoc, Nat.add_assoc]; exact h _ w' (by omega) h3 h4
+
 omit [LawfulCStorage σ] in
 /-- Outside the copied range a copy's bits are its destination's, whatever its source. -/
 theorem copyBits_bit_outside (dst : τ) (o' : Nat) (src : σ) (o bits c j : Nat)
@@ -2124,6 +2175,13 @@ theorem copied_framed (n : Nat) (hn : Nat.ble 1 n = true) (get : S → σ) (mk :
     (copiedValue n get mk z).Framed where
   bits_pos := by have := Nat.le_of_ble_eq_true hn; show 0 < n * 8; omega
   read_congr st st' o h := congrArg mk (copyBits_congr z 0 st st' o (n * 8) ((n + 7) / 8) h)
+  read_shift X Y o o' hX hY h := by
+    change o + n * 8 ≤ _ at hX
+    change o' + n * 8 ≤ _ at hY
+    change ∀ i, i < n * 8 → _ at h
+    exact congrArg mk (copyBits_shift z 0 X Y o o' (n * 8) ((n + 7) / 8) fun k w' h1 _ h3 =>
+      readBits_shift X Y (o + k) (o' + k) w' h3 (by omega) (by omega) fun i hi => by
+        rw [Nat.add_assoc, Nat.add_assoc]; exact h _ (by omega))
   write_frame st o v o' w' hb hb' hw0 hw64 hdisj := by
     change o + n * 8 ≤ capacity st at hb
     change o' + w' ≤ o ∨ o + n * 8 ≤ o' at hdisj
@@ -2278,6 +2336,159 @@ theorem write_zero_canon [c : CValue α] [FaithfulCValue α] {st z : σ} (h : st
   subst h; exact FaithfulCValue.zeroCanon (α := α) st o (Nat.le_of_ble_eq_true hb) hz
 
 end Typed
+
+/-! ## Members of nested structs
+
+C reads a member of a struct that is itself a member, `s.a.b` or `s.xs[i].b`, straight from the
+outer struct's storage, at the sum of the offsets. Lean reads it from the inner struct, whose
+conversion copies the inner struct's bits into its own raw form first. These lemmas say the two
+reads agree, for each way the raw form can be made: a word, copied words, bytes, and the bytes a
+union copies once more. -/
+
+section Nested
+
+variable {ρ σ : Type} [CStorage ρ] [LawfulCStorage ρ] [CStorage σ] [LawfulCStorage σ]
+
+/-- A member reads the same from a copy of a struct's bits as from where the struct lies. -/
+theorem read_of_bits {c : CValue α} (hc : c.Framed) (R : ρ) (st : σ) (o m W : Nat)
+    (hm : m + c.bits ≤ W) (hR : W ≤ capacity R) (hst : o + W ≤ capacity st)
+    (h : ∀ j, j < W → CStorage.readBits R j 1 = CStorage.readBits st (o + j) 1) :
+    c.read R m = c.read st (o + m) :=
+  hc.read_shift R st m (o + m) (by omega) (by omega) fun i hi => by
+    rw [Nat.add_assoc]; exact h _ (by omega)
+
+/-- One-bit reads are equal when their bit is. -/
+theorem readBit_eq {X : ρ} {Y : σ} {a b : Nat} (hX : a + 1 ≤ capacity X) (hY : b + 1 ≤ capacity Y)
+    (h : (CStorage.readBits X a 1).toBitVec.getLsbD 0 = (CStorage.readBits Y b 1).toBitVec.getLsbD 0) :
+    CStorage.readBits X a 1 = CStorage.readBits Y b 1 := by
+  apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  rw [LawfulCStorage.readBits_bit X a 1 i (by decide) hX,
+    LawfulCStorage.readBits_bit Y b 1 i (by decide) hY]
+  by_cases hi0 : i = 0
+  · subst hi0; simpa using h
+  · simp [show ¬ i < 1 by omega]
+
+theorem readBit_ofBits_UInt8 (x : UInt64) (j : Nat) (hj : j < 8) :
+    (CStorage.readBits (CBitField.ofBits 64 x : UInt8) j 1).toBitVec.getLsbD 0 =
+      x.toBitVec.getLsbD j := by
+  show (getBits (x.toUInt8).toUInt64 j.toUInt64 (1 : Nat).toUInt64).toBitVec.getLsbD 0 = _
+  rw [getBits_one _ j (by omega)]
+  simp only [UInt8.toBitVec_toUInt64, UInt64.toBitVec_toUInt8, BitVec.getLsbD_setWidth, hj,
+    show j < 64 by omega, decide_true, Bool.true_and]
+theorem readBit_ofBits_UInt16 (x : UInt64) (j : Nat) (hj : j < 16) :
+    (CStorage.readBits (CBitField.ofBits 64 x : UInt16) j 1).toBitVec.getLsbD 0 =
+      x.toBitVec.getLsbD j := by
+  show (getBits (x.toUInt16).toUInt64 j.toUInt64 (1 : Nat).toUInt64).toBitVec.getLsbD 0 = _
+  rw [getBits_one _ j (by omega)]
+  simp only [UInt16.toBitVec_toUInt64, UInt64.toBitVec_toUInt16, BitVec.getLsbD_setWidth, hj,
+    show j < 64 by omega, decide_true, Bool.true_and]
+theorem readBit_ofBits_UInt32 (x : UInt64) (j : Nat) (hj : j < 32) :
+    (CStorage.readBits (CBitField.ofBits 64 x : UInt32) j 1).toBitVec.getLsbD 0 =
+      x.toBitVec.getLsbD j := by
+  show (getBits (x.toUInt32).toUInt64 j.toUInt64 (1 : Nat).toUInt64).toBitVec.getLsbD 0 = _
+  rw [getBits_one _ j (by omega)]
+  simp only [UInt32.toBitVec_toUInt64, UInt64.toBitVec_toUInt32, BitVec.getLsbD_setWidth, hj,
+    show j < 64 by omega, decide_true, Bool.true_and]
+theorem readBit_ofBits_UInt64 (x : UInt64) (j : Nat) (hj : j < 64) :
+    (CStorage.readBits (CBitField.ofBits 64 x : UInt64) j 1).toBitVec.getLsbD 0 =
+      x.toBitVec.getLsbD j := by
+  show (getBits x j.toUInt64 (1 : Nat).toUInt64).toBitVec.getLsbD 0 = _
+  rw [getBits_one _ j hj]
+
+/-- A member of a struct stored in a word `τ`, `B` bits of it, read from the struct's bits in
+other storage. `hτ` is `readBit_ofBits_UInt8`..`64`, for a word of `Bτ` bits. -/
+theorem read_of_word {τ : Type} [CStorage τ] [LawfulCStorage τ] [CBitField τ] {c : CValue α}
+    (hc : c.Framed) (B : Nat) (hB : Nat.ble B 64 = true) {Bτ : Nat}
+    (hτ : ∀ (x : UInt64) j, j < Bτ →
+      (CStorage.readBits (CBitField.ofBits 64 x : τ) j 1).toBitVec.getLsbD 0 = x.toBitVec.getLsbD j)
+    (hBτ : Nat.ble B Bτ = true)
+    (hcap : ∀ x : τ, Nat.ble B (capacity x) = true) (st : σ) (o m : Nat)
+    (hm : Nat.ble (m + c.bits) B = true) (hst : o + B ≤ capacity st) :
+    c.read (CBitField.ofBits 64 (CStorage.readBits st o B) : τ) m = c.read st (o + m) := by
+  have hB := Nat.le_of_ble_eq_true hB
+  have hR := Nat.le_of_ble_eq_true (hcap (CBitField.ofBits 64 (CStorage.readBits st o B)))
+  apply read_of_bits hc _ st o m B (Nat.le_of_ble_eq_true hm) hR hst
+  intro j hj
+  apply readBit_eq (by omega) (by omega)
+  rw [hτ _ j (by have := Nat.le_of_ble_eq_true hBτ; omega), LawfulCStorage.readBits_bit st o B j hB hst]
+  simp [hj]
+
+/-- A member of a struct stored in words (or the raw form of a typed struct) of `n` bytes, read
+from the struct's bits in other storage. -/
+theorem read_of_copied {c : CValue α} (hc : c.Framed) (n : Nat) (z : ρ)
+    (hz : Nat.ble (n * 8) (capacity z) = true) (st : σ) (o m : Nat)
+    (hm : Nat.ble (m + c.bits) (n * 8) = true) (hst : o + n * 8 ≤ capacity st) :
+    c.read (copyBits z 0 st o (n * 8) ((n + 7) / 8)) m = c.read st (o + m) := by
+  have hz := Nat.le_of_ble_eq_true hz
+  apply read_of_bits hc _ st o m (n * 8) (Nat.le_of_ble_eq_true hm)
+    (by rw [capacity_copyBits]; exact hz) hst
+  intro j hj
+  rw [copyBits_bit z 0 st o (n * 8) ((n + 7) / 8) j (by omega) (by omega) hst (by omega),
+    ite_eq_left_of_eq_true _ _ (eq_true ⟨Nat.zero_le _, by omega⟩), Nat.sub_zero]
+
+omit [LawfulCStorage σ] in
+theorem capacity_bytes_read (n : Nat) (st : σ) (o : Nat) :
+    capacity (ByteArray.mk ((arrayValue (inferInstance : CValue UInt8) n).read st o)) = 8 * n := by
+  show 8 * ByteArray.size _ = _
+  rw [show ByteArray.size _ = n from arrayValue_size _ n st o]
+
+/-- A member of a struct stored in `n` bytes, read from the struct's bits in other storage. -/
+theorem read_of_bytes {c : CValue α} (hc : c.Framed) (n : Nat) (st : σ) (o m : Nat)
+    (hm : Nat.ble (m + c.bits) (n * 8) = true) (hst : o + n * 8 ≤ capacity st) :
+    c.read (ByteArray.mk ((arrayValue (inferInstance : CValue UInt8) n).read st o)) m =
+      c.read st (o + m) := by
+  have hsize : (ByteArray.mk ((arrayValue (inferInstance : CValue UInt8) n).read st o)).size = n :=
+    arrayValue_size _ n st o
+  have hcap : capacity (ByteArray.mk ((arrayValue (inferInstance : CValue UInt8) n).read st o)) =
+      8 * n := by show 8 * ByteArray.size _ = _; rw [hsize]
+  apply read_of_bits hc _ st o m (n * 8) (Nat.le_of_ble_eq_true hm) (by omega) hst
+  intro j hj
+  apply readBit_eq (by omega) (by omega)
+  show (getByteBits _ j 1).toBitVec.getLsbD 0 = _
+  rw [getLsbD_getByteBits _ 1 j 0 (by decide)]
+  have hk : j / 8 < n := by omega
+  have h8 := LawfulCStorage.readBits_bit st (o + j / 8 * 8) 8 (j % 8) (by decide)
+    (by have := elem_le n 8 (j / 8) hk; omega)
+  rw [show o + j / 8 * 8 + j % 8 = o + j by omega] at h8
+  simp only [bitAt, byteAt, hsize, hk, dite_true, Nat.add_zero]
+  have e : (ByteArray.mk ((arrayValue (inferInstance : CValue UInt8) n).read st o))[j / 8]'(by
+      rw [hsize]; exact hk) =
+      (CBitField.ofBits (8 : Nat).toUInt64 (CStorage.readBits st (o + j / 8 * 8) 8) : UInt8) := by
+    show (Array.ofFn (n := n) fun i => (inferInstance : CValue UInt8).read st (o + i.val * 8))[j / 8]'(by
+      simpa using hk) = _
+    rw [Array.getElem_ofFn]; rfl
+  rw [e]
+  simp only [CBitField.ofBits, UInt64.toBitVec_toUInt8, BitVec.getLsbD_setWidth, h8,
+    show j % 8 < 8 by omega, show 0 < 1 by decide, decide_true, Bool.true_and]
+
+/-- A member of a union reads the same from the bytes the union's conversion copies as from the
+storage they were copied from. -/
+theorem read_of_unionCopy {c : CValue α} (hc : c.Framed) (k : Nat) (hk : Nat.ble 1 k = true)
+    (z R : ρ) (hz : Nat.ble (k * 8) (capacity z) = true) (hR : k * 8 ≤ capacity R) (m : Nat)
+    (hm : Nat.ble (m + c.bits) (k * 8) = true) :
+    c.read ((arrayValue (inferInstance : CValue UInt8) k).write z 0
+      ((arrayValue (inferInstance : CValue UInt8) k).read R 0)) m = c.read R m := by
+  have hz := Nat.le_of_ble_eq_true hz
+  have ha := arrayValue_framed (inferInstance : CValue UInt8) FramedCValue.framed k
+    (Nat.le_of_ble_eq_true hk)
+  have hcanon : (arrayValue (inferInstance : CValue UInt8) k).write R 0
+      ((arrayValue (inferInstance : CValue UInt8) k).read R 0) = R :=
+    array_canon FramedCValue.framed k R 0 (by show 0 + k * 8 ≤ _; omega) fun e he =>
+      AlwaysCanonCValue.always R _ (by have := elem_le k 8 e he; show 0 + e * 8 + 8 ≤ _; omega)
+  have := read_of_bits hc ((arrayValue (inferInstance : CValue UInt8) k).write z 0
+      ((arrayValue (inferInstance : CValue UInt8) k).read R 0)) R 0 m (k * 8)
+    (Nat.le_of_ble_eq_true hm) (by rw [ha.capacity_write]; exact hz) (by omega) fun j hj => by
+      rw [ha.write_overwrite z R 0 _ j (Nat.zero_le _) (by show j < 0 + k * 8; omega)
+        (by show 0 + k * 8 ≤ _; omega) (by show 0 + k * 8 ≤ _; omega), hcanon, Nat.zero_add]
+  rwa [Nat.zero_add] at this
+
+/-- Element `i` of an array, as read, with the element's width as a literal. -/
+theorem arrayValue_getElem_bits [Inhabited α] (c : CValue α) (n : Nat) {σ : Type} [CStorage σ]
+    (st : σ) (o i : Nat) (hi : i < n) (b : Nat) (hb : c.bits = b) :
+    ((arrayValue c n).read st o)[i]! = c.read st (o + i * b) := by
+  rw [arrayValue_getElem! c n st o i hi, hb]
+
+end Nested
 
 namespace FloatEq
 
