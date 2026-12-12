@@ -68,6 +68,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `char`, `short`, `int`, `long`, `long long`, with `signed` or `unsigned` | The fixed-width type of their size on x86-64 and ARM64 Linux and macOS: `int` is `int32_t`, `long` and `long long` are `int64_t`, `unsigned short` is `uint16_t`. `char` is `int8_t`. |
 | Literals: `42`, `0xff`, `1.5`, `'a'`, suffixes `1u`, `10UL`, `1LL`, `1.5f` | A literal without a suffix takes its type from where it is used. With one it has the suffix's type: `u` is `uint32_t`, `l` and `ll` are `int64_t`, `ul` and `ull` are `uint64_t`, `f` is `float`. `'a'` is the number 97. |
 | Functions | `def`, with the body in `Id.run do`. `static` makes the function `private`; `inline` adds `@[inline]`. A function calling itself is a `def` when CStyle can prove its recursion ends (`c_decreasing`: down a list or tree through `p->next` after `p` was found not `NULL`, or on a smaller integer, as `fib(n - 1)` after `n < 2` was ruled out), which proofs unfold; otherwise a `partial def`, which they cannot. Functions calling each other, declared with a prototype `bool f(uint32_t n);` first, are `partial def`s declared together in a `mutual` block once all of them are defined. |
+| Model parameters, `f<M *m>(...)`, and `export`, `extern` | A function taking the model first, with its C prototype recorded; see [Model parameters](#model-parameters). |
 | A local declared again in another scope, as `i` in two loops | Renamed within its scope (`i_1`): Lean allows one mutable variable of a name per function. |
 | Locals, assignment, `+=` and the other compound assignments, `x++`, `++x` | `let mut` and reassignment |
 | `if`/`else`, `while`, `do … while`, `for`, `break`, `continue`, `return` | Lean's `do` notation |
@@ -369,6 +370,55 @@ A model of the library mints handles from its own indices and keeps the state ea
 passed and returned as C passes a pointer. Once a struct is incomplete it stays so: a later
 `struct T { ... };` is an error.
 
+## Model parameters
+
+A C library keeps state its callers never see: which cores are claimed, which files are open. Its
+spec runs over a model of that state, which an API function declares as a model parameter, in
+angle brackets after its name:
+
+```lean
+export nh_status nh_claim_core<nh_host *host>(nh_device *device, nh_core **out) {
+  uint32_t d = nh_device_index<host>(device);
+  if (d >= host->num_devices) return NH_BAD_DEVICE;
+  for (uint32_t i = 0; i < host->devices[d].num_cores; i++) {
+    if (!host->devices[d].cores[i].claimed) {
+      host->devices[d].cores[i].claimed = true;
+      *out = nh_core_handle(d, i);
+      return NH_OK;
+    }
+  }
+  return NH_BUSY;
+}
+```
+
+One declaration gives both the C prototype, `nh_status nh_claim_core(nh_device *device, nh_core
+**out);`, and the spec, a Lean function taking the model first: `nh_claim_core host device out`.
+The model exists in specs and proofs only. A call passes it the same way, `nh_claim_core<host>(dev,
+&c)`, so a property is a C function over the model:
+
+```lean
+bool prop_claims_are_exclusive<nh_host *host>(nh_device *dev) {
+  nh_core *a = NULL;
+  nh_core *b = NULL;
+  if (nh_claim_core<host>(dev, &a) != NH_OK) return true;
+  if (nh_claim_core<host>(dev, &b) != NH_OK) return true;
+  return a != b;
+}
+```
+
+| C | Lean |
+|---|---|
+| `T f<M *m, ...>(params) { ... }` | `f`, taking the model parameters first, then the others. Written through, a model parameter comes back as a [reference](#pointers), as any pointer parameter does. A function may have model parameters without `export`, as a spec helper does. |
+| `f<m>(args)` | `f m args`. The model arguments are parsed above comparisons, so `f<(a < b)>(x)` needs its parentheses. |
+| `export T f<...>(...)` | part of the public API: `f.cExport` is its C prototype, without the model parameters, for the generated header. |
+| `extern T f<...>(...) { ... }` | a platform call, whose body is its model: a spec function like any other, with its C prototype in `f.cExtern`. It needs a body. |
+| `T f<M *m>(...);` | a prototype, for functions calling each other; the definition must have as many model parameters. |
+
+A call passes as many model arguments as its function has model parameters, none for a function
+without them, or it is an error. C reads `a < b > (c)` as two comparisons; here it is a call, an
+error when `a` has no model parameters, and the comparisons are written `(a < b) > (c)`.
+
+[CStyleTest/Models.lean](CStyleTest/Models.lean) has the examples above, running.
 
 ## How it differs from C
 
@@ -385,6 +435,8 @@ passed and returned as C passes a pointer. Once a struct is incomplete it stays 
 - **Comments are Lean's** `--` and `/- -/`. As a result `x--` cannot be written; use `x -= 1`.
 - **`(x) - y`** is a subtraction when `x` is a variable and a cast of `-y` when `x` names a type,
   as in C; elaboration decides, since the parser cannot.
+- **`a < b > (c)`** is a call passing the model argument `b`
+  ([Model parameters](#model-parameters)); C's comparisons need parentheses, `(a < b) > (c)`.
 - **No preprocessor.** Use `const` for constants.
 
 ## Proofs

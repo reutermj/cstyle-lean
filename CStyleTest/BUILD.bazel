@@ -46,6 +46,7 @@ build_test(
         ":Imports",
         ":Large",
         ":Loops",
+        ":Models",
         ":OutParams",
         ":Pointers",
         ":Tagged",
@@ -382,6 +383,21 @@ lean_module(
     src = "ImportsB.lean",
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyleTest.ImportsB",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Models",
+    src = "Models.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Models",
     public_deps = [
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",
