@@ -2305,12 +2305,12 @@ meta partial def pathBase (base : Term) (steps : List Step) : TermElabM (Term ×
   -- `s.h` and index the copy.
   if base.raw.isOfKind ``Lean.Parser.Term.paren then
     return ← pathBase ⟨base.raw[1]⟩ steps
-  if base.raw.isIdent then
-    let n := base.raw.getId
-    if !n.hasMacroScopes then
-      if let root :: fields@(_ :: _) := n.components then
-        if (← getLCtx).findFromUserName? root |>.isSome then
-          return (mkIdentFrom base root, fields.map (.field <| mkIdentFrom base ·) ++ steps)
+  if base.raw.isIdent && !base.raw.getId.hasMacroScopes then
+    -- Split with each part's own source position: the unused-variable linter only counts a use
+    -- whose syntax is original, and hovering over `p` then shows the variable.
+    if let root :: fields@(_ :: _) := base.raw.identComponents then
+      if (← getLCtx).findFromUserName? root.getId |>.isSome then
+        return (⟨root⟩, fields.map (.field ⟨·⟩) ++ steps)
   return (base, steps)
 
 @[term_elab cInit] meta def elabCInit : TermElab := fun stx expected? => do

@@ -50,6 +50,8 @@ struct Large {
   bool last;
 };
 
+-- `s` is used only through its members, which the unused-variable linter must still see.
+#guard_msgs in
 static uint64_t touch() {
   struct Large s;
   s.m3 = 7;
@@ -61,6 +63,14 @@ static uint64_t touch() {
 }
 
 #guard touch == 8 + 2 + 5 + 31
+
+#guard_msgs in
+static uint32_t peek() {
+  struct Large s;
+  return s.m32 + s.samples[1];
+}
+
+#guard peek == 0
 
 example (s : Large) (f : uint64_t → uint64_t) : (s.modify_m3 f).m9 = s.m9 := by simp
 example (s : Large) : (CStyle.CCast.cast s.storage : Large) = s := Large.cast_self _ s.wf
