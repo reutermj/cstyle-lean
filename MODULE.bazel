@@ -12,8 +12,6 @@ git_override(
     remote = "https://github.com/reutermj/rules_lean",
 )
 
-bazel_dep(name = "gazelle", version = "0.54.0", dev_dependency = True)
-
 # A C/C++ toolchain for the Lean compiler, the runtime and Lean's generated C.
 bazel_dep(name = "llvm", version = "0.8.27", dev_dependency = True)
 

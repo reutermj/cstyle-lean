@@ -440,7 +440,7 @@ one.
 ```sh
 lake build           # the library and the compile-time tests
 ./bazel test //...   # also the C layout and FFI tests; ./bazel is a pinned bazelisk
-./bazel run //:gazelle  # after adding or changing imports
+./bazel run @rules_lean//gazelle:gazelle_lean  # after adding or changing imports
 bench/run.py         # time C-style Lean against the same kernels compiled as C
 ```
 

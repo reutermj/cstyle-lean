@@ -7,7 +7,10 @@ C syntax for Lean 4 (`CStyle/`), with proofs that structs with C's layout behave
 
 - `lake build`: the library and the compile-time tests (`#guard`s and theorems in `CStyleTest/`).
 - `./bazel test //...`: also the C layout and FFI tests. `./bazel` is the checked-in bazelisk.
-- `./bazel run //:gazelle` after changing imports. Hand-written targets in BUILD files are kept.
+  A cold run builds the Lean toolchain from source, which takes most of an hour; a
+  `--disk_cache` in `user.bazelrc` (machine-local, ignored by git) keeps it across checkouts.
+- `./bazel run @rules_lean//gazelle:gazelle_lean` after changing imports. Hand-written targets in
+  BUILD files are kept. Running it needs the Go module proxy; nothing else does.
 - Both builds must pass before committing.
 
 ## Commits
