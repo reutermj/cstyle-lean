@@ -915,6 +915,61 @@ theorem arrayValue_read_write [Inhabited α] (c : CValue α) (hc : c.Framed) (hr
     rw [foldl_range_read hc hrt o n g st hb n (Nat.le_refl _) i (by simp at h1; omega)]
     simp [g, h2]
 
+/-- Writing element `i` of an array changes that element of the array as read, and only it. -/
+theorem arrayValue_read_writeElem [Inhabited α] (c : CValue α) (hc : c.Framed) (hrt : c.RoundTrip)
+    (n : Nat) {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o i : Nat) (hi : i < n)
+    (f : α → α) (hb : o + n * c.bits ≤ capacity st) :
+    (arrayValue c n).read (c.write st (o + i * c.bits) (f (c.read st (o + i * c.bits)))) o =
+      ((arrayValue c n).read st o).modify i f := by
+  have hi' := elem_le n c.bits i hi
+  let w := c.write st (o + i * c.bits) (f (c.read st (o + i * c.bits)))
+  show (Array.ofFn (n := n) fun j => c.read w (o + j.val * c.bits)) =
+    (Array.ofFn (n := n) fun j => c.read st (o + j.val * c.bits)).modify i f
+  apply Array.ext
+  · simp
+  · intro e h1 _
+    have he : e < n := by simpa using h1
+    have he' := elem_le n c.bits e he
+    rw [Array.getElem_ofFn, Array.getElem_modify, Array.getElem_ofFn]
+    by_cases hei : i = e
+    · subst hei
+      simp only [if_true]
+      exact hrt st _ _ (by omega)
+    · simp only [hei, if_false]
+      have hdisj : o + i * c.bits + c.bits ≤ o + e * c.bits ∨
+          o + e * c.bits + c.bits ≤ o + i * c.bits := by
+        rcases Nat.lt_or_gt_of_ne hei with h | h
+        · have : (i + 1) * c.bits ≤ e * c.bits := Nat.mul_le_mul_right _ h
+          rw [Nat.add_mul, Nat.one_mul] at this; omega
+        · have : (e + 1) * c.bits ≤ i * c.bits := Nat.mul_le_mul_right _ h
+          rw [Nat.add_mul, Nat.one_mul] at this; omega
+      exact read_write_disjoint hc hc st _ _ _ hdisj (by omega) (by omega)
+
+/-- Writing element `i` of an array leaves a value outside the array unchanged. -/
+theorem read_writeElem_disjoint {c : CValue α} {d : CValue β} (hc : c.Framed) (hd : d.Framed)
+    {σ : Type} [CStorage σ] [LawfulCStorage σ] (st : σ) (o o' n i : Nat) (hi : i < n) (v : α)
+    (hdisj : o + n * c.bits ≤ o' ∨ o' + d.bits ≤ o)
+    (hb : o + n * c.bits ≤ capacity st) (h' : o' + d.bits ≤ capacity st) :
+    d.read (c.write st (o + i * c.bits) v) o' = d.read st o' := by
+  have := elem_le n c.bits i hi
+  exact read_write_disjoint hc hd st _ _ v (by omega) (by omega) h'
+
+/-- Element `i` of an array, as read, is the element's own read. -/
+theorem arrayValue_getElem! [Inhabited α] (c : CValue α) (n : Nat) {σ : Type} [CStorage σ]
+    (st : σ) (o i : Nat) (hi : i < n) :
+    ((arrayValue c n).read st o)[i]! = c.read st (o + i * c.bits) := by
+  show (Array.ofFn (n := n) fun j => c.read st (o + j.val * c.bits))[i]! = _
+  simp [hi]
+
+/-- `modify` past the end of an array changes nothing. -/
+theorem modify_of_not_lt (a : Array α) (i : Nat) (f : α → α) (h : ¬ i < a.size) :
+    a.modify i f = a := by
+  apply Array.ext
+  · simp
+  · intro j _ _
+    simp [Array.getElem_modify]
+    omega
+
 theorem arrayValue_size [Inhabited α] (c : CValue α) (n : Nat) {σ : Type} [CStorage σ] (st : σ)
     (o : Nat) : ((arrayValue c n).read st o).size = n :=
   Array.size_ofFn

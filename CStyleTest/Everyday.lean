@@ -82,6 +82,38 @@ static struct Buffer put(struct Buffer b, uint8_t v) {
 
 #guard ((put default 7).data : Array UInt8) == #[7, 0, 0, 0]
 #guard (put default 7).used == 1
+
+-- Writing one element changes that element as `Array.modify` would, and no other member.
+theorem put_data (b : Buffer) (v : uint8_t) :
+    ((put b v).data : Array UInt8) = (b.data : Array UInt8).modify b.used.toNat (fun _ => v) := by
+  simp [put]
+theorem put_used (b : Buffer) (v : uint8_t) : (put b v).used = b.used + 1 := by
+  simp [put]
+
+-- C's read of one element, bounds check and all, is that element of the array, whether the array
+-- starts the struct or not.
+struct Samples {
+  uint16_t xs[8];
+  uint32_t count;
+  int32_t ys[4];
+};
+
+static uint16_t sample_at(struct Samples s, uint32_t i) {
+  return s.xs[i];
+}
+
+static int32_t sample_y(struct Samples s, uint32_t i) {
+  return s.ys[i];
+}
+
+#guard sample_at default 3 == 0
+theorem sample_at_eq (s : Samples) (i : uint32_t) :
+    sample_at s i = (s.xs : Array UInt16)[i.toNat]! := by
+  simp [sample_at]
+theorem sample_y_eq (s : Samples) (i : uint32_t) :
+    sample_y s i = (s.ys : Array Int32)[i.toNat]! := by
+  simp [sample_y]
+
 #guard c!((uint8_t)-1) == 255
 
 -- Every member type reads back what was written, so every struct gets extensionality and nests.
