@@ -77,6 +77,22 @@ example : nh_host → nh_device.«*» → nh_core.«*» →
 
 #guard nh_claim_core.cExport == "nh_status nh_claim_core(nh_device *device, nh_core **out);"
 #guard nh_version.cExport == "uint32_t nh_version(void);"
+
+export uint32_t nh_total(const uint32_t xs[], uint32_t n) {
+  uint32_t t = 0;
+  for (uint32_t i = 0; i < n; i++) t += xs[i];
+  return t;
+}
+
+#guard nh_total.cExport == "uint32_t nh_total(const uint32_t xs[], uint32_t n);"
+
+-- `(void)`: the model alone.
+export uint32_t nh_num_devices<const nh_host *host>(void) {
+  return host->num_devices;
+}
+
+#guard nh_num_devices.cExport == "uint32_t nh_num_devices(void);"
+#guard nh_num_devices default == 0
 #guard nh_drv_reserve.cExtern == "int32_t nh_drv_reserve(int32_t fd, uint32_t *slot);"
 #guard nh_claim_core.cModelParams == "1"
 
