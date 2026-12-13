@@ -69,6 +69,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | Literals: `42`, `0xff`, `1.5`, `'a'`, suffixes `1u`, `10UL`, `1LL`, `1.5f` | A literal without a suffix takes its type from where it is used. With one it has the suffix's type: `u` is `uint32_t`, `l` and `ll` are `int64_t`, `ul` and `ull` are `uint64_t`, `f` is `float`. `'a'` is the number 97. |
 | Functions | `def`, with the body in `Id.run do`. `static` makes the function `private`; `inline` adds `@[inline]`. A function calling itself is a `def` when CStyle can prove its recursion ends (`c_decreasing`: down a list or tree through `p->next` after `p` was found not `NULL`, or on a smaller integer, as `fib(n - 1)` after `n < 2` was ruled out), which proofs unfold; otherwise a `partial def`, which they cannot. Functions calling each other, declared with a prototype `bool f(uint32_t n);` first, are `partial def`s declared together in a `mutual` block once all of them are defined. |
 | Model parameters, `f<M *m>(...)`, and `export`, `extern` | A function taking the model first, with its C prototype recorded; see [Model parameters](#model-parameters). |
+| `static T x = …;` at the top level | A variable of the module, which a function using it takes as a hidden parameter; see [Static variables](#static-variables). |
 | A local declared again in another scope, as `i` in two loops | Renamed within its scope (`i_1`): Lean allows one mutable variable of a name per function. |
 | Locals, assignment, `+=` and the other compound assignments, `x++`, `++x` | `let mut` and reassignment |
 | `if`/`else`, `while`, `do … while`, `for`, `break`, `continue`, `return` | Lean's `do` notation |
@@ -505,6 +506,55 @@ the rest. A witness that returns `false` is an error.
 `prop_claims_are_exclusive` and its witness, with the lemmas in
 [Proofs.lean](CStyleTest/ClaimApi/Proofs.lean) next to it.
 
+## Static variables
+
+An implementation keeps state of its own between calls, in variables only its functions see:
+
+```lean
+static uint8_t claimed[MAX_CORES];
+static uint32_t next_ticket = 1;
+
+uint32_t ticket(void) {
+  uint32_t t = next_ticket;
+  next_ticket++;
+  return t;
+}
+
+export nh_status claim_core(nh_core **out) {
+  for (uint32_t i = 0; i < MAX_CORES; i++) {
+    if (claimed[i] == 0) {
+      claimed[i] = 1;
+      *out = core_handle(i);
+      ticket();
+      return NH_OK;
+    }
+  }
+  return NH_BUSY;
+}
+```
+
+Lean has no global mutable state, so a function using a static variable takes it as a parameter,
+hidden from C: `ticket next_ticket`, which returns the new value with its result, `(t, t + 1)`. The
+state is a value, so a proof about a sequence of calls is a proof about a function of it.
+
+| C | Lean |
+|---|---|
+| `static T x = v;`, `static T x[N];`, `static T *p = NULL;` | `x`, a `private` definition: the variable's initial value, zero without an initializer, as in C. |
+| A function using `x` | takes `x` after its model parameters, in the order the variables are declared, as it would take `T *x` (`T x[]`, `T **p`): written, it comes back as a [reference](#pointers); only read, it is taken by value. The C prototype (`f.cExport`) leaves it out; `f.cStatics` lists the variables, `x:w` if `f` may write it. |
+| A function calling `f` | takes `f`'s static variables too, and passes them to `f`. |
+| `&x` | the variable itself, passed to a `T *` parameter as C would |
+
+Only the module's own functions can call a function that uses its static variables: one in another
+module that tries is an error, so C code reaches them through the module's exports. Lean code
+passes them explicitly, starting from the initial values: `ticket next_ticket` is `(1, 2)`.
+
+Not supported: a parameter or local named like a static variable (C would hide the variable; here
+it is an error), static variables in functions that call each other through a prototype, arrays of
+pointers, and `static const` (write `const`).
+
+[CStyleTest/Statics.lean](CStyleTest/Statics.lean) has the examples above, running, and a
+sequence of calls from the initial state.
+
 ## How it differs from C
 
 - **Memory is Lean's** ([Pointers](#pointers)). There is no `free`; assigning a pointer moves it;
@@ -513,7 +563,8 @@ the rest. A witness that returns `false` is an error.
   cycles, and writing through a cursor into a structure another pointer owns are not supported. A
   call passing references must be a statement, an assignment, an initializer or a `return`.
   Arrays are passed by reference, as in C; one passed on to another call counts as written.
-- **Pure functions.** There is no I/O and no global mutable state.
+- **Pure functions.** There is no I/O and no global mutable state: a
+  [static variable](#static-variables) is a parameter the module's functions pass along unseen.
 - **No implicit conversions.** Mixing `uint32_t` and `uint64_t` needs a cast.
 - **Defined overflow.** Every integer operation wraps, including signed ones, and division by
   zero gives 0.

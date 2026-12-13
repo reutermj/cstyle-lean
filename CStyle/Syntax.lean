@@ -175,6 +175,8 @@ syntax (name := dTagged) (&"lean" <|> &"tagged") &"union" ident "{" (atomic(ctag
 syntax (name := dTypedefTagged) &"typedef" (&"lean" <|> &"tagged") &"union" (ident)? "{" (atomic(ctagField))?
   cvariant* "}" ident ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
+/-- `static uint32_t next_id = 1;`: a variable of the module, which only its functions use. -/
+syntax (name := dStatic) &"static" cvardecl ";" : cdecl
 syntax (name := dTypedef) &"typedef" ctype ident ";" : cdecl
 syntax (name := dTypedefStruct) !(&"typedef" &"lean" &"union") &"typedef" (&"packed" <|> &"lean")? (&"struct" <|> &"union") (ident)? "{" cfield* "}"
   ident ";" : cdecl
@@ -2349,6 +2351,90 @@ meta def asFunction? (raw : Syntax) :
     return some (fn, model.size, kind, sig, signatureRefs ret ps.getSepArgs)
   | _ => return none
 
+/-! ### Static variables
+
+`static uint32_t next_id = 1;` is a variable of the module, which its functions read and write
+between calls. Lean has no global mutable state, so a function using one takes it as a parameter
+after its model parameters, hidden from C, and hands its new value back with the result, as it
+does a pointer parameter it writes through. Its calls of functions that use static variables pass
+them on, so only the module's own functions can call those: C code reaches the variables through
+the module's exports. The variable's initial value is the Lean definition of its name, `private`
+as the variable is. -/
+
+/-- A static variable, as the functions using it take it. -/
+structure StaticVar where
+  name : Name
+  /-- `T x[N]`, taken as `T x[]`. -/
+  isArray : Bool
+  /-- `T *x`, taken as the out-parameter `T **x`. Anything else, `T x`, is taken as `T *x`. -/
+  isPointer : Bool
+  /-- `const T *x`: what it points to is `const`. -/
+  isConst : Bool
+  type : Syntax
+
+/-- The static variables a function uses, as `staticsOf` finds them. -/
+structure Hidden where
+  /-- Their parameters, which come after the model parameters. -/
+  params : Array Syntax := #[]
+  /-- Those used through their parameter, `*x`: all but arrays. -/
+  derefs : Array Name := #[]
+  /-- Each function it calls that uses static variables: its number of model parameters, and the
+  static variables, which the call passes after the model arguments. -/
+  calls : Array (Name × Nat × Array Name) := #[]
+  /-- `f.cStatics`: each static variable it uses, `x:w` if it may write it, `x:r` if not. -/
+  record : String := ""
+
+/-- The parameter taking the static variable `v`, `const` if the function only reads it. -/
+meta def staticParam (ref : Syntax) (v : StaticVar) (readOnly : Bool) : Syntax :=
+  let star := Syntax.node .none ``cstar #[mkAtom "*", mkNullNode]
+  let stars := if v.isArray then #[] else if v.isPointer then #[star, star] else #[star]
+  let isConst := v.isConst || (readOnly && !v.isPointer)
+  let brackets := if v.isArray then #[mkAtom "[", mkAtom "]"] else #[]
+  Syntax.node .none ``cparam #[mkNullNode (if isConst then #[mkAtom "const"] else #[]), v.type,
+    mkNullNode stars, mkNullNode #[mkIdentFrom ref v.name, mkNullNode brackets]]
+
+/-- `s` with each use of a static variable among `derefs` made through its parameter: `x` is
+`*x`, `x.m` is `(*x).m`, and `&x` is the parameter itself. -/
+meta partial def staticUses (derefs : Array Name) (s : Syntax) : Syntax :=
+  let isStatic (e : Syntax) := e.isOfKind ``eVar && e[0].getId.isAtomic && derefs.contains e[0].getId
+  match s.getKind with
+  | ``eAddr => if isStatic (unparen s[1]) then unparen s[1] else s.setArg 1 (staticUses derefs s[1])
+  | ``eVar =>
+    match s[0].identComponents with
+    | root :: fields =>
+      if !derefs.contains root.getId then s else
+      let deref := Syntax.node .none ``eDeref #[mkAtomFrom root "*", Syntax.node .none ``eVar #[root]]
+      if fields.isEmpty then deref else
+      fields.foldl (fun e f => Syntax.node .none ``eMember #[e, mkAtomFrom f ".", f])
+        (Syntax.node .none ``eParen #[mkAtomFrom root "(", deref, mkAtomFrom root ")"])
+    | [] => s
+  | _ => s.setArgs (s.getArgs.map (staticUses derefs))
+
+/-- `s` with each call of a function in `calls` passing it the static variables it uses, after
+its model arguments. -/
+meta partial def staticArgs (calls : Array (Name × Nat × Array Name)) (s : Syntax) : Syntax :=
+  let s := s.setArgs (s.getArgs.map (staticArgs calls))
+  if !s.isOfKind ``eCall then s else
+  match calls.find? (·.1 == s[0].getId) with
+  | some (_, m, xs) =>
+    let args := s[2].getSepArgs
+    let vars := xs.map fun x => Syntax.node .none ``eVar #[mkIdentFrom s[0] x]
+    s.setArg 2 (mkNullNode (mkSepArray (args.extract 0 m ++ vars ++ args.extract m) (mkAtom ",")))
+  | none => s
+
+/-- The function `d` with the parameters of the static variables it uses after its `n` model
+parameters, and its body using them (see `staticUses`, `staticArgs`). Its model calls must already
+be calls. -/
+meta def withStatics (d : Syntax) (n : Nat) (hidden : Hidden) : Syntax :=
+  let ps := d[6].getSepArgs
+  -- `f(void)` has no parameters.
+  let isVoid (p : Syntax) := (optional? p[3]).isNone && p[2].getNumArgs == 0 &&
+    scalarName? ⟨p[1]⟩ == some "void"
+  let ps := if ps.size == n + 1 && isVoid ps[n]! then ps.pop else ps
+  let ps := ps.extract 0 n ++ hidden.params ++ ps.extract n
+  (d.setArg 6 (mkNullNode (mkSepArray ps (mkAtom ","))))
+    |>.setArg 8 (staticArgs hidden.calls (staticUses hidden.derefs d[8]))
+
 /-- `cstyle_defn% f`: the declarations of the function `f` (`transFun`), within `cstyle_fun%`. -/
 syntax (name := cDefn) "cstyle_defn%" cdecl : command
 
@@ -2457,6 +2543,31 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     let name : Ident := ⟨raw[7]⟩
     let tag := (optional? raw[3]).map (·.getId) |>.toList
     return (← transStruct name fields tag (unboxed := !isLean)) ++ (← tagAlias raw[3] name "struct")
+  | ``dStatic =>
+    let vd := raw[1]
+    let isConst := (optional? vd[0]).isSome
+    let mut out := #[]
+    for decl in vd[2].getSepArgs do
+      let x : Ident := ⟨decl[1]⟩
+      let isPointer := decl[0].getNumArgs > 0
+      let isArray := decl[2].getNumArgs > 0
+      if isPointer && isArray then
+        Macro.throwErrorAt decl "an array of pointers cannot be a static variable"
+      if decl[0].getNumArgs > 1 then
+        Macro.throwErrorAt decl "a static variable is at most a pointer: `T *x`"
+      -- A private constant could not be read by the module's public functions, whose bodies are
+      -- public.
+      if isConst && !isPointer then
+        Macro.throwErrorAt vd[0] "a `static const` never changes: declare it `const`"
+      -- Its initial value, as a local declared the same way would start.
+      let one := vd.setArg 2 (mkNullNode #[decl])
+      out := out ++ (← (← fixedArrayDecls one).mapM fun (t, n) => `(command| cstyle_fixed_array% ($t) ($n)))
+      let seq ← mkSeq ((← transDeclarators {} one).push (← `(doElem| pure $x:ident)))
+      out := out.push (← `(command| @[expose] private def $x := Id.run do $seq))
+      let kind := if isArray then "array" else if isPointer then "pointer" else "value"
+      out := out.push ⟨Syntax.node .none `CStyle.cStaticDecl #[Syntax.atom .none "cstyle_static%", x,
+        Syntax.mkStrLit kind, mkNullNode (if isConst then #[mkAtom "const"] else #[]), vd[1]]⟩
+    return out
   | ``dConst =>
     return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← transExpr ⟨raw[4]⟩))]
   | _ => Macro.throwErrorAt d "unsupported C declaration"
@@ -2555,6 +2666,102 @@ meta def usesText (uses : Array Syntax) : Lean.Elab.Command.CommandElabM String 
   if let some msg := modelArgsError? stx[1].getId has (stx[2].isNatLit?.getD 0) then
     throwErrorAt stx[1] msg
 
+/-! ### Functions using static variables -/
+
+/-- `cstyle_static% x kind const type`: `x` is a static variable of the module, of `kind` `value`,
+`array` or `pointer` (see `StaticVar`). -/
+syntax (name := cStaticDecl) "cstyle_static%" ident str (&"const")? ctype : command
+meta instance : Inhabited StaticVar := ⟨⟨.anonymous, false, false, false, .missing⟩⟩
+
+/-- The module's static variables, in the order they are declared. -/
+meta initialize staticsExt : Lean.EnvExtension (Array StaticVar) ← Lean.registerEnvExtension (pure #[])
+
+@[command_elab cStaticDecl] meta def elabCStaticDecl : Lean.Elab.Command.CommandElab := fun stx => do
+  let kind := stx[2].isStrLit?.getD ""
+  let v : StaticVar := ⟨stx[1].getId, kind == "array", kind == "pointer", (optional? stx[3]).isSome,
+    stx[4]⟩
+  modifyEnv fun env => staticsExt.modifyState env (·.push v)
+
+/-- The functions `s` calls. -/
+meta partial def calleesIn (s : Syntax) : Array Syntax :=
+  let here := if s.isOfKind ``eCall || s.isOfKind ``eModelCall then #[s[0]] else #[]
+  s.getArgs.foldl (fun acc a => acc ++ calleesIn a) here
+
+/-- The variables `s` uses, by the first part of their name. -/
+meta partial def varsIn (s : Syntax) : Array Name :=
+  if s.isOfKind ``eVar then s[0].getId.components.head?.toArray
+  else s.getArgs.foldl (fun acc a => acc ++ varsIn a) #[]
+
+/-- The names `s` declares: its locals. -/
+meta partial def localsIn (s : Syntax) : Array Syntax :=
+  let here := if s.isOfKind ``cdeclarator then #[s[1]] else #[]
+  s.getArgs.foldl (fun acc a => acc ++ localsIn a) here
+
+/-- The static variables the function `d`, with `n` model parameters, uses: those its body names,
+and those of the functions it calls. -/
+meta def staticsOf (d : Syntax) (n : Nat) : Lean.Elab.Command.CommandElabM Hidden := do
+  let env ← getEnv
+  let f := d[4]
+  let body := d[8]
+  let statics := staticsExt.getState env
+  let names := statics.map (·.name)
+  let params := d[6].getSepArgs.filterMap fun p => optional? p[3]
+  for x in params ++ localsIn body do
+    if names.contains x.getId then
+      throwErrorAt x "`{x.getId}` is a static variable of this module: a parameter or local of the \
+        same name would hide it"
+  -- Each static variable used, and whether it may be written: assigned, or passed to a call.
+  let written := assignedVars body
+  let mut uses : Array (Name × Bool) :=
+    ((varsIn body).filter names.contains).map fun x => (x, written.contains x)
+  let mut calls := #[]
+  let mut seen : Array Name := #[]
+  for g in calleesIn body do
+    if g.getId == f.getId || seen.contains g.getId then continue
+    seen := seen.push g.getId
+    let some (.defnInfo c) ← Lean.Elab.Command.liftTermElabM (cDecl? g `cStatics) | continue
+    let .lit (.strVal s) := c.value.consumeMData | continue
+    if (env.getModuleIdxFor? c.name).isSome then
+      throwErrorAt g "`{g.getId}` uses static variables of its module, which only that module's \
+        functions can call it with"
+    let theirs := (s.splitOn ",").toArray.map fun e =>
+      match e.splitOn ":" with
+      | [x, w] => (Name.mkSimple x, w == "w")
+      | _ => (Name.mkSimple e, true)
+    calls := calls.push (g.getId, ← Lean.Elab.Command.liftTermElabM (modelParamsOf g), theirs.map (·.1))
+    uses := uses ++ theirs
+  let used := statics.filterMap fun v =>
+    if uses.any (·.1 == v.name) then some (v, uses.any fun (x, w) => x == v.name && w) else none
+  if used.isEmpty then return ⟨#[], #[], calls, ""⟩
+  -- A function declared by a prototype was called as using none, and one calling it is held back
+  -- (`elabCFun`), its record with it.
+  let pending := (pendingExt.getState env).declared
+  if pending.contains f.getId || (calleesIn body).any (pending.contains ·.getId) then
+    modifyEnv fun env => pendingExt.modifyState env fun st => { st with declared := st.declared.erase f.getId }
+    throwErrorAt f "functions calling each other cannot use static variables: `{f.getId}` uses \
+      `{used[0]!.1.name}`"
+  let mine := used.map (·.1.name)
+  if (calleesIn body).any (·.getId == f.getId) then calls := calls.push (f.getId, n, mine)
+  let params := used.map fun (v, w) => staticParam f v !w
+  let derefs := (used.filter fun (v, _) => !v.isArray).map (·.1.name)
+  let record := ",".intercalate (used.toList.map fun (v, w) => s!"{v.name}:{if w then "w" else "r"}")
+  return ⟨params, derefs, calls, record⟩
+
+/-- The function `d` of a `cstyle_defn%` with the static variables it uses (see `withStatics`), and
+the declaration recording them, `f.cStatics`. -/
+meta def staticsDefn (d : Syntax) : Lean.Elab.Command.CommandElabM (Syntax × Array Syntax) := do
+  let n ← Lean.Elab.Command.liftTermElabM (modelParamsOf d[4])
+  let hidden ← staticsOf d n
+  if hidden.calls.isEmpty && hidden.params.isEmpty then return (d, #[])
+  let d := withStatics d n hidden
+  if hidden.record.isEmpty then return (d, #[])
+  let x := mkIdentFrom d[4] (d[4].getId ++ `cStatics)
+  let lit := Syntax.mkStrLit hidden.record
+  let record ← if (optional? d[0]).isSome then `(command| private def $x : String := $lit)
+    else `(command| @[expose] public def $x : String := $lit)
+  return (d, #[record])
+
+
 @[command_elab cFun] meta def elabCFun : Lean.Elab.Command.CommandElab := fun stx => do
   let f := stx[1].getId
   -- Its calls pass as many model arguments as their callees have model parameters, or the
@@ -2571,8 +2778,9 @@ meta def usesText (uses : Array Syntax) : Lean.Elab.Command.CommandElabM String 
       throw ex
   let cmds ← cmds.flatMapM fun c => do
     unless c.isOfKind ``cDefn do return #[c]
-    let handles ← handleParams c[1]
-    return (← Lean.Elab.liftMacroM (transFun c[1] handles)).map (·.raw)
+    let (d, statics) ← staticsDefn c[1]
+    let handles ← handleParams d
+    return statics ++ (← Lean.Elab.liftMacroM (transFun d handles)).map (·.raw)
   let st := pendingExt.getState (← getEnv)
   let calls := cmds.any fun c => (identsIn c).any fun n => st.declared.contains n
   if !st.declared.contains f && !calls then
