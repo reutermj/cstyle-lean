@@ -395,17 +395,8 @@ export nh_status nh_claim_core<nh_host *host>(nh_device *device, nh_core **out) 
 One declaration gives both the C prototype, `nh_status nh_claim_core(nh_device *device, nh_core
 **out);`, and the spec, a Lean function taking the model first: `nh_claim_core host device out`.
 The model exists in specs and proofs only. A call passes it the same way, `nh_claim_core<host>(dev,
-&c)`, so a property is a C function over the model:
-
-```lean
-bool prop_claims_are_exclusive<nh_host *host>(nh_device *dev) {
-  nh_core *a = NULL;
-  nh_core *b = NULL;
-  if (nh_claim_core<host>(dev, &a) != NH_OK) return true;
-  if (nh_claim_core<host>(dev, &b) != NH_OK) return true;
-  return a != b;
-}
-```
+&c)`, or `nh_claim_core<&h>(dev, &c)` for a model `h` held by value, so a
+[property](#properties) is a C function over the model.
 
 | C | Lean |
 |---|---|
@@ -451,6 +442,57 @@ cstyle_c_api(
 
 [CStyleTest/Headers.lean](CStyleTest/Headers.lean) has the headers of
 [CStyleTest/HeaderApi.lean](CStyleTest/HeaderApi.lean) and of the examples above.
+
+## Properties
+
+A property is a C function returning `bool`, true when the property holds: read it as a test that
+passes for every input. A precondition is an early `return true`. `#property` states the theorem,
+so the C function is the whole statement:
+
+```lean
+-- Two successful claims on a device never return the same core.
+bool prop_claims_are_exclusive(nh_host host, nh_device *dev) {
+  nh_core *a = NULL;
+  nh_core *b = NULL;
+  if (nh_claim_core<&host>(dev, &a) != NH_OK) return true;
+  if (nh_claim_core<&host>(dev, &b) != NH_OK) return true;
+  return a != b;
+}
+
+#property prop_claims_are_exclusive by ...
+```
+
+`#property f by tac` declares `f.holds : ∀ host dev, prop_claims_are_exclusive host dev = true`,
+over every parameter of `f`, and proves it with `tac`. `f` must return a plain `bool`: a property
+takes the model by value and passes its address to calls, since one taking `<nh_host *host>`
+writes through it and returns it as a [reference](#pointers), which `#property` refuses.
+
+A witness is a property with no parameters, a concrete case. `#witness f` declares
+`f.holds : f = true` and proves it by running `f`. One that reaches a property's last `return`
+shows its early returns leave something to prove:
+
+```lean
+bool witness_two_claims_succeed(void) {
+  nh_host host = two_devices();
+  nh_core *a = NULL;
+  nh_core *b = NULL;
+  if (nh_claim_core<&host>(device(0), &a) != NH_OK) return false;
+  if (nh_claim_core<&host>(device(0), &b) != NH_OK) return false;
+  return a != b;
+}
+
+#witness witness_two_claims_succeed
+```
+
+`#witness` proves by evaluation with the `c_eval` tactic, which proves any goal without free
+variables. Lean's kernel evaluates everything but loops, as `decide +kernel` does: a C loop is a
+Lean `while` loop, defined by its fixed point, which the kernel cannot unfold, so `decide` and
+`rfl` get stuck on one. `c_eval` first runs each loop one iteration at a time, by
+`Loop.forIn_eq_of_monadTail`, taking each `if` the kernel decides, and then has the kernel decide
+the rest. A witness that returns `false` is an error.
+
+[CStyleTest/Properties.lean](CStyleTest/Properties.lean) proves `prop_claims_are_exclusive` and
+the witnesses, with the lemmas the proof uses.
 
 ## How it differs from C
 
