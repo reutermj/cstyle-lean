@@ -370,11 +370,21 @@ A model of the library mints handles from its own indices and keeps the state ea
 passed and returned as C passes a pointer. Once a struct is incomplete it stays so: a later
 `struct T { ... };` is an error.
 
+## Writing an API
+
+A C library keeps state its callers never see: which cores are claimed, which files are open.
+cstyle-lean supports one way of writing such an API in four parts: the API and its spec in one
+declaration, over a model of that state ([model parameters](#model-parameters)); properties, C
+functions saying what the API promises ([properties](#properties)); the proof helpers that prove
+them; and, still to come, a fast implementation proved equivalent to the spec.
+[docs/writing-an-api.md](docs/writing-an-api.md) describes the pattern and what a reviewer has to
+read in it, with a worked example in [CStyleTest/ClaimApi/](CStyleTest/ClaimApi). It is one
+supported pattern, not a requirement: nothing else in cstyle-lean depends on it.
+
 ## Model parameters
 
-A C library keeps state its callers never see: which cores are claimed, which files are open. Its
-spec runs over a model of that state, which an API function declares as a model parameter, in
-angle brackets after its name:
+An API's spec runs over a model of the state the library keeps, which an API function declares as
+a model parameter, in angle brackets after its name:
 
 ```lean
 export nh_status nh_claim_core<nh_host *host>(nh_device *device, nh_core **out) {
@@ -491,8 +501,9 @@ Lean `while` loop, defined by its fixed point, which the kernel cannot unfold, s
 `Loop.forIn_eq_of_monadTail`, taking each `if` the kernel decides, and then has the kernel decide
 the rest. A witness that returns `false` is an error.
 
-[CStyleTest/Properties.lean](CStyleTest/Properties.lean) proves `prop_claims_are_exclusive` and
-the witnesses, with the lemmas the proof uses.
+[CStyleTest/ClaimApi/Properties.lean](CStyleTest/ClaimApi/Properties.lean) proves
+`prop_claims_are_exclusive` and its witness, with the lemmas in
+[Proofs.lean](CStyleTest/ClaimApi/Proofs.lean) next to it.
 
 ## How it differs from C
 
