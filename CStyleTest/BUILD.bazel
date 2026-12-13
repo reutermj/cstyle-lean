@@ -562,3 +562,16 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "RefinesClaim",
+    src = "RefinesClaim.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.RefinesClaim",
+    public_deps = [
+        ":Models",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = ["@rules_lean//lean/stdlib:Std.Tactic.Do"],
+)
