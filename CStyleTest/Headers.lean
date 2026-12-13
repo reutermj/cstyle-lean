@@ -80,6 +80,8 @@ typedef struct nh_device nh_device;
 typedef struct nh_core nh_core;
 
 nh_status nh_claim_core(nh_device *device, nh_core **out);
+uint32_t nh_num_devices(void);
+uint32_t nh_total(const uint32_t xs[], uint32_t n);
 uint32_t nh_version(void);
 "#
 

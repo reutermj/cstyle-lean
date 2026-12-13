@@ -2261,9 +2261,8 @@ meta def cParamText (p : Syntax) : String :=
   let quals := if (optional? p[0]).isSome then "const " else ""
   let stars := String.join (p[2].getArgs.toList.map fun st =>
     if (optional? st[1]).isSome then "*const " else "*")
-  let name := match optional? p[3] with
-    | some x => " ".intercalate (cTokens x) |>.replace " [ ]" "[]"
-    | none => ""
+  let name := if p[3].getNumArgs == 0 then ""
+    else " ".intercalate (cTokens p[3]) |>.replace " [ ]" "[]"
   let decl := stars ++ name
   s!"{quals}{" ".intercalate (cTokens p[1])}{if decl.isEmpty then "" else " " ++ decl}"
 
@@ -2323,6 +2322,10 @@ meta partial def modelCalls (self : Name) (selfModel : Nat) (s : Syntax) :
 meta def signatureRefs (ret : Syntax) (params : Array Syntax) : Array Syntax :=
   typeRefs ret ++ params.flatMap (typeRefs ·[1])
 
+/-- `void`, the parameter list of a function without parameters. -/
+meta def isVoidParam (p : Syntax) : Bool :=
+  (optional? p[3]).isNone && p[2].getNumArgs == 0 && scalarName? ⟨p[1]⟩ == some "void"
+
 /-- A function declaration as the `dFun` or `dProto` it amounts to, its model parameters first;
 how many model parameters it has; `export`, `extern`, `static` or `""`; its C prototype; and the
 types the prototype names. -/
@@ -2345,7 +2348,9 @@ meta def asFunction? (raw : Syntax) :
     let body := raw[if linked then 8 else 9]
     let (ret, stars, name) := if linked then (raw[1], raw[2], raw[3]) else (raw[2], raw[3], raw[4])
     let sig := abiSignature ret stars.getNumArgs name ps.getSepArgs
-    let all := mkNullNode (mkSepArray (model ++ ps.getSepArgs) (mkAtom ","))
+    -- `f<M *m>(void)` takes the model alone.
+    let cps := if model.isEmpty then ps.getSepArgs else ps.getSepArgs.filter (!isVoidParam ·)
+    let all := mkNullNode (mkSepArray (model ++ cps) (mkAtom ","))
     let k := if body.isOfKind ``cblock then ``dFun else ``dProto
     let fn := Syntax.node .none k (mods ++ #[ret, stars, name, mkAtom "(", all, mkAtom ")", body])
     return some (fn, model.size, kind, sig, signatureRefs ret ps.getSepArgs)
