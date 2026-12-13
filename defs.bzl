@@ -1,5 +1,6 @@
 """Bazel support for C-style Lean."""
 
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
@@ -179,7 +180,7 @@ def cstyle_c_api(name, module, module_name, visibility = None, **kwargs):
         **kwargs
     )
 
-def cstyle_c_impl(name, module, module_name, visibility = None):
+def cstyle_c_impl(name, module, module_name, api = None, visibility = None):
     """The C functions of a module's implementations (`implements`).
 
     Each is the C function of its export's name and prototype, which calls the implementation. A
@@ -194,9 +195,18 @@ def cstyle_c_impl(name, module, module_name, visibility = None):
       module: The lean_module target with the implementations. Its `cc_deps` are the platform's
         functions its implementations call.
       module_name: That module's Lean name, e.g. `Net.Driver`.
+      api: The name of a `cstyle_c_api` in this package, whose header declares the exports: the
+        functions are compiled against it, and the library depends on it. Without it, `<name>.c`
+        declares the types the prototypes use itself.
       visibility: Visibility of the cc_library.
     """
     gen = name + "_gen"
+    glue = "c_glue% " + module_name
+    deps = ["@rules_lean//lean:lean_h"]
+    if api:
+        api = api.removeprefix(":")
+        glue += ' "{}"'.format(_package_path(api + ".h"))
+        deps.append(":" + api)
 
     write_file(
         name = gen + "_src",
@@ -207,7 +217,7 @@ def cstyle_c_impl(name, module, module_name, visibility = None):
             "import CStyle",
             "import " + module_name,
             "",
-            "public def main : IO Unit := IO.print (c_glue% {})".format(module_name),
+            "public def main : IO Unit := IO.print ({})".format(glue),
             "",
         ],
     )
@@ -242,8 +252,97 @@ def cstyle_c_impl(name, module, module_name, visibility = None):
     cc_library(
         name = name,
         srcs = [name + ".c"],
-        deps = ["@rules_lean//lean:lean_h"],
+        deps = deps,
         # Nothing in Lean refers to these functions: C calls them.
         alwayslink = True,
         visibility = visibility,
+    )
+
+def _package_path(file):
+    """The path of `file`, in the current package, from the workspace root."""
+    return (native.package_name() + "/" + file) if native.package_name() else file
+
+def cstyle_api(name, spec, spec_module, modules = {}, implementation = None, implementation_module = None, visibility = None, **kwargs):
+    """An API written in four parts (docs/writing-an-api.md): its header, its implementation's C
+    functions, and the checks that let a reviewer skip its proofs.
+
+    Creates:
+      <name>: the cc_library of `<name>.h`, the exports' prototypes (see `cstyle_c_api`), with
+        `<name>_header_test`.
+      <name>_impl: with `implementation`, the cc_library of its C functions, compiled against
+        `<name>.h` (see `cstyle_c_impl`). A C program calling them also links the implementation's
+        Lean module, and initializes it.
+      <name>_check: a lean_module that builds only if the checks of `#check_api` pass: every
+        declaration of the modules depends on Lean's standard axioms alone (no `sorry`, no
+        `native_decide`), every `prop_` and `witness_` function is proved by `#property` or
+        `#witness`, and, with `implementation`, every export is proved refined by `refines`.
+      <name>_check_test: a test that builds `<name>_check`.
+
+    Args:
+      name: Name of the header's cc_library; also the header's name.
+      spec: The lean_module target declaring the exports, with their specs.
+      spec_module: That module's Lean name, e.g. `Net.Spec`.
+      modules: The other modules to check, properties and proof helpers, as
+        `{target: Lean name}`, e.g. `{":Properties": "Net.Properties"}`.
+      implementation: The lean_module target with the implementations, and the refinements unless
+        they are in `modules`. Without it, exports are not required to have one.
+      implementation_module: That module's Lean name.
+      visibility: Visibility of the cc_libraries.
+      **kwargs: Passed to the tests, e.g. `target_compatible_with`.
+    """
+    if (implementation == None) != (implementation_module == None):
+        fail("cstyle_api: give both implementation and implementation_module, or neither")
+
+    cstyle_c_api(
+        name = name,
+        module = spec,
+        module_name = spec_module,
+        visibility = visibility,
+        **kwargs
+    )
+
+    if implementation:
+        cstyle_c_impl(
+            name = name + "_impl",
+            module = implementation,
+            module_name = implementation_module,
+            api = name,
+            visibility = visibility,
+        )
+
+    # The checks read each module's private declarations, which `import all` loads.
+    checked = [spec_module] + modules.values()
+    imports = [spec] + modules.keys()
+    clause = ""
+    if implementation:
+        imports.append(implementation)
+        clause = " implementation " + implementation_module
+    check = name + "_check"
+    write_file(
+        name = check + "_src",
+        out = check + ".lean",
+        content = [
+            "module",
+            "",
+            "import CStyle",
+        ] + ["import all " + m for m in checked + ([implementation_module] if implementation else [])] + [
+            "",
+            "#check_api " + ", ".join(checked) + clause,
+            "",
+        ],
+    )
+
+    lean_module(
+        name = check,
+        src = check + ".lean",
+        module = "CStyleCheck_" + name,
+        meta_deps = ["@rules_lean//lean/stdlib:Init"],
+        deps = [Label("//:CStyle")],
+        all_deps = imports,
+    )
+
+    build_test(
+        name = check + "_test",
+        targets = [":" + check],
+        **kwargs
     )

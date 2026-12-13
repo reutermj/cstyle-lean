@@ -608,6 +608,10 @@ cstyle_c_impl(
 )
 ```
 
+The generated C declares the types the prototypes use, as the header does; with `api`, the name of
+a `cstyle_c_api` in the same package, it includes that header instead, so C checks that the
+functions match the prototypes callers see.
+
 The C function keeps the module's static variables between calls, each in an `IO.Ref` set to the
 variable's initial value when the module is initialized; a program calling it initializes the
 module first, as for any Lean code called from C (a Lean program does so itself). It passes the
@@ -680,6 +684,16 @@ quantifies over every state of the platform's models).
 implementation of [Models](CStyleTest/Models.lean)' spec; [CStyleTest/Refines.lean](CStyleTest/Refines.lean)
 one calling the platform, a sequence of calls, and a property of the spec carried over to the
 implementation.
+
+## Checking an API
+
+`#check_api Net.Spec, Net.Properties implementation Net.Implementation` fails unless every
+declaration of those modules depends on Lean's standard axioms alone (no `sorry`, no
+`native_decide`), every `prop_…` and `witness_…` function is proved by `#property` or `#witness`,
+and every `export` is proved refined by `refines`: what a reviewer of an API skips, because the
+build checks it. The Bazel macro `cstyle_api` generates an API's header and its implementation's C
+functions and runs the checks; see [docs/writing-an-api.md](docs/writing-an-api.md#checks) and
+the example in [CStyleTest/TicketApi/](CStyleTest/TicketApi).
 
 ## How it differs from C
 
