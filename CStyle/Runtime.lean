@@ -397,6 +397,7 @@ instance : CIndex Int64 := ⟨(·.toInt.toNat)⟩
 instance : CIndex ISize := ⟨(·.toInt.toNat)⟩
 
 -- Proofs see an index as the type's own `toNat`, as the lemmas about it are stated.
+@[simp] theorem CIndex.toNat_nat (x : Nat) : CIndex.toNat x = x := rfl
 @[simp] theorem CIndex.toNat_uint8 (x : UInt8) : CIndex.toNat x = x.toNat := rfl
 @[simp] theorem CIndex.toNat_uint16 (x : UInt16) : CIndex.toNat x = x.toNat := rfl
 @[simp] theorem CIndex.toNat_uint32 (x : UInt32) : CIndex.toNat x = x.toNat := rfl
@@ -654,6 +655,11 @@ instance : CValue Float32 := scalarValue 32
     read := fun st o => Array.ofFn (n := n) fun i => c.read st (o + i.val * c.bits),
     write := fun st o xs =>
       (List.range n).foldl (fun st i => c.write st (o + i * c.bits) (xs[i]?.getD default)) st }
+
+/-- The bit offset of element `i` within an array of `b`-bit elements: where C's `s.xs[i]` reads.
+A definition rather than `i * b` so that `simp` does not fold a literal subscript's offset into a
+number, which the element lemmas, stated at `elemOffset i b`, could not match. -/
+@[inline] def elemOffset (i b : Nat) : Nat := i * b
 
 /-- Sets the `width` bits at bit `offset`, for checking a member's position against C's. -/
 def fillOnes [CStorage σ] (st : σ) (offset width : Nat) : σ :=
