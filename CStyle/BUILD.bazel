@@ -196,6 +196,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Compiler.NameMangling",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        ":Header",
     ],
     module = "CStyle.Implements",
     public_deps = [
@@ -203,6 +204,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Compiler.NameMangling",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        ":Header",
     ],
     visibility = ["//:__subpackages__"],
 )
@@ -217,6 +219,21 @@ lean_module(
     module = "CStyle.Refines",
     public_deps = [
         ":Implements",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Check",
+    src = "Check.lean",
+    meta_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    module = "CStyle.Check",
+    public_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
     ],

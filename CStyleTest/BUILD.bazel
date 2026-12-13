@@ -40,6 +40,7 @@ build_test(
     name = "basics_test",
     targets = [
         ":Basics",
+        ":Check",
         ":Everyday",
         "//CStyleTest/ClaimApi:Implementation",
         "//CStyleTest/ClaimApi:Properties",
@@ -577,4 +578,35 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
     deps = ["@rules_lean//lean/stdlib:Std.Tactic.Do"],
+)
+
+lean_module(
+    name = "Check",
+    src = "Check.lean",
+    all_deps = [
+        ":CheckFails",
+        "//CStyleTest/TicketApi:Implementation",
+        "//CStyleTest/TicketApi:Properties",
+        "//CStyleTest/TicketApi:Spec",
+    ],
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Check",
+    public_deps = ["@rules_lean//lean/stdlib:Init"],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":Models",
+        "//:CStyle",
+    ],
+)
+
+lean_module(
+    name = "CheckFails",
+    src = "CheckFails.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.CheckFails",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
 )
