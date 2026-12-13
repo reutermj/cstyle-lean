@@ -1,0 +1,225 @@
+# Writing an API in four parts
+
+This is one way to build a C API with cstyle-lean, one the library supports directly: an API that
+is specified, proved and implemented fast. It is not the only way to use cstyle-lean. Code that
+wants only C syntax in Lean, proofs in another shape, or no proofs at all is supported as well,
+and no feature of the library depends on this pattern.
+
+The pattern has four parts:
+
+1. **API and spec**, in one declaration: what one call does.
+2. **Properties**: what the API promises, most often about sequences of calls.
+3. **Proof helpers**: lemmas and tactics that prove the properties.
+4. **Fast implementation**, proved equivalent to the spec, so every property holds for it too.
+
+The spec says how one call behaves: it is operational, and it runs. The properties say what is
+guaranteed: they are declarative. Everything a reviewer reads, parts 1 and 2, is plain C, and
+what the API promises is as little as callers need, so the implementation stays free to optimize.
+
+The worked example is in [CStyleTest/ClaimApi/](../CStyleTest/ClaimApi): a host with devices,
+each with cores, and `nh_claim_core`, which hands out a free core.
+
+## 1. API and spec in one declaration
+
+The model is plain C structs: the state the API's behaviour depends on (devices, cores, driver
+state), only as elaborate as it takes to say what is meant. An API function takes the model as a
+[model parameter](../README.md#model-parameters), and its body is the spec:
+
+```lean
+typedef struct nh_core nh_core;
+typedef struct nh_device nh_device;
+typedef int32_t nh_status;
+
+typedef struct {
+  bool claimed;
+} nh_core_state;
+
+typedef struct {
+  nh_core_state cores[4];
+  uint32_t num_cores;
+} nh_dev_state;
+
+-- The model: the devices a host has, and their cores.
+typedef struct {
+  nh_dev_state devices[2];
+  uint32_t num_devices;
+} nh_host;
+
+-- Claims the first free core of `device` and hands it out in `out`.
+export nh_status nh_claim_core<nh_host *host>(nh_device *device, nh_core **out) {
+  uint32_t d = nh_device_index<host>(device);
+  if (d >= host->num_devices) return NH_BAD_DEVICE;
+  for (uint32_t i = 0; i < host->devices[d].num_cores && i < 4; i++) {
+    if (!host->devices[d].cores[i].claimed) {
+      host->devices[d].cores[i].claimed = true;
+      *out = nh_core_handle(d, i);
+      return NH_OK;
+    }
+  }
+  return NH_BUSY;
+}
+```
+
+- `export`: part of the public API. Its C prototype, without the model parameters, is
+  `nh_claim_core.cExport`, for the generated header.
+- `extern` with a model parameter and a body: a platform call, such as a driver's; the body is our
+  model of what the platform does.
+- No keyword: a spec helper, such as `nh_device_index`, not part of the API.
+
+Write specs as plain C, with the simplest data structures that say what is meant, and no attention
+to speed: that is the implementation's job. Specs are deterministic. They run, so tests can call
+them, and witnesses (below) are proved by running them.
+
+Promise as little as callers need. A handle such as `nh_core *` is an identity: two handles are
+equal when they stand for the same object. The spec has to mint handles somehow, as
+`nh_core_handle` does from a device and a core index, but nothing outside the spec should depend
+on that numbering, so properties never cast a handle to `uintptr_t`. Using a handle after it has
+been released is a caller's mistake: leave it unspecified, a precondition, rather than giving it
+a defined result that every implementation then has to check for.
+
+Example: [CStyleTest/ClaimApi/Spec.lean](../CStyleTest/ClaimApi/Spec.lean).
+
+## 2. Properties
+
+Each property is a C function returning `bool`, true when the property holds. Read it as a test
+that passes for every input. A precondition is an early `return true`. Properties take the model by
+value and pass its address to calls, so they return a plain `bool`:
+
+```lean
+-- Two successful claims on a device never return the same core.
+bool prop_claims_are_exclusive(nh_host host, nh_device *dev) {
+  nh_core *a = NULL;
+  nh_core *b = NULL;
+  if (nh_claim_core<&host>(dev, &a) != NH_OK) return true;
+  if (nh_claim_core<&host>(dev, &b) != NH_OK) return true;
+  return a != b;
+}
+
+#property prop_claims_are_exclusive by ...
+```
+
+`#property` generates the theorem, that the function returns true for every value of its
+parameters:
+
+```lean
+prop_claims_are_exclusive.holds (host : nh_host) (dev : nh_device.«*») :
+  prop_claims_are_exclusive host dev = true
+```
+
+So nobody writes or reviews the statement: the C function is the whole statement, and any
+assumption is an early return in the C, where reviewers look.
+
+A property with early returns could hold only because they always return: two claims that never
+both succeed make `prop_claims_are_exclusive` true and say nothing. A witness shows they do not.
+It is a C function with no parameters, a concrete case, proved by running it with `#witness`.
+Every property with early returns gets one that reaches its final return:
+
+```lean
+bool witness_two_claims_succeed(void) {
+  nh_host host = two_devices();
+  nh_core *a = NULL;
+  nh_core *b = NULL;
+  if (nh_claim_core<&host>(device(0), &a) != NH_OK) return false;
+  if (nh_claim_core<&host>(device(0), &b) != NH_OK) return false;
+  return a != b;
+}
+
+#witness witness_two_claims_succeed
+```
+
+A property of the form "for every input there is an output such that" is usually a plain "for
+every input" one, because specs are deterministic: call the spec and check its result. A property
+that needs an existential with no value to compute it from gets its own form when a real API
+needs one.
+
+Example: [CStyleTest/ClaimApi/Properties.lean](../CStyleTest/ClaimApi/Properties.lean), with a
+second property, that a successful claim hands out a core that is not `NULL`.
+
+## 3. Proof helpers
+
+Lemmas, tactics, simp sets, invariants and, with part 4, the abstraction function. They may be as
+technical as they need: nobody reviewing the API has to read them. Two requirements:
+
+- Property and refinement statements stay generated and readable, however the helpers look.
+- Proofs build fast. A slow proof is a bug, as a slow test is.
+
+The example's helpers describe what a successful claim does (`nh_claim_core_ok`, proved with
+`mvcgen` and a loop invariant) and that cores have distinct handles, none of them `NULL`: see
+[CStyleTest/ClaimApi/Proofs.lean](../CStyleTest/ClaimApi/Proofs.lean).
+
+## 4. Fast implementation (not yet supported)
+
+This part is the target, not something cstyle-lean does today. The implementation is a function of
+the same name with no model parameter, over real state, with any optimization. Here cores are never
+released, so the claimed cores of a device are always its first few, and a count replaces the
+spec's loop:
+
+```lean
+static uint32_t num_devices;
+static uint32_t num_cores[2];
+-- Cores are claimed in order: those below `next_core[d]` are claimed.
+static uint32_t next_core[2];
+
+implements nh_status nh_claim_core(nh_device *device, nh_core **out) {
+  uintptr_t id = (uintptr_t)device;
+  if (id == 0 || id > (uintptr_t)num_devices) return NH_BAD_DEVICE;
+  uint32_t d = (uint32_t)(id - 1);
+  if (next_core[d] >= num_cores[d] || next_core[d] >= 4) return NH_BUSY;
+  *out = nh_core_handle(d, next_core[d]);
+  next_core[d]++;
+  return NH_OK;
+}
+
+-- What the implementation's state means in the spec's model.
+nh_host abs(void) {
+  nh_host h = {.num_devices = num_devices};
+  for (uint32_t d = 0; d < 2; d++) {
+    h.devices[d].num_cores = num_cores[d];
+    for (uint32_t i = 0; i < next_core[d] && i < 4; i++) h.devices[d].cores[i].claimed = true;
+  }
+  return h;
+}
+
+refines nh_claim_core with abs by ...
+```
+
+`refines` would generate the refinement theorem: for each export, the caller sees the same results
+from the implementation as from the spec, and `abs` of the implementation's new state is the spec's
+new state; `abs` of the initial state is the spec's initial state; and any invariant holds
+initially and is preserved. Together these say that any sequence of calls on the implementation
+returns what the spec returns, so every property holds for the implementation. Platform calls in
+the implementation are the real FFI; in the proof they are read as their `extern` model.
+
+Missing today, each separate work: implementation state (module-level `static` variables),
+`implements` and calling an `extern` without its model argument, and the `refines` command.
+
+## Reviewing code in this pattern
+
+What a C developer reviews, because no machine can:
+
+1. **The API**: prototypes, types, error codes, ownership.
+2. **The model state**: does it capture everything the behaviour depends on?
+3. **`extern` models**: does each match what the platform really does? This is the main point of
+   trust: the proofs are only as good as these models.
+4. **Spec bodies**: does one call do the right thing, edge cases included?
+5. **Properties**: are they the right promises, with nothing missing that callers rely on? Are the
+   early returns so strong that a property says nothing? Each needs a witness that reaches its
+   final return.
+
+What they can skip, because the build checks it:
+
+- property and refinement statements, which are generated;
+- proof helpers and proofs: no `sorry`, and only Lean's standard axioms;
+- the abstraction function;
+- the implementation's correctness: review it only for performance and maintainability.
+
+That requires the build to fail on a `sorry` or a non-standard axiom, on a property without
+`#property`, and on an export without a refinement proof. Today the example checks its axioms
+with `#print axioms` under `#guard_msgs`; the rest is for the Bazel rules below.
+
+## Bazel
+
+The pattern is to come with Bazel rules: the generated `.h` and a `cc_library` from the exports;
+the spec, property and proof modules built and checked; and the implementation built against the
+header, with the checks above. They are separate work. Using the pattern without the rules, or the
+rules for only some of the parts, will still work.
