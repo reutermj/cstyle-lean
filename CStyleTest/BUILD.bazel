@@ -41,6 +41,7 @@ build_test(
     targets = [
         ":Basics",
         ":Everyday",
+        "//CStyleTest/ClaimApi:Properties",
         ":Handles",
         ":HeaderApi",
         ":Headers",
@@ -461,5 +462,4 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
-    deps = ["@rules_lean//lean/stdlib:Std.Tactic.Do"],
 )
