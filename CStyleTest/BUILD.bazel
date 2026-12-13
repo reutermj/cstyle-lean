@@ -41,6 +41,7 @@ build_test(
     targets = [
         ":Basics",
         ":Everyday",
+        "//CStyleTest/ClaimApi:Implementation",
         "//CStyleTest/ClaimApi:Properties",
         ":Handles",
         ":HeaderApi",
@@ -54,6 +55,8 @@ build_test(
         ":OutParams",
         ":Pointers",
         ":Properties",
+        ":Refines",
+        ":RefinesClaim",
         ":Statics",
         ":Tagged",
         ":Typedefs",
