@@ -1657,8 +1657,8 @@ meta def pathReadLemmas (env : Environment) (name : Ident) (layout : Layout) (ca
   let mut cmds := #[]
   for p in done do
     if p.inTyped && p.member.count.isSome && !p.isElement then continue
-    -- The offset as `walk` builds it and `simp` leaves it: `0 + i * b` becomes `i * b`.
-    let dyn ← p.subs.mapM fun (i, b, _) => `($i * $(numLit b))
+    -- The offset as `walk` builds it and `simp` leaves it: `0 + e` becomes `e`.
+    let dyn ← p.subs.mapM fun (i, b, _) => `(elemOffset $i $(numLit b))
     let offset ← if p.offset == 0 && !dyn.isEmpty then
         dyn[1:].foldlM (fun acc t => `($acc + $t)) dyn[0]!
       else dyn.foldlM (fun acc t => `($acc + $t)) (numLit p.offset)
@@ -1672,7 +1672,7 @@ meta def pathReadLemmas (env : Environment) (name : Ident) (layout : Layout) (ca
         have : capacity ($s).storage = $capLit := ($s).wf.1
         unfold $(sub p.top):ident
         rw [$[$(p.rewrites):term],*]
-        all_goals first | omega | (congr 1 <;> omega)))
+        all_goals (try unfold elemOffset); first | omega | (congr 1 <;> omega)))
     -- With C's bounds check: past the end it reads zero, which is the member's `default`.
     if let (#[(i, _, n)], some size) := (p.subs, p.size?) then
       if (p.member.count.isNone || p.isElement) && !p.member.isBitField &&
@@ -1877,8 +1877,9 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     let ebits := sub s!"ebits_{x}"
     let size := sub s!"{x}_size"
     let elem ← typeTerm g.m.type
-    -- The element's offset as simp leaves the compiled read: `0 + i * eb` becomes `i * eb`.
-    let at_ ← if g.m.offset == 0 then `(i * $(g.eb)) else `($(g.off) + i * $(g.eb))
+    -- The element's offset as simp leaves the compiled read: `0 + e` becomes `e`.
+    let at_ ← if g.m.offset == 0 then `(elemOffset i $(g.eb))
+      else `($(g.off) + elemOffset i $(g.eb))
     let getElem ← `(by
       have h := arrayValue_getElem! $(g.ev) $(numLit g.m.count.get!) s.storage $(g.off) i ‹_›
       try simp only [Nat.zero_add] at h
@@ -2138,7 +2139,7 @@ meta def walk (env : Environment) (layout : Layout) (steps : List Step) :
     | .index i :: rest', { member := { count := some n, .. }, isElement := false, .. } =>
       let i' ← `(($i : Nat))
       let bits := Syntax.mkNumLit (toString place.member.bits)
-      place := { place with dynamic := place.dynamic.push (← `($i' * $bits)),
+      place := { place with dynamic := place.dynamic.push (← `(elemOffset $i' $bits)),
                             guards := place.guards.push (← `(decide ($i' < $(Syntax.mkNumLit (toString n))))),
                             isElement := true }
       rest := rest'

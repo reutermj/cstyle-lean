@@ -182,6 +182,29 @@ theorem blob_byte_eq (a : Archive) (i : uint32_t) :
     blob_byte a i = (a.blob.data : Array UInt8)[i.toNat]! := by
   simp [blob_byte]
 
+-- A literal subscript is a `Nat`: proofs see the element it names, past the end as well.
+static uint16_t bin_three(struct Bins b) { return b.bins[3]; }
+static uint16_t bin_past(struct Bins b) { return b.bins[9]; }
+static int32_t dot_two_y(struct Layer l) { return l.dots[2].y; }
+static uint16_t hist_five(struct Layer l) { return l.hist.bins[5]; }
+static uint16_t hists_bin_one(struct Layer l, uint32_t j) { return l.hists[1].bins[j]; }
+static struct Bins set_three(struct Bins b) { b.bins[3] = 7; return b; }
+
+theorem bin_three_eq (b : Bins) : bin_three b = (b.bins : Array UInt16)[3]! := by
+  simp [bin_three]
+theorem bin_past_eq (b : Bins) : bin_past b = (b.bins : Array UInt16)[9]! := by
+  simp [bin_past]
+theorem dot_two_y_eq (l : Layer) : dot_two_y l = ((l.dots : Array Dot)[2]!).y := by
+  simp [dot_two_y]
+theorem hist_five_eq (l : Layer) : hist_five l = (l.hist.bins : Array UInt16)[5]! := by
+  simp [hist_five]
+theorem hists_bin_one_eq (l : Layer) (j : uint32_t) (hj : j.toNat < 8) :
+    hists_bin_one l j = (((l.hists : Array Bins)[1]!).bins : Array UInt16)[j.toNat]! := by
+  simp [hists_bin_one, hj]
+theorem set_three_eq (b : Bins) :
+    (set_three b).bins = (b.bins : Array UInt16).modify 3 (fun _ => 7) := by
+  simp [set_three]
+
 #guard c!((uint8_t)-1) == 255
 
 -- Every member type reads back what was written, so every struct gets extensionality and nests.
