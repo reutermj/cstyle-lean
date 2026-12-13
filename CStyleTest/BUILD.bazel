@@ -51,6 +51,7 @@ build_test(
         ":Models",
         ":OutParams",
         ":Pointers",
+        ":Properties",
         ":Tagged",
         ":Typedefs",
         ":Unions",
@@ -447,4 +448,18 @@ cstyle_c_api(
     name = "models_api",
     module = ":Models",
     module_name = "CStyleTest.Models",
+)
+
+lean_module(
+    name = "Properties",
+    src = "Properties.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Properties",
+    public_deps = [
+        ":Models",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = ["@rules_lean//lean/stdlib:Std.Tactic.Do"],
 )

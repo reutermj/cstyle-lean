@@ -91,19 +91,6 @@ nh_device *device(uint32_t i) {
   return (nh_device *)(uintptr_t)(i + 1);
 }
 
--- A property, run over the model: two successful claims on a device never return the same core.
-bool prop_claims_are_exclusive<nh_host *host>(nh_device *dev) {
-  nh_core *a = NULL;
-  nh_core *b = NULL;
-  if (nh_claim_core<host>(dev, &a) != NH_OK) return true;
-  if (nh_claim_core<host>(dev, &b) != NH_OK) return true;
-  return a != b;
-}
-
-#guard (prop_claims_are_exclusive two_devices (device 0)).1
-#guard (prop_claims_are_exclusive two_devices (device 1)).1
-#guard (prop_claims_are_exclusive two_devices (device 7)).1
-
 -- What each claim returns, and the handle it hands out.
 uint32_t claims(uint32_t dev) {
   nh_host h = two_devices();
