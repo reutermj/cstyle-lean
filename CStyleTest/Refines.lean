@@ -88,12 +88,10 @@ refines nh_claim_core with abs, inv by
         simpa using h
       simp [h1, h2, NH_OK, hinv]
       have hs := nh_host.claimed_size host
-      generalize host.claimed = a at *
-      generalize dev.toNat = i at *
       have hn : ∀ n : Nat, CStyle.CIndex.toNat n = n := fun _ => rfl
-      simp only [hn]
-      rcases (by omega : i = 0 ∨ i = 1) with rfl | rfl <;>
-        simp [getElem!_pos, Array.getElem_modify, hs] <;> ac_rfl
+      simp only [hn] at *
+      rcases (by omega : dev.toNat = 0 ∨ dev.toNat = 1) with h | h <;>
+        simp [h, getElem!_pos, Array.getElem_modify, hs] at * <;> ac_rfl
 
 refines nh_claims with abs, inv by
   simpa [nh_claims, nh_claims.impl, abs, inv] using hinv
@@ -172,12 +170,10 @@ theorem prop_claim_counts_holds (host : nh_host) (dev : uint32_t) :
         have h := UInt32.lt_iff_toNat_lt.mp (UInt32.not_le.mp h1)
         simpa using h
       have hs := nh_host.claimed_size host
-      generalize host.claimed = a at *
-      generalize dev.toNat = i at *
       have hn : ∀ n : Nat, CStyle.CIndex.toNat n = n := fun _ => rfl
-      simp only [hn]
-      rcases (by omega : i = 0 ∨ i = 1) with rfl | rfl <;>
-        simp [getElem!_pos, Array.getElem_modify, hs] <;> ac_rfl
+      simp only [hn] at *
+      rcases (by omega : dev.toNat = 0 ∨ dev.toNat = 1) with h | h <;>
+        simp [h, getElem!_pos, Array.getElem_modify, hs] at * <;> ac_rfl
 
 -- The same of the implementation, from the refinement theorems and the spec's property.
 theorem impl_claim_counts (host : nh_host) (claims dev : uint32_t) (h : inv host claims = true) :
