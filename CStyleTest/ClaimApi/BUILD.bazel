@@ -39,3 +39,20 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "Implementation",
+    src = "Implementation.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.ClaimApi.Implementation",
+    public_deps = [
+        ":Spec",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":Proofs",
+        ":Properties",
+    ],
+)
