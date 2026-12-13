@@ -9,3 +9,4 @@ public import CStyle.Header
 public import CStyle.Moves
 public import CStyle.Termination
 public import CStyle.HeapArrays
+public import CStyle.Property
