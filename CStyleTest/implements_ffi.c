@@ -10,11 +10,14 @@ nh_status nh_claim_core(int32_t fd, nh_core **out);
 uint32_t nh_claims(void);
 nh_status nh_claim_pair(int32_t fd, nh_core **a, nh_core **b);
 void nh_counts(uint32_t *total, bool *any);
+uint32_t nh_free(void);
 
 // The first failed check's number, or 0.
 uint32_t run_implements_ffi(uint32_t unused) {
   (void)unused;
   nh_core *c = NULL;
+  // The helpers' calls are the real driver's: two cores free on each device.
+  if (nh_free() != 4) return 9;
   // The real driver's cores, 5 and 6 on device 0, in the handle `fd * 16 + slot + 1`.
   if (nh_claim_core(0, &c) != 0 || c != (nh_core *)(uintptr_t)6) return 1;
   if (nh_claim_core(0, &c) != 0 || c != (nh_core *)(uintptr_t)7) return 2;
@@ -33,5 +36,6 @@ uint32_t run_implements_ffi(uint32_t unused) {
   bool any = false;
   nh_counts(&total, &any);
   if (total != 4 || !any) return 8;
+  if (nh_free() != 0) return 10;
   return 0;
 }

@@ -64,7 +64,9 @@ export nh_status nh_claim_core<nh_host *host>(nh_device *device, nh_core **out) 
   `nh_claim_core.cExport`, for the generated header.
 - `extern` with a model parameter and a body: a platform call, such as a driver's; the body is our
   model of what the platform does.
-- No keyword: a spec helper, such as `nh_device_index`, not part of the API.
+- No keyword: a spec helper, such as `nh_device_index`, not part of the API. One without model
+  parameters calling an `extern` without its model is an implementation's helper instead, making
+  the real platform call.
 
 Write specs as plain C, with the simplest data structures that say what is meant, and no attention
 to speed: that is the implementation's job. Specs are deterministic. They run, so tests can call

@@ -395,6 +395,53 @@ meta def entryPoint (f : Ident) (fName : Name) (n : Nat) (cParams : Array Syntax
     if result.isSome then src := src ++ "  return cstyle_v;\n"
   return src ++ "}\n"
 
+/-- The model parameters the function `f`, with the C parameters `params`, takes hidden, for the
+calls in `body` without model arguments that make platform calls: each `extern`'s is the
+platform's, through the shim `owner.g` (`platformCall`); a helper's is the helper itself; and in an
+implementation (`self` is `f.impl`), an export's with an implementation is that implementation.
+Each is passed the model parameters of its name, as are `f`'s own calls, of `self`. Returns them,
+each with the function it is for, the calls to redirect (`redirectCalls`), and the shims to
+declare. `what` names `f` in errors. -/
+meta def hiddenModel (f : Ident) (owner self : Name) (params : Array Syntax) (body : Syntax)
+    (what : String) :
+    CommandElabM (Array (Syntax × Name) × Array (Name × Name × Array Name) × Array (Ident × Ident)) := do
+  let implementation := self != f.getId
+  let article := if what.startsWith "i" then "an" else "a"
+  let mut ghosts : Array (Syntax × Name) := #[]
+  let mut redirects : Array (Name × Name × Array Name) := #[]
+  let mut platform : Array (Ident × Ident) := #[]
+  let mut seen : Array Name := #[]
+  for g in plainCallees body do
+    let gId := g.getId
+    if gId == f.getId || seen.contains gId then continue
+    seen := seen.push gId
+    let isExtern := (← liftTermElabM (recordOf? g `cExtern)).isSome
+    let isHelper := !isExtern && (← liftTermElabM (isPlatformCallee g))
+    let implemented := implementation && (← liftTermElabM (cDecl? g `impl)).isSome &&
+      (← liftTermElabM (recordOf? g `cExport)).isSome
+    unless isExtern || isHelper || implemented do continue
+    let model ← liftTermElabM (recordOf? g (if implemented then `impl.cModel else `cModel))
+    let ps ← parseModel (model.getD "")
+    for p in ps do
+      -- Whatever writes it takes it, so none takes it `const`.
+      let p := p.setArg 0 mkNullNode
+      match ghosts.find? (paramName ·.1 == paramName p) with
+      | some (q, h) =>
+        unless cParamText q == cParamText p do
+          throwErrorAt g "`{gId}` takes a model parameter `{cParamText p}`, but `{h}` takes \
+            `{cParamText q}`: {article} {what} calling both cannot pass the same one"
+      | none => ghosts := ghosts.push (p, gId)
+    let target := if isExtern then owner ++ gId else if isHelper then gId else gId ++ `impl
+    if isExtern then platform := platform.push (⟨g⟩, mkIdentFrom g target)
+    redirects := redirects.push (gId, target, ps.map paramName)
+  redirects := redirects.push (f.getId, self, ghosts.map (paramName ·.1))
+  let taken := params.map paramName ++ (localsIn body).map (·.getId)
+  for (p, g) in ghosts do
+    if taken.contains (paramName p) then
+      throwErrorAt f "`{paramName p}` is a model parameter of `{g}`, which this {what} takes \
+        hidden to call it: a parameter or local of the same name would hide it"
+  return (ghosts, redirects, platform)
+
 @[command_elab cImplements] meta def elabCImplements : CommandElab := fun stx => do
   let d := stx[1]
   let some sig := stx[2].isStrLit? | throwUnsupportedSyntax
@@ -408,41 +455,9 @@ meta def entryPoint (f : Ident) (fName : Name) (n : Nat) (cParams : Array Syntax
   if (← getEnv).contains (fName ++ `impl) then
     throwErrorAt f "`{f.getId}` has an implementation already"
   let body := d[8]
-  -- What its calls call: an `extern` the platform, an export its implementation, each passed the
-  -- model parameters of its name, which the implementation takes hidden.
-  let mut ghosts : Array (Syntax × Name) := #[]
-  let mut redirects : Array (Name × Name × Array Name) := #[]
-  let mut platform : Array (Ident × Ident) := #[]
-  let mut seen : Array Name := #[]
-  for g in plainCallees body do
-    let gId := g.getId
-    if gId == f.getId || seen.contains gId then continue
-    seen := seen.push gId
-    let isExtern := (← liftTermElabM (recordOf? g `cExtern)).isSome
-    let implemented := (← liftTermElabM (cDecl? g `impl)).isSome &&
-      (← liftTermElabM (recordOf? g `cExport)).isSome
-    unless isExtern || implemented do continue
-    let model ← liftTermElabM (recordOf? g (if isExtern then `cModel else `impl.cModel))
-    let ps ← parseModel (model.getD "")
-    for p in ps do
-      -- Whatever writes it takes it, so none takes it `const`.
-      let p := p.setArg 0 mkNullNode
-      match ghosts.find? (paramName ·.1 == paramName p) with
-      | some (q, h) =>
-        unless cParamText q == cParamText p do
-          throwErrorAt g "`{gId}` takes a model parameter `{cParamText p}`, but `{h}` takes \
-            `{cParamText q}`: an implementation calling both cannot pass the same one"
-      | none => ghosts := ghosts.push (p, gId)
-    let target := if isExtern then f.getId ++ `impl ++ gId else gId ++ `impl
-    if isExtern then platform := platform.push (⟨g⟩, mkIdentFrom g target)
-    redirects := redirects.push (gId, target, ps.map paramName)
-  redirects := redirects.push (f.getId, f.getId ++ `impl, ghosts.map (paramName ·.1))
   let params := d[6].getSepArgs
-  let taken := params.map paramName ++ (localsIn body).map (·.getId)
-  for (p, g) in ghosts do
-    if taken.contains (paramName p) then
-      throwErrorAt f "`{paramName p}` is a model parameter of `{g}`, which this implementation \
-        takes hidden to call it: a parameter or local of the same name would hide it"
+  let (ghosts, redirects, platform) ←
+    hiddenModel f (f.getId ++ `impl) (f.getId ++ `impl) params body "implementation"
   let n := ghosts.size
   let implId := mkIdentFrom f (f.getId ++ `impl)
   let cParams := params.filter (!isVoidParam ·)
@@ -459,6 +474,40 @@ meta def entryPoint (f : Ident) (fName : Name) (n : Nat) (cParams : Array Syntax
   let glue ← entryPoint f fName n cParams
   let glueId := mkIdentFrom f (f.getId ++ `impl ++ `cGlue)
   elabCommand (← `(command| @[expose] public def $glueId : String := $(Syntax.mkStrLit glue)))
+
+/-! ### Helpers
+
+A function without a keyword or model parameters that makes a platform call, `g(x)` for an `extern`
+`g<M *m>`, is an implementation's helper, as C code factors platform calls into helpers. Its calls
+are an implementation's: `f` takes the model parameters hidden, first, passing them on, and calls C's
+`g` through its own shim, `f.g`. It records its model parameters (`f.cModel`), so that a function
+calling it without model arguments, an implementation or another helper, takes and passes them
+too. A function with model parameters is a spec function, whose calls pass the model. -/
+
+@[command_elab cHelper] meta def elabCHelper : CommandElab := fun stx => do
+  let d := stx[1]
+  let some sig := stx[2].isStrLit? | throwUnsupportedSyntax
+  let f : Ident := ⟨d[4]⟩
+  let body := d[8]
+  -- Callers held back for a prototype were checked as passing no model arguments.
+  if ← callsPending f.getId body then
+    throwErrorAt f "functions calling each other through prototypes cannot make platform calls: \
+      `{f.getId}` does"
+  let params := d[6].getSepArgs
+  let (ghosts, redirects, platform) ← hiddenModel f f.getId f.getId params body "helper"
+  let n := ghosts.size
+  let cParams := params.filter (!isVoidParam ·)
+  let helper := (d.setArg 6 (mkNullNode (mkSepArray (ghosts.map (·.1) ++ cParams)
+    (mkAtom ",")))).setArg 8 (redirectCalls redirects body)
+  for (g, shim) in platform do
+    platformCall g shim
+  let isStatic := (optional? d[0]).isSome
+  let model := mkIdentFrom f (f.getId ++ `cModel)
+  let text := Syntax.mkStrLit (", ".intercalate (ghosts.toList.map (cParamText ·.1)))
+  elabCommand (← if isStatic then `(command| private def $model : String := $text)
+    else `(command| @[expose] public def $model : String := $text))
+  for c in ← liftMacroM (transFunction helper n (if isStatic then "static" else "") sig #[]) do
+    elabCommand c
 
 /-- `c_glue% M`: the C code of the module `M`'s implementations (`f.impl.cGlue`): for each, C's
 `f`, which calls it. -/

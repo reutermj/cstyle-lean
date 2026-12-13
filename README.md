@@ -415,7 +415,7 @@ The model exists in specs and proofs only. A call passes it the same way, `nh_cl
 | `T f<M *m, ...>(params) { ... }` | `f`, taking the model parameters first, then the others. Written through, a model parameter comes back as a [reference](#pointers), as any pointer parameter does. A function may have model parameters without `export`, as a spec helper does. |
 | `f<m>(args)` | `f m args`. The model arguments are parsed above comparisons, so `f<(a < b)>(x)` needs its parentheses. |
 | `export T f<...>(...)` | part of the public API: `f.cExport` is its C prototype, without the model parameters, for [the generated header](#the-apis-header). |
-| `extern T f<...>(...) { ... }` | a platform call, whose body is its model: a spec function like any other, with its C prototype in `f.cExtern`. It needs a body. In an [implementation](#implementations), a call without the model arguments is the real platform's. |
+| `extern T f<...>(...) { ... }` | a platform call, whose body is its model: a spec function like any other, with its C prototype in `f.cExtern`. It needs a body. In an [implementation](#implementations), or a helper of one, a call without the model arguments is the real platform's. |
 | `T f<M *m>(...);` | a prototype, for functions calling each other; the definition must have as many model parameters. |
 
 A call passes as many model arguments as its function has model parameters, none for a function
@@ -583,6 +583,7 @@ body models the driver. Called without its model argument, as here, it is the re
 | `g(args)` in it, for an `extern` `g<M *m>` | In Lean, `g` itself, the model, which proofs read: `f.impl` takes `g`'s model parameters first, hidden, and passes them on. Compiled, the C call of `g`: through `f.impl.g`, whose Lean definition is `g` and whose compiled code (`implemented_by`) calls C. |
 | `h(args)` in it, for an export `h` with an implementation; `f(args)` | `h.impl`, `f.impl`: C calls the implementation. |
 | Static variables | as for any function: `f.impl` takes them after the hidden model parameters. |
+| A function without a keyword or model parameters calling an `extern` without its model: a helper | the same: `h` takes the model parameters hidden and calls C through `h.g`. It records them in `h.cModel`, so an implementation or another helper calling it without model arguments takes and passes them too. A spec function calls it with them: `h<host>(x)`. |
 
 So `nh_claim_core.impl host claims fd out` returns `(status, host, claims, out)`, and a proof about
 it reads the driver call as the model: `(nh_claim_core.impl one_core 5 0 c_null%).1 = NH_OK` is
@@ -617,9 +618,8 @@ they are. Calls are not synchronized, as C's static variables are not.
 Only what C and Lean represent alike crosses between them: scalars, handles, pointers to them that
 the function reads or writes through (`uint32_t *slot`, `nh_core **out`), and results of scalars
 and handles. Anything else is an error, for an export with an implementation and for an `extern`
-it calls. Not supported yet: a function without a keyword calling an `extern` without its model, as
-an implementation's helper would; an implementation among functions calling each other through
-prototypes.
+it calls. Not supported yet: an implementation or helper among functions calling each other
+through prototypes; a helper calling an export's implementation.
 
 [CStyleTest/Implements.lean](CStyleTest/Implements.lean) has the examples above, and
 [CStyleTest/implements_ffi.c](CStyleTest/implements_ffi.c) calls them from C, with a driver of its
