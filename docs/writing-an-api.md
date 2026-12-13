@@ -190,8 +190,10 @@ initially and is preserved. Together these say that any sequence of calls on the
 returns what the spec returns, so every property holds for the implementation. Platform calls in
 the implementation are the real FFI; in the proof they are read as their `extern` model.
 
-Missing today, each separate work: implementation state (module-level `static` variables),
-`implements` and calling an `extern` without its model argument, and the `refines` command.
+The implementation's state, the `static` variables, works today (see
+[Static variables](../README.md#static-variables)): each function using one takes it as a
+parameter hidden from C, so `abs` is a function of them. Missing, each separate work: `implements`
+and calling an `extern` without its model argument, and the `refines` command.
 
 ## Reviewing code in this pattern
 

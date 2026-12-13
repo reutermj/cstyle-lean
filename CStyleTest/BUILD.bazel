@@ -53,6 +53,7 @@ build_test(
         ":OutParams",
         ":Pointers",
         ":Properties",
+        ":Statics",
         ":Tagged",
         ":Typedefs",
         ":Unions",
@@ -458,6 +459,34 @@ lean_module(
     module = "CStyleTest.Properties",
     public_deps = [
         ":Models",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Statics",
+    src = "Statics.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Statics",
+    public_deps = [
+        ":StaticsA",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "StaticsA",
+    src = "StaticsA.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.StaticsA",
+    public_deps = [
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",
     ],
