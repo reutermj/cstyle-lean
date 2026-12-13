@@ -69,6 +69,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | Literals: `42`, `0xff`, `1.5`, `'a'`, suffixes `1u`, `10UL`, `1LL`, `1.5f` | A literal without a suffix takes its type from where it is used. With one it has the suffix's type: `u` is `uint32_t`, `l` and `ll` are `int64_t`, `ul` and `ull` are `uint64_t`, `f` is `float`. `'a'` is the number 97. |
 | Functions | `def`, with the body in `Id.run do`. `static` makes the function `private`; `inline` adds `@[inline]`. A function calling itself is a `def` when CStyle can prove its recursion ends (`c_decreasing`: down a list or tree through `p->next` after `p` was found not `NULL`, or on a smaller integer, as `fib(n - 1)` after `n < 2` was ruled out), which proofs unfold; otherwise a `partial def`, which they cannot. Functions calling each other, declared with a prototype `bool f(uint32_t n);` first, are `partial def`s declared together in a `mutual` block once all of them are defined. |
 | Model parameters, `f<M *m>(...)`, and `export`, `extern` | A function taking the model first, with its C prototype recorded; see [Model parameters](#model-parameters). |
+| `implements T f(...)` | `f.impl`, the code C runs for the export `f`; see [Implementations](#implementations). |
 | `static T x = …;` at the top level | A variable of the module, which a function using it takes as a hidden parameter; see [Static variables](#static-variables). |
 | A local declared again in another scope, as `i` in two loops | Renamed within its scope (`i_1`): Lean allows one mutable variable of a name per function. |
 | Locals, assignment, `+=` and the other compound assignments, `x++`, `++x` | `let mut` and reassignment |
@@ -414,7 +415,7 @@ The model exists in specs and proofs only. A call passes it the same way, `nh_cl
 | `T f<M *m, ...>(params) { ... }` | `f`, taking the model parameters first, then the others. Written through, a model parameter comes back as a [reference](#pointers), as any pointer parameter does. A function may have model parameters without `export`, as a spec helper does. |
 | `f<m>(args)` | `f m args`. The model arguments are parsed above comparisons, so `f<(a < b)>(x)` needs its parentheses. |
 | `export T f<...>(...)` | part of the public API: `f.cExport` is its C prototype, without the model parameters, for [the generated header](#the-apis-header). |
-| `extern T f<...>(...) { ... }` | a platform call, whose body is its model: a spec function like any other, with its C prototype in `f.cExtern`. It needs a body. |
+| `extern T f<...>(...) { ... }` | a platform call, whose body is its model: a spec function like any other, with its C prototype in `f.cExtern`. It needs a body. In an [implementation](#implementations), a call without the model arguments is the real platform's. |
 | `T f<M *m>(...);` | a prototype, for functions calling each other; the definition must have as many model parameters. |
 
 A call passes as many model arguments as its function has model parameters, none for a function
@@ -554,6 +555,75 @@ pointers, and `static const` (write `const`).
 
 [CStyleTest/Statics.lean](CStyleTest/Statics.lean) has the examples above, running, and a
 sequence of calls from the initial state.
+
+## Implementations
+
+The spec of an export says what one call does to the model, and runs; it is not the code C should
+run. `implements` gives that code, with the export's C prototype and no model parameters:
+
+```lean
+static uint32_t claims = 0;
+
+implements nh_status nh_claim_core(int32_t fd, nh_core **out) {
+  if (fd < 0 || fd >= 2) return NH_BAD_DEVICE;
+  uint32_t slot = 0;
+  if (nh_drv_reserve(fd, &slot) != 0) return NH_BUSY;
+  claims++;
+  *out = nh_core_handle(fd, slot);
+  return NH_OK;
+}
+```
+
+`nh_drv_reserve` is an `extern`, `nh_drv_reserve<nh_host *host>(int32_t fd, uint32_t *slot)`, whose
+body models the driver. Called without its model argument, as here, it is the real driver.
+
+| C | Lean |
+|---|---|
+| `implements T f(params) { ... }` | `f.impl`, the implementation; `f` stays the spec. `f` must be an `export` declared before it, with the same C prototype. |
+| `g(args)` in it, for an `extern` `g<M *m>` | In Lean, `g` itself, the model, which proofs read: `f.impl` takes `g`'s model parameters first, hidden, and passes them on. Compiled, the C call of `g`: through `f.impl.g`, whose Lean definition is `g` and whose compiled code (`implemented_by`) calls C. |
+| `h(args)` in it, for an export `h` with an implementation; `f(args)` | `h.impl`, `f.impl`: C calls the implementation. |
+| Static variables | as for any function: `f.impl` takes them after the hidden model parameters. |
+
+So `nh_claim_core.impl host claims fd out` returns `(status, host, claims, out)`, and a proof about
+it reads the driver call as the model: `(nh_claim_core.impl one_core 5 0 c_null%).1 = NH_OK` is
+proved by `decide`.
+
+C calls the implementation through `f`, a C function with the export's prototype that
+`c_glue% Module` generates for the module's implementations, and the Bazel macro `cstyle_c_impl`
+compiles:
+
+```starlark
+load("@cstyle_lean//:defs.bzl", "cstyle_c_impl")
+
+lean_module(
+    name = "Cores",
+    ...
+    cc_deps = [":driver"],  # the platform: `nh_drv_reserve`
+)
+
+cstyle_c_impl(
+    name = "cores_c",  # `nh_status nh_claim_core(int32_t fd, nh_core **out)`, ...
+    module = ":Cores",
+    module_name = "Net.Cores",
+)
+```
+
+The C function keeps the module's static variables between calls, each in an `IO.Ref` set to the
+variable's initial value when the module is initialized; a program calling it initializes the
+module first, as for any Lean code called from C (a Lean program does so itself). It passes the
+hidden model parameters `default`: they exist for proofs only, and the real driver leaves them as
+they are. Calls are not synchronized, as C's static variables are not.
+
+Only what C and Lean represent alike crosses between them: scalars, handles, pointers to them that
+the function reads or writes through (`uint32_t *slot`, `nh_core **out`), and results of scalars
+and handles. Anything else is an error, for an export with an implementation and for an `extern`
+it calls. Not supported yet: a function without a keyword calling an `extern` without its model, as
+an implementation's helper would; an implementation among functions calling each other through
+prototypes.
+
+[CStyleTest/Implements.lean](CStyleTest/Implements.lean) has the examples above, and
+[CStyleTest/implements_ffi.c](CStyleTest/implements_ffi.c) calls them from C, with a driver of its
+own.
 
 ## How it differs from C
 

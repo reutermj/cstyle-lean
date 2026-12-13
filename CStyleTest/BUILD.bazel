@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_lean//lean:defs.bzl", "lean_module", "lean_test")
-load("//:defs.bzl", "cstyle_c_api", "cstyle_c_structs")
+load("//:defs.bzl", "cstyle_c_api", "cstyle_c_impl", "cstyle_c_structs")
 
 lean_module(
     name = "Basics",
@@ -46,6 +46,7 @@ build_test(
         ":HeaderApi",
         ":Headers",
         ":Heap",
+        ":Implements",
         ":Imports",
         ":Large",
         ":Loops",
@@ -491,4 +492,58 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Implements",
+    src = "Implements.lean",
+    # The platform its implementations call.
+    cc_deps = [":implements_driver"],
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Implements",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "ImplementsFfi",
+    src = "ImplementsFfi.lean",
+    cc_deps = [
+        ":implements_c",
+        ":implements_ffi",
+    ],
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.ImplementsFfi",
+    public_deps = ["@rules_lean//lean/stdlib:Init"],
+    visibility = ["//:__subpackages__"],
+    deps = [":Implements"],
+)
+
+cc_library(
+    name = "implements_driver",
+    srcs = ["implements_driver.c"],
+)
+
+# The C functions of the implementations in `Implements`.
+cstyle_c_impl(
+    name = "implements_c",
+    module = ":Implements",
+    module_name = "CStyleTest.Implements",
+)
+
+cc_library(
+    name = "implements_ffi",
+    srcs = ["implements_ffi.c"],
+)
+
+# C calls the implementations, which call the platform.
+lean_test(
+    name = "implements_ffi_test",
+    main = ":ImplementsFfi",
 )

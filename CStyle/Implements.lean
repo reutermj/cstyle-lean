@@ -1,0 +1,482 @@
+module
+
+public meta import Lean.Elab.Command
+public meta import Lean.Compiler.NameMangling
+public import CStyle.Syntax
+
+/-!
+Implementations: `implements T f(params) { ... }` is the code C runs for the exported function
+`f`, whose declaration, `export T f<M *m>(params) { ... }`, is its spec. The implementation has the
+export's C prototype and no model parameters: it keeps its state in static variables and calls the
+real platform.
+
+It is the Lean function `f.impl`, so `f` remains the spec. A call in it of an `extern` without its
+model argument, `g(x)`, is the platform's real function. In Lean, which has only the `extern`'s
+model to go by, it is the model: `f.impl` takes the `extern`'s model parameters first, as hidden
+ones, and passes them to `g`, so proofs read the implementation's platform calls as their models.
+The compiled code calls C's `g` instead, through `f.impl.g`, whose Lean definition is `g` and
+whose compiled code (`implemented_by`) is the C call. The hidden model parameters do not exist in
+C: the compiled code passes them `default`, and the real calls leave them as they are.
+
+A call of another export with an implementation, `h(x)`, is that implementation, `h.impl`, as C
+would call it; a call of `f` itself is `f.impl`.
+
+C calls the implementation through `f`, a C function generated with the export's prototype
+(`f.impl.cGlue`, collected by `c_glue%`). It keeps the static variables between calls, each in an
+`IO.Ref` the module initializes to the variable's initial value, and passes and writes back the
+arguments. Only what C and Lean represent alike crosses: scalars, handles (pointers to incomplete
+structs), and pointers to them for the function to write through.
+-/
+
+public section
+
+namespace CStyle
+
+open Lean Elab Command
+
+/-- `cstyle_implements% d sig`: the function `d`, with the C prototype `sig`, implementing the
+export of its name. -/
+syntax (name := cImplements) "cstyle_implements%" cdecl str : command
+
+/-- The string `f.suffix` records, if CStyle made one. -/
+meta def recordOf? (f : Syntax) (suffix : Name) : Term.TermElabM (Option String) := do
+  let some (.defnInfo d) ← cDecl? f suffix | return none
+  let .lit (.strVal s) := d.value.consumeMData | return none
+  return some s
+
+/-- The parameters of the C declaration `text` without its `void`: those of `T f(params);`, or
+the model parameters `params` alone. -/
+meta def parseParams (text : String) : CommandElabM (Array Syntax) := do
+  match Parser.runParserCategory (← getEnv) `cdecl text with
+  | .ok stx =>
+    let ps := (normalizeNames stx)[6].getSepArgs
+    return ps.filter (!isVoidParam ·)
+  | .error e => throwError "cannot read the C declaration `{text}`: {e}"
+
+/-- The model parameters `text` records (`f.cModel`), as parameters. -/
+meta def parseModel (text : String) : CommandElabM (Array Syntax) :=
+  if text.isEmpty then pure #[] else parseParams s!"void cstyle_model({text});"
+
+/-- The name of a parameter. -/
+meta def paramName (p : Syntax) : Name := if p[3].getNumArgs == 0 then .anonymous else p[3][0].getId
+
+/-! ### Crossing between C and Lean -/
+
+/-- A scalar type as C and as Lean's compiled code have it, and how Lean boxes it. -/
+structure CScalar where
+  /-- The C type, `int32_t`. -/
+  c : String
+  /-- The type Lean's compiled code uses for it, `uint32_t`. -/
+  abi : String
+  box : String
+  unbox : String
+
+/-- The scalar the Lean type `t` is, if it is one. -/
+meta def scalarOf? (t : Expr) : MetaM (Option CScalar) := do
+  let t ← Meta.whnfR t
+  let small (c abi : String) : CScalar := ⟨c, abi, "lean_box", "lean_unbox"⟩
+  return match t.constName? with
+  | some ``UInt8 => small "uint8_t" "uint8_t"
+  | some ``UInt16 => small "uint16_t" "uint16_t"
+  | some ``UInt32 => some ⟨"uint32_t", "uint32_t", "lean_box_uint32", "lean_unbox_uint32"⟩
+  | some ``UInt64 => some ⟨"uint64_t", "uint64_t", "lean_box_uint64", "lean_unbox_uint64"⟩
+  | some ``Int8 => small "int8_t" "uint8_t"
+  | some ``Int16 => small "int16_t" "uint16_t"
+  | some ``Int32 => some ⟨"int32_t", "uint32_t", "lean_box_uint32", "lean_unbox_uint32"⟩
+  | some ``Int64 => some ⟨"int64_t", "uint64_t", "lean_box_uint64", "lean_unbox_uint64"⟩
+  | some ``Bool => small "bool" "uint8_t"
+  | some ``USize => some ⟨"size_t", "size_t", "lean_box_usize", "lean_unbox_usize"⟩
+  | some ``Float => some ⟨"double", "double", "lean_box_float", "lean_unbox_float"⟩
+  | some ``Float32 => some ⟨"float", "float", "lean_box_float32", "lean_unbox_float32"⟩
+  | _ => none
+
+/-- A handle, `T *` for an incomplete struct `T`, is its identity, a `uintptr_t`. -/
+meta def handleScalar : CScalar := ⟨"void *", "uint64_t", "lean_box_uint64", "lean_unbox_uint64"⟩
+
+meta def crossesAsHandle (t : Expr) : MetaM Bool := do
+  let cls := mkApp (mkConst ``CHandle) t
+  return (← Meta.trySynthInstance cls) matches .some _
+
+/-- How a C parameter crosses into Lean. -/
+inductive Crossing where
+  /-- `T x`, a scalar, or `T *x` for a handle `T *`: passed as it is. -/
+  | value (s : CScalar)
+  /-- `T *x`, written through when the function changes `*x`: Lean takes `*x` and returns its
+  new value. A handle's is `T **x`. -/
+  | through (s : CScalar)
+
+meta instance : Inhabited Crossing := ⟨.value ⟨"", "", "", ""⟩⟩
+
+meta def Crossing.scalar : Crossing → CScalar
+  | .value s | .through s => s
+
+/-- C's declaration of `x` of type `ty`: `int32_t x`, `void *x`. -/
+meta def cVarDecl (ty x : String) : String :=
+  if ty.endsWith "*" then ty ++ x else ty ++ " " ++ x
+
+/-- C's parameter list of `ps`: `(void)` for none. -/
+meta def cParamList (ps : Array String) : String :=
+  s!"({if ps.isEmpty then "void" else ", ".intercalate ps.toList})"
+
+/-- C's declaration of `x`, a value of `s`. -/
+meta def CScalar.decl (s : CScalar) (x : String) : String := cVarDecl s.c x
+
+/-- `e`, a C value of `s`, as Lean's compiled code has it. -/
+meta def CScalar.toAbi (s : CScalar) (e : String) : String :=
+  if s.c.endsWith "*" then s!"({s.abi})(uintptr_t){e}" else s!"({s.abi}){e}"
+
+/-- `e`, a value of `s` as Lean's compiled code has it, as C's. -/
+meta def CScalar.ofAbi (s : CScalar) (e : String) : String :=
+  if s.c.endsWith "*" then s!"({s.c})(uintptr_t){e}" else s!"({s.c}){e}"
+
+/-- How the parameter `p`, whose Lean type is `t`, crosses between C and Lean. -/
+meta def crossingOf (p : Syntax) (t : Expr) : TermElabM Crossing := do
+  let stars := p[2].getNumArgs
+  let fail {α} : TermElabM α := throwErrorAt p "`{cParamText p}` cannot cross between C and \
+    Lean: only scalars, handles and pointers to them can, a pointer only to be read and written \
+    through"
+  if p[3].getNumArgs > 0 && p[3][1].getNumArgs > 0 then fail
+  if let some s ← scalarOf? t then
+    if stars == 0 then return .value s
+    if stars == 1 then return .through s
+  if ← crossesAsHandle t then
+    if stars == 1 then return .value handleScalar
+    if stars == 2 then return .through handleScalar
+  fail
+
+/-- How a function's result crosses: `none` for `void`. -/
+meta def resultOf (ref : Syntax) (t : Expr) : TermElabM (Option CScalar) := do
+  if (← Meta.whnfR t).isConstOf ``Unit || (← Meta.whnfR t).isConstOf ``PUnit then return none
+  if let some s ← scalarOf? t then return some s
+  if ← crossesAsHandle t then return some handleScalar
+  throwErrorAt ref "the result cannot cross between C and Lean: only scalars and handles can"
+
+/-- The Lean type `t` as a term: a constant, as the types that cross are. -/
+meta def crossingType (ref : Syntax) (t : Expr) : TermElabM Term := do
+  let t ← instantiateMVars t
+  let some n := t.constName? | throwErrorAt ref "cannot name the Lean type `{t}`"
+  return mkCIdentFrom ref n
+
+/-- A Lean function `f`'s explicit parameters' types, and its result's type without the
+references it returns. `refs` lists which parameters it returns. -/
+meta def signatureOf (f : Name) (refs : Array Nat) : TermElabM (Array Expr × Expr) := do
+  let info ← getConstInfo f
+  Meta.forallTelescopeReducing info.type fun xs body => do
+    let mut ps := #[]
+    -- An array parameter's storage and its instance are implicit: its type is the storage, which
+    -- does not cross.
+    for x in xs do
+      let d ← x.fvarId!.getDecl
+      if d.binderInfo.isExplicit then ps := ps.push d.type
+    if refs.isEmpty then return (ps, body)
+    let some (r, _) := (← Meta.whnfR body).prod? | throwError "`{f}` returns no references"
+    return (ps, r)
+
+/-- C expressions for the parts of the Lean tuple `t`, which has `n`. -/
+meta def tupleParts (t : String) (n : Nat) : Array String := Id.run do
+  let mut parts := #[]
+  let mut rest := t
+  for _ in [0:n - 1] do
+    parts := parts.push s!"lean_ctor_get({rest}, 0)"
+    rest := s!"lean_ctor_get({rest}, 1)"
+  return parts.push rest
+
+/-- The references `f` returns, as `f.cRefs` records them. -/
+meta def refsOfName (f : Syntax) : CommandElabM (Array Nat) := liftTermElabM (refsOf f)
+
+/-! ### Platform calls -/
+
+/-- The C statement expression calling the platform's `g`, whose parameters cross as `crossings`
+and result as `result`, with the arguments `#1`, `#2`, ... as Lean's compiled code has them, and
+giving back its result and, after it, what it wrote through each parameter in `outs`, a Lean
+tuple. -/
+meta def platformCallC (g : String) (crossings : Array Crossing) (result : Option CScalar)
+    (outs : Array Nat) : String := Id.run do
+  let decls := crossings.map fun c => match c with
+    | .value s => s.c
+    | .through s => s.decl "*"
+  let retC := result.map (·.c) |>.getD "void"
+  -- Declared here: Lean's C for the module has no header declaring it.
+  let mut src := s!"(\{ extern {retC} {g}{cParamList decls}; "
+  let mut args := #[]
+  for (c, k) in crossings.zipIdx do
+    match c with
+    | .value s => args := args.push (s.ofAbi s!"#{k + 1}")
+    | .through s =>
+      src := src ++ s!"{s.decl s!"cstyle_v{k}"} = {s.ofAbi s!"#{k + 1}"}; "
+      args := args.push s!"&cstyle_v{k}"
+  let call := s!"{g}({", ".intercalate args.toList})"
+  match result with
+  | some s => src := src ++ s!"{s.decl "cstyle_r"} = {call}; "
+  | none => src := src ++ s!"{call}; "
+  let boxedR := match result with
+    | some s => s!"{s.box}({s.toAbi "cstyle_r"})"
+    | none => "lean_box(0)"
+  if outs.isEmpty then
+    return src ++ (match result with
+      | some s => s.toAbi "cstyle_r"
+      | none => "lean_box(0)") ++ "; })"
+  let vals := #[boxedR] ++ outs.map fun k =>
+    let s := crossings[k]!.scalar
+    s!"{s.box}({s.toAbi s!"cstyle_v{k}"})"
+  src := src ++ s!"lean_object *cstyle_t = {vals.back!}; "
+  for v in vals.pop.reverse do
+    src := src ++ s!"\{ lean_object *cstyle_p = lean_alloc_ctor(0, 2, 0); \
+      lean_ctor_set(cstyle_p, 0, {v}); lean_ctor_set(cstyle_p, 1, cstyle_t); cstyle_t = cstyle_p; } "
+  return src ++ "cstyle_t; })"
+
+/-- Declares `shim`, the real call of the `extern` `g` that an implementation makes: in Lean `g`
+itself, which proofs read; compiled, `shim.ffi`, C's call of `g`. -/
+meta def platformCall (g : Ident) (shim : Ident) : CommandElabM Unit := do
+  let gName ← liftCoreM (realizeGlobalConstNoOverloadWithInfo g)
+  let some proto ← liftTermElabM (recordOf? g `cExtern) | throwErrorAt g "`{g}` is not an `extern`"
+  if (← liftTermElabM (recordOf? g `cStatics)).isSome then
+    throwErrorAt g "`{g.getId}` uses static variables: an `extern` is the platform's, not the \
+      module's"
+  let m := (← liftTermElabM (modelParamsOf g))
+  let refs ← refsOfName g
+  let cParams ← parseParams proto
+  let (ps, r) ← liftTermElabM (signatureOf gName refs)
+  unless ps.size == m + cParams.size do
+    throwErrorAt g "`{g.getId}` takes {ps.size - m} parameters, but its C prototype {cParams.size}"
+  let crossings ← liftTermElabM <| cParams.zipIdx.mapM fun (p, k) => crossingOf p ps[m + k]!
+  let result ← liftTermElabM (resultOf g r)
+  -- What C gives back: what it writes through. The other references `g` returns are its model,
+  -- which the real call leaves as it is, and pointers passed by value.
+  let outs := refs.filter fun i => i ≥ m && crossings[i - m]! matches .through _
+  let cName := g.getId.eraseMacroScopes.toString (escape := false)
+  let inline := platformCallC cName crossings result (outs.map (· - m))
+  let cTys ← liftTermElabM <| (ps.extract m).mapM (crossingType g)
+  let outTys ← liftTermElabM <| outs.mapM fun i => crossingType g ps[i]!
+  let rTy ← liftTermElabM (crossingType g r)
+  let ffiRet ← if outs.isEmpty then pure rTy else `($rTy × $(← liftMacroM (mkProd outTys)))
+  let ffiTy ← cTys.foldrM (fun t acc => `($t → $acc)) ffiRet
+  let ffi := mkIdentFrom shim (shim.getId ++ `ffi)
+  let impl := mkIdentFrom shim (shim.getId ++ `realImpl)
+  let hs := (Array.range m).map fun k => mkIdentFrom g (.mkSimple s!"__h{k}")
+  let xs := (Array.range cParams.size).map fun k => mkIdentFrom g (.mkSimple s!"__x{k}")
+  let os := (Array.range outs.size).map fun k => mkIdentFrom g (.mkSimple s!"__o{k}")
+  let rv := mkIdentFrom g `__r
+  -- Each reference `g` returns: what C wrote back, or the model or pointer as it was.
+  let mut back : Array Term := #[]
+  let mut o := 0
+  for i in refs do
+    if i < m then back := back.push hs[i]!
+    else if outs.contains i then
+      back := back.push os[o]!
+      o := o + 1
+    else back := back.push xs[i - m]!
+  let call ← `($ffi $xs*)
+  let body ← if refs.isEmpty then pure call
+    else if outs.isEmpty then `(($call, $(← mkTuple back)))
+    else `(match $call:term with | ($rv, $os,*) => ($rv, $(← mkTuple back)))
+  let gc := mkCIdentFrom g gName
+  for cmd in #[
+      -- `c` unhygienic: the backend's name.
+      ← `(command| @[extern $(mkIdent `c):ident inline $(Syntax.mkStrLit inline):str]
+        public opaque $ffi : $ffiTy),
+      ← `(command| public def $impl : type_of% @$gc := fun $(hs ++ xs)* => $body),
+      ← `(command| @[implemented_by $impl:ident, expose]
+        public def $shim : type_of% @$gc := @$gc)] do
+    elabCommand cmd
+  -- Its calls are `g`'s.
+  for suffix in [`cModelParams, `cRefs, `cPtrParams, `cModel] do
+    if let some v ← liftTermElabM (recordOf? g suffix) then
+      let x := mkIdentFrom shim (shim.getId ++ suffix)
+      elabCommand (← `(command| @[expose] public def $x : String := $(Syntax.mkStrLit v)))
+where
+  mkTuple (ts : Array Term) : CommandElabM Term := do
+    if ts.size == 1 then return ts[0]! else `(($(ts[0]!), $(ts.extract 1),*))
+
+/-! ### Implementations -/
+
+/-- The functions `s` calls without model arguments. -/
+meta partial def plainCallees (s : Syntax) : Array Syntax :=
+  let here := if s.isOfKind ``eCall then #[s[0]] else #[]
+  s.getArgs.foldl (fun acc a => acc ++ plainCallees a) here
+
+/-- `s` with each call `g(args)` of a function in `callees` a call of the function it maps `g` to,
+passing it the model parameters of that name: `to<m, ...>(args)`. -/
+meta partial def redirectCalls (callees : Array (Name × Name × Array Name)) (s : Syntax) : Syntax :=
+  let s := s.setArgs (s.getArgs.map (redirectCalls callees))
+  if !s.isOfKind ``eCall then s else
+  match callees.find? (·.1 == s[0].getId) with
+  | none => s
+  | some (_, to, models) =>
+    let f := mkIdentFrom s[0] to
+    if models.isEmpty then s.setArg 0 f else
+    let ms := models.map fun x => Syntax.node .none ``eVar #[mkIdentFrom s[0] x]
+    Syntax.node .none ``eModelCall #[f, mkAtomFrom s[0] "<",
+      mkNullNode (mkSepArray ms (mkAtom ",")), mkAtomFrom s[0] ">", mkAtomFrom s[1] "(", s[2],
+      mkAtomFrom s[3] ")"]
+
+/-- Declares `f.impl.cEntry`, which C's `f` calls: it takes the static variables from where the
+module keeps them between calls, calls the implementation, and puts them back. Returns C's `f`. -/
+meta def entryPoint (f : Ident) (fName : Name) (n : Nat) (cParams : Array Syntax) :
+    CommandElabM String := do
+  let implName := fName ++ `impl
+  let implId := mkIdentFrom f (f.getId ++ `impl)
+  let refs ← refsOfName implId
+  let (ps, r) ← liftTermElabM (signatureOf implName refs)
+  -- The static variables it takes, after the hidden model parameters (`f.cStatics`).
+  let record := (← liftTermElabM (recordOf? implId `cStatics)).getD ""
+  let statics := (record.splitOn ",").filter (!·.isEmpty) |>.toArray.map fun e =>
+    Name.mkSimple ((e.splitOn ":").headD e)
+  let first := n + statics.size
+  unless ps.size == first + cParams.size do
+    throwErrorAt f "`{implName}` takes {ps.size} parameters, not {first + cParams.size}"
+  let crossings ← liftTermElabM <| cParams.zipIdx.mapM fun (p, k) => crossingOf p ps[first + k]!
+  let result ← liftTermElabM (resultOf f r)
+  -- Each static variable lives in an `IO.Ref` between calls, made once per module.
+  let env ← getEnv
+  for x in statics do
+    if !env.contains (mkPrivateName env (x ++ `cRef)) then
+      let xId := mkIdentFrom f x
+      let ref := mkIdentFrom f (x ++ `cRef)
+      elabCommand (← `(command| private initialize $ref : IO.Ref (type_of% $xId) ← IO.mkRef $xId))
+  let xs := (Array.range cParams.size).map fun k => mkIdentFrom f (.mkSimple s!"__x{k}")
+  let tys ← liftTermElabM <| (ps.extract first).mapM (crossingType f)
+  let binders ← (xs.zip tys).mapM fun (x, t) => `(Lean.Parser.Term.bracketedBinderF| ($x : $t))
+  let mut args : Array Term := #[]
+  for _ in [0:n] do args := args.push (← `((default)))
+  for (x, i) in statics.zipIdx do
+    let ref := mkIdentFrom f (x ++ `cRef)
+    -- One the implementation writes is taken out, so that it holds the only reference.
+    args := args.push (← if refs.contains (n + i) then `((← ST.Ref.swap $ref default))
+      else `((← ST.Ref.get $ref)))
+  args := args ++ xs.map (⟨·.raw⟩)
+  let outs := refs.filter fun i => i ≥ first && crossings[i - first]! matches .through _
+  let rTy ← liftTermElabM (crossingType f r)
+  let outTys := outs.map fun i => tys[i - first]!
+  let retTy ← if outs.isEmpty then pure rTy else `($rTy × $(← liftMacroM (mkProd outTys)))
+  let call ← `($implId $args*)
+  let rv := mkIdentFrom f `__r
+  let as := refs.map fun i => mkIdentFrom f (.mkSimple s!"__a{i}")
+  let body ← if refs.isEmpty then `(Lean.Parser.Term.doSeq| return $call) else do
+    let mut items : Array (TSyntax `doElem) := #[]
+    for (i, a) in refs.zip as do
+      if i ≥ n && i < first then
+        let ref := mkIdentFrom f (statics[i - n]! ++ `cRef)
+        items := items.push (← `(doElem| ST.Ref.set $ref $a))
+    let back := outs.map fun i => as[refs.idxOf i]!
+    items := items.push (← if back.isEmpty then `(doElem| return $rv)
+      else `(doElem| return ($rv, $back,*)))
+    `(Lean.Parser.Term.doSeq| match $call:term with | ($rv, $as,*) => do $[$items:doElem]*)
+  let sym := (implName ++ `cEntry).mangle "cstyle_"
+  let entry := mkIdentFrom f (f.getId ++ `impl ++ `cEntry)
+  elabCommand (← `(command| @[export $(mkIdent (.mkSimple sym))] private def $entry $binders* :
+    BaseIO $retTy := do $body))
+  -- C: `f`, with the export's prototype.
+  let cName := f.getId.eraseMacroScopes.toString (escape := false)
+  let names := cParams.map fun p => (paramName p).toString (escape := false)
+  let decls := (crossings.zip names).map fun (c, x) => match c with
+    | .value s => s.decl x
+    | .through s => s.decl s!"*{x}"
+  let abiRet := if outs.isEmpty then (result.map (·.abi)).getD "lean_object *" else "lean_object *"
+  let mut src := s!"{cVarDecl abiRet sym}{cParamList (crossings.map (·.scalar.abi))};\n"
+  let retC := result.map (·.c) |>.getD "void"
+  src := src ++ s!"{retC} {cName}{cParamList decls} \{\n"
+  let cargs := (crossings.zip names).map fun (c, x) => match c with
+    | .value s => s.toAbi x
+    | .through s => s.toAbi s!"*{x}"
+  src := src ++ s!"  {cVarDecl abiRet "cstyle_r"} = {sym}({", ".intercalate cargs.toList});\n"
+  if outs.isEmpty then
+    src := src ++ match result with
+      | some s => s!"  return {s.ofAbi "cstyle_r"};\n"
+      | none => "  lean_dec(cstyle_r);\n"
+  else
+    let parts := tupleParts "cstyle_r" (outs.size + 1)
+    for (i, part) in outs.zip (parts.extract 1) do
+      let s := crossings[i - first]!.scalar
+      src := src ++ s!"  *{names[i - first]!} = {s.ofAbi s!"{s.unbox}({part})"};\n"
+    if let some s := result then
+      src := src ++ s!"  {s.decl "cstyle_v"} = {s.ofAbi s!"{s.unbox}({parts[0]!})"};\n"
+    src := src ++ "  lean_dec(cstyle_r);\n"
+    if result.isSome then src := src ++ "  return cstyle_v;\n"
+  return src ++ "}\n"
+
+@[command_elab cImplements] meta def elabCImplements : CommandElab := fun stx => do
+  let d := stx[1]
+  let some sig := stx[2].isStrLit? | throwUnsupportedSyntax
+  let f : Ident := ⟨d[4]⟩
+  let some spec ← liftTermElabM (recordOf? f `cExport) |
+    throwErrorAt f "`{f.getId}` is not an `export`: an implementation implements one declared \
+      before it"
+  unless spec == sig do
+    throwErrorAt f "an implementation has the C prototype of its export, `{spec}`, not `{sig}`"
+  let fName ← liftCoreM (realizeGlobalConstNoOverloadWithInfo f)
+  if (← getEnv).contains (fName ++ `impl) then
+    throwErrorAt f "`{f.getId}` has an implementation already"
+  let body := d[8]
+  -- What its calls call: an `extern` the platform, an export its implementation, each passed the
+  -- model parameters of its name, which the implementation takes hidden.
+  let mut ghosts : Array (Syntax × Name) := #[]
+  let mut redirects : Array (Name × Name × Array Name) := #[]
+  let mut platform : Array (Ident × Ident) := #[]
+  let mut seen : Array Name := #[]
+  for g in plainCallees body do
+    let gId := g.getId
+    if gId == f.getId || seen.contains gId then continue
+    seen := seen.push gId
+    let isExtern := (← liftTermElabM (recordOf? g `cExtern)).isSome
+    let implemented := (← liftTermElabM (cDecl? g `impl)).isSome &&
+      (← liftTermElabM (recordOf? g `cExport)).isSome
+    unless isExtern || implemented do continue
+    let model ← liftTermElabM (recordOf? g (if isExtern then `cModel else `impl.cModel))
+    let ps ← parseModel (model.getD "")
+    for p in ps do
+      -- Whatever writes it takes it, so none takes it `const`.
+      let p := p.setArg 0 mkNullNode
+      match ghosts.find? (paramName ·.1 == paramName p) with
+      | some (q, h) =>
+        unless cParamText q == cParamText p do
+          throwErrorAt g "`{gId}` takes a model parameter `{cParamText p}`, but `{h}` takes \
+            `{cParamText q}`: an implementation calling both cannot pass the same one"
+      | none => ghosts := ghosts.push (p, gId)
+    let target := if isExtern then f.getId ++ `impl ++ gId else gId ++ `impl
+    if isExtern then platform := platform.push (⟨g⟩, mkIdentFrom g target)
+    redirects := redirects.push (gId, target, ps.map paramName)
+  redirects := redirects.push (f.getId, f.getId ++ `impl, ghosts.map (paramName ·.1))
+  let params := d[6].getSepArgs
+  let taken := params.map paramName ++ (localsIn body).map (·.getId)
+  for (p, g) in ghosts do
+    if taken.contains (paramName p) then
+      throwErrorAt f "`{paramName p}` is a model parameter of `{g}`, which this implementation \
+        takes hidden to call it: a parameter or local of the same name would hide it"
+  let n := ghosts.size
+  let implId := mkIdentFrom f (f.getId ++ `impl)
+  let cParams := params.filter (!isVoidParam ·)
+  let impl := ((d.setArg 4 implId).setArg 6 (mkNullNode (mkSepArray (ghosts.map (·.1) ++ cParams)
+    (mkAtom ",")))).setArg 8 (redirectCalls redirects body)
+  for (g, shim) in platform do
+    platformCall g shim
+  -- Its static variables are found as any function's are (`staticsDefn`).
+  for c in ← liftMacroM (transFunction impl n "implements" sig #[]) do
+    elabCommand c
+  unless (← getEnv).contains (fName ++ `impl) do
+    throwErrorAt f "an implementation cannot call functions declared by a prototype and not yet \
+      defined"
+  let glue ← entryPoint f fName n cParams
+  let glueId := mkIdentFrom f (f.getId ++ `impl ++ `cGlue)
+  elabCommand (← `(command| @[expose] public def $glueId : String := $(Syntax.mkStrLit glue)))
+
+/-- `c_glue% M`: the C code of the module `M`'s implementations (`f.impl.cGlue`): for each, C's
+`f`, which calls it. -/
+syntax (name := cGlueTerm) "c_glue%" ident : term
+
+@[term_elab cGlueTerm] meta def elabCGlue : Term.TermElab := fun stx _ => do
+  let env ← getEnv
+  let m := stx[1].getId
+  let some idx := env.getModuleIdx? m | throwErrorAt stx[1] "unknown module `{m}`"
+  let names := env.header.moduleData[idx.toNat]!.constNames.filter fun n =>
+    n matches .str _ "cGlue"
+  let names := names.qsort (·.toString < ·.toString)
+  let mut src := s!"// The C functions of the implementations in {m}, generated by CStyle.\n\
+    #include <lean/lean.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n"
+  for n in names do
+    let some (.defnInfo d) := env.find? n | continue
+    let .lit (.strVal s) := d.value.consumeMData | continue
+    src := src ++ "\n" ++ s
+  return mkStrLit src
+
+end CStyle
