@@ -72,7 +72,9 @@ meta def decideIte? (e : Expr) : MetaM (Option Simp.Result) := do
 
 /-- `forIn l b f` for a `Loop`, with a known state `b`: its first iteration, then the rest. -/
 meta def loopStep? (e : Expr) : MetaM (Option Simp.Result) := do
-  unless e.isAppOfArity ``ForIn.forIn 8 || e.isAppOfArity ``Lean.Loop.forIn 6 do return none
+  let isLoop := (e.isAppOfArity ``ForIn.forIn 8 && (e.getArg! 1).isConstOf ``Lean.Loop) ||
+    e.isAppOfArity ``Lean.Loop.forIn 6
+  unless isLoop do return none
   unless isClosed e do return none
   -- `forIn` is `Loop.forIn` through its instance, which simp's reducible transparency hides.
   withDefault do
