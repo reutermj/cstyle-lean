@@ -20,6 +20,8 @@ C syntax for Lean 4 (`CStyle/`), with proofs that structs with C's layout behave
 
 ## Code
 
+- For API work (specs with model parameters, properties, proofs), follow
+  [docs/writing-an-api.md](docs/writing-an-api.md).
 - Comments say why; doc comments say what. No `sorry`, and no `implemented_by` or axioms in
   `CStyle/`: what runs is what the proofs are about.
 - C library calls go through the compiler's `@[c_call]` on a function whose Lean definition says
