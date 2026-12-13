@@ -1,4 +1,18 @@
 load("@rules_lean//lean:defs.bzl", "lean_module")
+load("//:defs.bzl", "cstyle_api")
+
+# The worked example's header, its implementation's C functions, and its checks.
+cstyle_api(
+    name = "claim_api",
+    implementation_module = "CStyleTest.ClaimApi.Implementation",
+    modules = {
+        ":Proofs": "CStyleTest.ClaimApi.Proofs",
+        ":Properties": "CStyleTest.ClaimApi.Properties",
+    },
+    spec = ":Spec",
+    spec_module = "CStyleTest.ClaimApi.Spec",
+    implementation = ":Implementation",
+)
 
 lean_module(
     name = "Proofs",
