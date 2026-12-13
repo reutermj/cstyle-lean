@@ -410,12 +410,14 @@ meta def checkMoves (d : Syntax) : CommandElabM Unit := do
   let outs := outParams d[6].getSepArgs
   let consumed ← liftTermElabM do
     let mut vars : Std.HashMap Name MVar := {}
+    let mut handles : Array Nat := #[]
     for (p, k) in d[6].getSepArgs.zipIdx do
       let some _ := optional? p[3] | continue
       let x := p[3][0].getId
       let isPtr := (optional? p[2]).isSome
       let isArray := !outs.contains x && (p[3][1].getNumArgs > 0 || (isPtr && subscripts x d[8]))
       let elemTy ← quietType p[1]
+      if isPtr && !outs.contains x && (← isHandle (← ptrTypeOf elemTy)) then handles := handles.push k
       -- A parameter used only through `->` takes the value, which owns what it holds.
       let ty := if isArray then mkApp (mkConst ``Array [0]) elemTy
         else elemTy
@@ -424,12 +426,12 @@ meta def checkMoves (d : Syntax) : CommandElabM Unit := do
       let ty ← if outs.contains x then ptrTypeOf elemTy else pure ty
       vars := vars.insert x { type := ty, isView := isPtr && (optional? p[0]).isSome, param? := some k }
     -- A pointer parameter written through but not handed back (`cRefs`, as `transFun` decided)
-    -- is the function's own.
+    -- is the function's own; a handle, which nothing is written through, is only passed on.
     let refs ← refsOf name
     let through := writtenThrough d[8]
     let owned := (d[6].getSepArgs.zipIdx.filterMap fun (p, k) =>
       if (optional? p[2]).isSome && (optional? p[3]).any (through.contains ·.getId) &&
-          !refs.contains k then some k else none)
+          !refs.contains k && !handles.contains k then some k else none)
     -- Recursive calls keep what the function keeps: iterated until that settles.
     let mut consumed := owned
     for _ in [0:4] do

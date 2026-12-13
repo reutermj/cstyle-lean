@@ -50,6 +50,10 @@ bool release(host *h, nh_core *c) {
   return true;
 }
 
+-- `c`, passed on to a call, is not handed back: nothing can be written through a handle.
+#guard release.cRefs == "0"
+example : host → nh_core.«*» → Bool × host := release
+
 void use(host *h, nh_core *c) {
   int32_t i = core_index(h, c);
   if (i >= 0) h->cores[i].uses++;

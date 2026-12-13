@@ -69,10 +69,10 @@ extern int32_t nh_drv_reserve<nh_host *host>(int32_t fd, uint32_t *slot) {
 }
 
 -- The spec is a Lean function taking the model first.
--- References come back after the result, the model first. (`device`, passed on to a call, counts
--- as written, as any pointer passed on does.)
+-- References come back after the result, the model first. `device`, a handle passed on to a call,
+-- is not one: nothing can be written through a handle.
 example : nh_host → nh_device.«*» → nh_core.«*» →
-    nh_status × nh_host × nh_device.«*» × nh_core.«*» := nh_claim_core
+    nh_status × nh_host × nh_core.«*» := nh_claim_core
 
 #guard nh_claim_core.cExport == "nh_status nh_claim_core(nh_device *device, nh_core **out);"
 #guard nh_version.cExport == "uint32_t nh_version(void);"
