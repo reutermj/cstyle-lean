@@ -11,3 +11,4 @@ public import CStyle.Termination
 public import CStyle.HeapArrays
 public import CStyle.Property
 public import CStyle.Implements
+public import CStyle.Refines
