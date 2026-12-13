@@ -1,0 +1,39 @@
+load("@rules_lean//lean:defs.bzl", "lean_module")
+
+lean_module(
+    name = "Implementation",
+    src = "Implementation.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.TicketApi.Implementation",
+    public_deps = [
+        ":Spec",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Properties",
+    src = "Properties.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.TicketApi.Properties",
+    public_deps = [
+        ":Spec",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Spec",
+    src = "Spec.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.TicketApi.Spec",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)

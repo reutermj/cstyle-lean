@@ -12,3 +12,4 @@ public import CStyle.HeapArrays
 public import CStyle.Property
 public import CStyle.Implements
 public import CStyle.Refines
+public import CStyle.Check

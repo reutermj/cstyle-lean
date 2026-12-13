@@ -31,6 +31,7 @@ lean_module(
         "//CStyle:Property",
         "//CStyle:Implements",
         "//CStyle:Refines",
+        "//CStyle:Check",
     ],
     visibility = ["//visibility:public"],
 )
