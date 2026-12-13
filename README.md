@@ -410,7 +410,7 @@ bool prop_claims_are_exclusive<nh_host *host>(nh_device *dev) {
 |---|---|
 | `T f<M *m, ...>(params) { ... }` | `f`, taking the model parameters first, then the others. Written through, a model parameter comes back as a [reference](#pointers), as any pointer parameter does. A function may have model parameters without `export`, as a spec helper does. |
 | `f<m>(args)` | `f m args`. The model arguments are parsed above comparisons, so `f<(a < b)>(x)` needs its parentheses. |
-| `export T f<...>(...)` | part of the public API: `f.cExport` is its C prototype, without the model parameters, for the generated header. |
+| `export T f<...>(...)` | part of the public API: `f.cExport` is its C prototype, without the model parameters, for [the generated header](#the-apis-header). |
 | `extern T f<...>(...) { ... }` | a platform call, whose body is its model: a spec function like any other, with its C prototype in `f.cExtern`. It needs a body. |
 | `T f<M *m>(...);` | a prototype, for functions calling each other; the definition must have as many model parameters. |
 
@@ -419,6 +419,37 @@ without them, or it is an error. C reads `a < b > (c)` as two comparisons; here 
 error when `a` has no model parameters, and the comparisons are written `(a < b) > (c)`.
 
 [CStyleTest/Models.lean](CStyleTest/Models.lean) has the examples above, running.
+
+### The API's header
+
+`c_header% Net.Api` is the C header of the module `Net.Api`'s API: the prototype of each `export`,
+in the order the module declares them, after the C declarations of the types they use. Each type
+comes after the types its declaration needs, as C requires a struct before a struct holding it,
+and a type no export uses is left out. `c_header% [f, g]` is the header of the exports `f` and `g`,
+from any module.
+
+A header declares structs with C's layout (without the conversions `cstyle_c_structs` adds, so it
+needs no `lean.h`), enums, typedefs and incomplete structs. An export using another type, such as
+a `lean struct`, is an error naming it. The header has no doc comments yet.
+
+With Bazel, `cstyle_c_api` in [defs.bzl](defs.bzl) generates the header:
+
+```starlark
+load("@cstyle_lean//:defs.bzl", "cstyle_c_api")
+
+cstyle_c_api(
+    name = "net_api",
+    module = ":Api",
+    module_name = "Net.Api",
+)
+```
+
+- `:net_api` is a `cc_library` whose `net_api.h` is the header.
+- `:net_api_header_test` compiles the header as C, which checks each struct's size against Lean's
+  layout.
+
+[CStyleTest/Headers.lean](CStyleTest/Headers.lean) has the headers of
+[CStyleTest/HeaderApi.lean](CStyleTest/HeaderApi.lean) and of the examples above.
 
 ## How it differs from C
 

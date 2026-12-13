@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_lean//lean:defs.bzl", "lean_module", "lean_test")
-load("//:defs.bzl", "cstyle_c_structs")
+load("//:defs.bzl", "cstyle_c_api", "cstyle_c_structs")
 
 lean_module(
     name = "Basics",
@@ -42,6 +42,8 @@ build_test(
         ":Basics",
         ":Everyday",
         ":Handles",
+        ":HeaderApi",
+        ":Headers",
         ":Heap",
         ":Imports",
         ":Large",
@@ -403,4 +405,46 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "HeaderApi",
+    src = "HeaderApi.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.HeaderApi",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Headers",
+    src = "Headers.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Headers",
+    public_deps = [
+        ":HeaderApi",
+        ":Models",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+# The headers of the API modules, each compiled as C.
+cstyle_c_api(
+    name = "header_api",
+    module = ":HeaderApi",
+    module_name = "CStyleTest.HeaderApi",
+)
+
+cstyle_c_api(
+    name = "models_api",
+    module = ":Models",
+    module_name = "CStyleTest.Models",
 )
