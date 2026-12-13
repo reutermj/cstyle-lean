@@ -313,5 +313,7 @@ Leave out `implementation` for an API with parts 1 to 3 only: there is no `net_a
 exports need no refinement. The rules are a convenience: each part builds as any Lean module
 without them, and `cstyle_c_api`, `cstyle_c_impl` and `#check_api` work on their own.
 
-The ticket dispenser in [CStyleTest/TicketApi/](../CStyleTest/TicketApi) is a small API with all
-four parts built this way, with a C program calling it through its header.
+The worked example is built this way, in
+[CStyleTest/ClaimApi/BUILD.bazel](../CStyleTest/ClaimApi/BUILD.bazel). The ticket dispenser in
+[CStyleTest/TicketApi/](../CStyleTest/TicketApi) is a smaller API with all four parts, with a C
+program calling it through its header.
