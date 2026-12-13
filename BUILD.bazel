@@ -27,6 +27,7 @@ lean_module(
         "//CStyle:Moves",
         "//CStyle:Termination",
         "//CStyle:HeapArrays",
+        "//CStyle:Header",
     ],
     visibility = ["//visibility:public"],
 )

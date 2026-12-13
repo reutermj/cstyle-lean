@@ -154,3 +154,19 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "Header",
+    src = "Header.lean",
+    meta_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    module = "CStyle.Header",
+    public_deps = [
+        ":Struct",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    visibility = ["//:__subpackages__"],
+)

@@ -5,6 +5,7 @@ public import CStyle.Bounds
 public import CStyle.Laws
 public import CStyle.Syntax
 public import CStyle.Struct
+public import CStyle.Header
 public import CStyle.Moves
 public import CStyle.Termination
 public import CStyle.HeapArrays

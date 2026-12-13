@@ -2267,11 +2267,34 @@ meta def abiSignature (ret : Syntax) (stars : Nat) (name : Syntax) (params : Arr
   let ps := if params.isEmpty then "void" else ", ".intercalate (params.toList.map cParamText)
   s!"{" ".intercalate (cTokens ret)} {"".pushn '*' stars}{name.getId.eraseMacroScopes.toString (escape := false)}({ps});"
 
-/-- `cstyle_model% f n kind sig`: records that the function `f` has `n` model parameters
+/-! ### Header declarations
+
+The header generated for a module's exports (`c_header%`, in CStyle.Header) declares the types
+they use. Each type C can declare records its C declaration in `T.cTypeDecl`, and the types that
+declaration needs declared first in `T.cTypeUses`, their full names separated by commas. -/
+
+/-- The type `t` names, for a header to declare first: none for a scalar. -/
+meta def typeRefs (t : Syntax) : Array Syntax :=
+  if (scalarName? ⟨t⟩).isSome then #[] else #[t[if t.isOfKind ``tyName then 0 else 1]]
+
+/-- An enum's enumerators as C writes them, `{ A, B = 1 << 2 }`. -/
+meta def cEnumBody (items : Array Syntax) : String :=
+  "{ " ++ ", ".intercalate (items.toList.map fun i => " ".intercalate (cTokens i)) ++ " }"
+
+/-- `cstyle_ctype% T "decl" [U, V]`: `decl` is the C declaration of the type `T`, which needs `U`
+and `V` declared first (`T.cTypeDecl`, `T.cTypeUses`). -/
+syntax (name := cTypeDeclCmd) "cstyle_ctype%" ident str "[" ident,* "]" : command
+
+meta def cTypeDeclOf (name : Ident) (decl : String) (uses : Array Syntax := #[]) :
+    MacroM (TSyntax `command) :=
+  `(command| cstyle_ctype% $name $(Syntax.mkStrLit decl) [$((uses.map (⟨·⟩) : Array Ident)),*])
+
+/-- `cstyle_model% f n kind sig [T, U]`: records that the function `f` has `n` model parameters
 (`f.cModelParams`), and for `kind` `export` or `extern` its C prototype `sig` (`f.cExport`,
-`f.cExtern`). A function's definition and its prototype both record them; the second checks that
-they agree. -/
-syntax (name := cModelDecl) "cstyle_model%" ident num str str : command
+`f.cExtern`). An export also records the types its prototype names, `T` and `U`
+(`f.cExportUses`). A function's definition and its prototype both record them; the second checks
+that they agree. -/
+syntax (name := cModelDecl) "cstyle_model%" ident num str str "[" ident,* "]" : command
 /-- `cstyle_model_check% f n`: a call of `f` passes `n` model arguments, as many as it has model
 parameters. -/
 syntax (name := cModelCheck) "cstyle_model_check%" ident num : command
@@ -2291,13 +2314,20 @@ meta partial def modelCalls (self : Name) (selfModel : Nat) (s : Syntax) :
   | .node info k args => return .node info k (← args.mapM (modelCalls self selfModel))
   | _ => return s
 
+/-- The types a C prototype names: its result's and its parameters'. -/
+meta def signatureRefs (ret : Syntax) (params : Array Syntax) : Array Syntax :=
+  typeRefs ret ++ params.flatMap (typeRefs ·[1])
+
 /-- A function declaration as the `dFun` or `dProto` it amounts to, its model parameters first;
-how many model parameters it has; `export`, `extern`, `static` or `""`; and its C prototype. -/
-meta def asFunction? (raw : Syntax) : MacroM (Option (Syntax × Nat × String × String)) := do
+how many model parameters it has; `export`, `extern`, `static` or `""`; its C prototype; and the
+types the prototype names. -/
+meta def asFunction? (raw : Syntax) :
+    MacroM (Option (Syntax × Nat × String × String × Array Syntax)) := do
   let kw (s : Syntax) := if (optional? s).isSome then "static" else ""
   match raw.getKind with
   | ``dFun | ``dProto =>
-    return some (raw, 0, kw raw[0], abiSignature raw[2] raw[3].getNumArgs raw[4] raw[6].getSepArgs)
+    return some (raw, 0, kw raw[0], abiSignature raw[2] raw[3].getNumArgs raw[4] raw[6].getSepArgs,
+      signatureRefs raw[2] raw[6].getSepArgs)
   | ``dModel | ``dLinked =>
     -- `dLinked` starts with one keyword, where `dModel` has two optional ones.
     let linked := raw.isOfKind ``dLinked
@@ -2313,15 +2343,17 @@ meta def asFunction? (raw : Syntax) : MacroM (Option (Syntax × Nat × String ×
     let all := mkNullNode (mkSepArray (model ++ ps.getSepArgs) (mkAtom ","))
     let k := if body.isOfKind ``cblock then ``dFun else ``dProto
     let fn := Syntax.node .none k (mods ++ #[ret, stars, name, mkAtom "(", all, mkAtom ")", body])
-    return some (fn, model.size, kind, sig)
+    return some (fn, model.size, kind, sig, signatureRefs ret ps.getSepArgs)
   | _ => return none
 
 /-- A function, or its prototype, with `n` model parameters, first among its parameters (see
 `asFunction?`). -/
-meta def transFunction (d : Syntax) (n : Nat) (kind sig : String) : MacroM (Array (TSyntax `command)) := do
+meta def transFunction (d : Syntax) (n : Nat) (kind sig : String) (uses : Array Syntax) :
+    MacroM (Array (TSyntax `command)) := do
   let name : Ident := ⟨d[4]⟩
+  let uses : Array Ident := if kind == "export" then uses.map (⟨·⟩) else #[]
   let model ← `(command| cstyle_model% $name $(Syntax.mkNumLit (toString n))
-    $(Syntax.mkStrLit kind) $(Syntax.mkStrLit sig))
+    $(Syntax.mkStrLit kind) $(Syntax.mkStrLit sig) [$uses,*])
   let model := if n > 0 || kind == "export" || kind == "extern" then #[model] else #[]
   if d.isOfKind ``dProto then
     if kind == "extern" then
@@ -2343,9 +2375,9 @@ meta def transFunction (d : Syntax) (n : Nat) (kind sig : String) : MacroM (Arra
 
 meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := do
   let raw := normalizeNames d.raw
-  if let some (fn, n, kind, sig) ← asFunction? raw then
+  if let some (fn, n, kind, sig, uses) ← asFunction? raw then
     checkPointerDepth fn
-    return ← transFunction fn n kind sig
+    return ← transFunction fn n kind sig uses
   checkPointerDepth raw
   match raw.getKind with
   | ``dStruct =>
@@ -2356,7 +2388,10 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     unless isLean || ownsHeap fields do
       Macro.throwUnsupported
     return (← transStruct ⟨raw[2]⟩ fields (unboxed := !isLean)).push (← spellingCmd ⟨raw[2]⟩ ["struct"])
-  | ``dEnum => return (← transEnum ⟨raw[1]⟩ raw[3].getSepArgs).push (← spellingCmd ⟨raw[1]⟩ ["enum"])
+  | ``dEnum =>
+    let decl := s!"enum {raw[1].getId} {cEnumBody raw[3].getSepArgs};"
+    return (← transEnum ⟨raw[1]⟩ raw[3].getSepArgs) ++
+      #[← spellingCmd ⟨raw[1]⟩ ["enum"], ← cTypeDeclOf ⟨raw[1]⟩ decl]
   | ``dTagged =>
     -- A `tagged union` with C's layout needs its members' layouts: CStyle.Struct elaborates it.
     unless firstAtom? raw[0] == some "lean" do Macro.throwUnsupported
@@ -2375,14 +2410,20 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     if raw[1].isOfKind ``tyStruct then
       let kw := Syntax.mkStrLit (typeKeyword ⟨raw[1]⟩)
       return #[← `(command| cstyle_typedef_tag% $kw $(⟨raw[1][1]⟩) $name)]
-    return #[← `(command| public abbrev $name := $(← transType ⟨raw[1]⟩))]
+    let decl := s!"typedef {" ".intercalate (cTokens raw[1])} {name.getId};"
+    return #[← `(command| public abbrev $name := $(← transType ⟨raw[1]⟩)),
+      ← cTypeDeclOf name decl (typeRefs raw[1])]
   | ``dIncomplete =>
     let name : Ident := ⟨raw[1]⟩
-    return (← incompleteDecls name).push (← spellingCmd name [(firstAtom? raw[0]).getD "struct"])
+    let kw := (firstAtom? raw[0]).getD "struct"
+    return (← incompleteDecls name) ++
+      #[← spellingCmd name [kw], ← cTypeDeclOf name s!"{kw} {name.getId};"]
   | ``dTypedefEnum =>
     let name : Ident := ⟨raw[6]⟩
     let cmds ← transEnum name raw[4].getSepArgs
-    return cmds ++ (← tagAlias raw[2] name "enum")
+    let tag := (optional? raw[2]).map (s!"{·.getId} ") |>.getD ""
+    let decl := s!"typedef enum {tag}{cEnumBody raw[4].getSepArgs} {name.getId};"
+    return cmds ++ (← tagAlias raw[2] name "enum") ++ #[← cTypeDeclOf name decl]
   | ``dTypedefStruct =>
     let fields := raw[5].getArgs.map parseField
     let isLean := firstAtom? raw[1] == some "lean"
@@ -2448,10 +2489,25 @@ meta def makePartial (cmd : Syntax) : Syntax :=
   cmd.setArg 0 (mods.setArg 6 (Lean.mkNullNode
     #[Syntax.node .none ``Lean.Parser.Command.partial #[Lean.mkAtom "partial"]]))
 
+/-- The full names of the types `uses` names, separated by commas. One that does not resolve is
+left out: elaborating the declaration naming it reports it. -/
+meta def usesText (uses : Array Syntax) : Lean.Elab.Command.CommandElabM String := do
+  let names ← uses.filterMapM fun u => Lean.Elab.Command.liftCoreM do
+    try some <$> Lean.resolveGlobalConstNoOverload u catch _ => pure none
+  return ",".intercalate (names.toList.map toString)
+
+@[command_elab cTypeDeclCmd] meta def elabCTypeDecl : Lean.Elab.Command.CommandElab := fun stx => do
+  let some decl := stx[2].isStrLit? | Lean.Elab.throwUnsupportedSyntax
+  let x := stx[1]
+  for (suffix, value) in [(`cTypeDecl, decl), (`cTypeUses, ← usesText stx[4].getSepArgs)] do
+    Lean.Elab.Command.elabCommand (← `(command| @[expose] public def
+      $(mkIdentFrom x (x.getId ++ suffix)):ident : String := $(Syntax.mkStrLit value)))
+
 @[command_elab cModelDecl] meta def elabCModelDecl : Lean.Elab.Command.CommandElab := fun stx => do
   let f : Ident := ⟨stx[1]⟩
   let n := stx[2].isNatLit?.getD 0
   let (some kind, some sig) := (stx[3].isStrLit?, stx[4].isStrLit?) | Lean.Elab.throwUnsupportedSyntax
+  let uses := stx[6].getSepArgs
   let record (suffix : Name) (value : String) : Lean.Elab.Command.CommandElabM Unit := do
     let x := mkIdentFrom f (f.getId ++ suffix)
     let lit := Syntax.mkStrLit value
@@ -2467,6 +2523,7 @@ meta def makePartial (cmd : Syntax) : Syntax :=
   for (k, suffix) in [("export", `cExport), ("extern", `cExtern)] do
     if kind == k && (← Lean.Elab.Command.liftTermElabM (cDecl? f suffix)).isNone then
       record suffix sig
+      if kind == "export" then record `cExportUses (← usesText uses)
 
 @[command_elab cModelCheck] meta def elabCModelCheck : Lean.Elab.Command.CommandElab := fun stx => do
   let has ← Lean.Elab.Command.liftTermElabM (modelParamsOf stx[1])
@@ -2570,11 +2627,15 @@ public instance : CHeapArray CStyle.{arr} {elem} where
       discard <| Lean.resolveGlobalConstNoOverload tag
       pure true
     catch _ => pure false
+  let decl := s!"typedef {kw} {tag.getId} {name.getId};"
   let cmds ← if declared then
-      pure #[← `(command| public abbrev $name := c_type% $(Syntax.mkStrLit kw) $tag)]
+      Lean.Elab.liftMacroM do
+        return #[← `(command| public abbrev $name := c_type% $(Syntax.mkStrLit kw) $tag),
+          ← cTypeDeclOf name decl #[tag]]
     else
       Lean.Elab.liftMacroM do
-        return (← incompleteDecls name) ++ (← tagAlias (mkNullNode #[tag]) name kw)
+        return (← incompleteDecls name) ++ (← tagAlias (mkNullNode #[tag]) name kw) ++
+          #[← cTypeDeclOf name decl]
   for c in cmds do Lean.Elab.Command.elabCommand c
 
 /-- `cstyle_moves% f`: checks the function `f`'s moves (CStyle.Moves). -/

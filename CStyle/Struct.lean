@@ -477,6 +477,16 @@ meta def capacityOf (size : Nat) : Nat :=
   else if size ≤ 8 * maxWords then 64 * ((size + 7) / 8)
   else 8 * size
 
+/-- The struct with C's layout a member of type `n` is, following typedefs; none for a scalar. -/
+meta def layoutTarget? (env : Environment) (n : Name) : Option Name := Id.run do
+  let mut target := n
+  for _ in [0:64] do
+    if (getLayout? env target).isSome then return some target
+    let some (.defnInfo d) := env.find? target | return none
+    let .const next _ := d.value.consumeMData | return none
+    target := next
+  return none
+
 /-- The C side: the declaration, conversions, and a check of each member's position. -/
 meta def cSide (name : Ident) (kw cName : String) (isTypedef : Bool) (small : Bool) (size : Nat)
     (backingC : String)
@@ -551,15 +561,26 @@ static inline lean_obj_res {fn}_to_lean({kw} {cName} s) \{
   let body := "\n".intercalate (members.map (·.2)).toList
   let opening := if isTypedef then s!"typedef {kw} {cName}" else s!"{kw} {cName}"
   let closing := if isTypedef then s!"{attr} {name.getId.getString!};" else s!"{attr};"
-  let cDecl := s!"{opening} \{
+  let typeDecl := s!"{opening} \{
 {body}
 }{closing}
 
 _Static_assert(sizeof({kw} {cName}) == {size}, \"{kw} {cName}: size differs from Lean's layout\");
-{extraC}
-{convert}"
+{extraC}"
   let declName := mkIdentFrom name (name.getId ++ `cDecl)
-  cmds := cmds.push (← `(public def $declName : String := $(Syntax.mkStrLit cDecl)))
+  cmds := cmds.push (← `(public def $declName : String := $(Syntax.mkStrLit s!"{typeDecl}\n{convert}")))
+  -- For a header of exported functions (`cTypeDecl` in CStyle.Syntax): the declaration without
+  -- the conversions, which need lean.h. It needs the structs its members are declared first.
+  let env ← getEnv
+  let uses := layout.members.foldl (init := #[]) fun acc m =>
+    match layoutTarget? env m.type with
+    | some t => if acc.contains t then acc else acc.push t
+    | none => acc
+  let sub (suffix : Name) := mkIdentFrom name (name.getId ++ suffix)
+  cmds := cmds ++ #[
+    ← `(@[expose] public def $(sub `cTypeDecl) : String := $(Syntax.mkStrLit typeDecl)),
+    ← `(@[expose] public def $(sub `cTypeUses) : String :=
+        $(Syntax.mkStrLit (",".intercalate (uses.toList.map toString))))]
   -- Each member's bits set, in C through the member and in Lean on the raw storage: the bytes
   -- must agree. Then all members at once.
   let checks ← layout.members.mapM fun m => do
@@ -1680,6 +1701,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   -- A member's getter `S.x` would collide with these declarations of the struct's own.
   let reserved := ["storage", "wf", "mk", "WF", "InMember", "ext", "ext_iff", "cast_self",
     "storage_ext", "storage_size", "cap_zero", "wf_zero", "cLayout", "cDecl", "cCheck", "cBytes",
+    "cTypeDecl", "cTypeUses",
     "ofRaw", "ofRaw_wf", "above_not_inMember"]
   for m in layout.members do
     if reserved.contains m.name then

@@ -90,3 +90,91 @@ def cstyle_c_structs(name, module, module_name, structs, visibility = None, **kw
         deps = [":" + name],
         **kwargs
     )
+
+def cstyle_c_api(name, module, module_name, visibility = None, **kwargs):
+    """The C header of a module's API: the prototypes of its `export`s and the types they use.
+
+    Creates:
+      <name>: a cc_library with `<name>.h`, the prototype of each function the module declares
+        with `export`, after the C declarations of the types they use.
+      <name>_header_test: a cc_test that compiles the header as C, which checks the size of each
+        struct with C's layout.
+
+    Args:
+      name: Name of the cc_library; also the header's name.
+      module: The lean_module target declaring the exports.
+      module_name: That module's Lean name, e.g. `Net.Api`.
+      visibility: Visibility of the cc_library.
+      **kwargs: Passed to the test, e.g. `target_compatible_with`.
+    """
+    gen = name + "_gen"
+    header = name + ".h"
+    path = (native.package_name() + "/" + header) if native.package_name() else header
+
+    write_file(
+        name = gen + "_src",
+        out = gen + "_main.lean",
+        content = [
+            "module",
+            "",
+            "import CStyle",
+            "import " + module_name,
+            "",
+            "public def main : IO Unit := IO.print (c_header% {})".format(module_name),
+            "",
+        ],
+    )
+
+    lean_module(
+        name = gen + "_main",
+        src = gen + "_main.lean",
+        module = "CStyleGen_" + name,
+        meta_deps = [
+            "@rules_lean//lean/stdlib:Init",
+            Label("//:CStyle"),
+        ],
+        public_deps = ["@rules_lean//lean/stdlib:Init"],
+        deps = [
+            module,
+            Label("//:CStyle"),
+        ],
+    )
+
+    lean_binary(
+        name = gen,
+        main = gen + "_main",
+    )
+
+    native.genrule(
+        name = name + "_header",
+        outs = [header],
+        cmd = "$(execpath :{gen}) > $@".format(gen = gen),
+        tools = [":" + gen],
+    )
+
+    cc_library(
+        name = name,
+        hdrs = [header],
+        visibility = visibility,
+    )
+
+    # Included twice: the header compiles as C, and `#pragma once` keeps the second inclusion out.
+    write_file(
+        name = name + "_test_src",
+        out = name + "_header_test.c",
+        content = [
+            "#include \"{}\"".format(path),
+            "#include \"{}\"".format(path),
+            "",
+            "int main(void) { return 0; }",
+            "",
+        ],
+    )
+
+    cc_test(
+        name = name + "_header_test",
+        srcs = [name + "_header_test.c"],
+        copts = ["-std=c11", "-Wall", "-Wextra", "-Werror"],
+        deps = [":" + name],
+        **kwargs
+    )
