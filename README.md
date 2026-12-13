@@ -378,7 +378,7 @@ A C library keeps state its callers never see: which cores are claimed, which fi
 cstyle-lean supports one way of writing such an API in four parts: the API and its spec in one
 declaration, over a model of that state ([model parameters](#model-parameters)); properties, C
 functions saying what the API promises ([properties](#properties)); the proof helpers that prove
-them; and, still to come, a fast implementation proved equivalent to the spec.
+them; and a fast implementation proved equivalent to the spec ([refinement](#refinement)).
 [docs/writing-an-api.md](docs/writing-an-api.md) describes the pattern and what a reviewer has to
 read in it, with a worked example in [CStyleTest/ClaimApi/](CStyleTest/ClaimApi). It is one
 supported pattern, not a requirement: nothing else in cstyle-lean depends on it.

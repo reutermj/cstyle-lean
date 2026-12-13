@@ -144,19 +144,21 @@ technical as they need: nobody reviewing the API has to read them. Two requireme
 - Proofs build fast. A slow proof is a bug, as a slow test is.
 
 The example's helpers describe what a successful claim does (`nh_claim_core_ok`, proved with
-`mvcgen` and a loop invariant) and that cores have distinct handles, none of them `NULL`: see
+`mvcgen` and a loop invariant), everything a claim can do (`nh_claim_core_cases`, which the
+refinement proof uses), and that cores have distinct handles, none of them `NULL`: see
 [CStyleTest/ClaimApi/Proofs.lean](../CStyleTest/ClaimApi/Proofs.lean).
 
-## 4. Fast implementation (not yet supported)
+## 4. Fast implementation
 
-This part is the target, not something cstyle-lean does today. The implementation is a function of
-the same name with no model parameter, over real state, with any optimization. Here cores are never
+The implementation is the code C runs: an [`implements`](../README.md#implementations) of each
+export, with the export's C prototype and no model parameter, over the implementation's own state,
+its [static variables](../README.md#static-variables), with any optimization. Here cores are never
 released, so the claimed cores of a device are always its first few, and a count replaces the
 spec's loop:
 
 ```lean
-static uint32_t num_devices;
-static uint32_t num_cores[2];
+static uint32_t num_devices = 2;
+static uint32_t num_cores[2] = {2, 1};
 -- Cores are claimed in order: those below `next_core[d]` are claimed.
 static uint32_t next_core[2];
 
@@ -169,38 +171,76 @@ implements nh_status nh_claim_core(nh_device *device, nh_core **out) {
   next_core[d]++;
   return NH_OK;
 }
+```
 
--- What the implementation's state means in the spec's model.
+What the implementation's state means in the spec's model is a C function, the abstraction
+function, which reads the static variables and builds a model. An invariant of the state, a C
+function returning `bool`, is optional:
+
+```lean
+nh_dev_state dev_state(uint32_t n, uint32_t next) {
+  nh_dev_state s = {.num_cores = n};
+  s.cores[0].claimed = next > 0;
+  s.cores[1].claimed = next > 1;
+  s.cores[2].claimed = next > 2;
+  s.cores[3].claimed = next > 3;
+  return s;
+}
+
 nh_host abs(void) {
   nh_host h = {.num_devices = num_devices};
-  for (uint32_t d = 0; d < 2; d++) {
-    h.devices[d].num_cores = num_cores[d];
-    for (uint32_t i = 0; i < next_core[d] && i < 4; i++) h.devices[d].cores[i].claimed = true;
-  }
+  h.devices[0] = dev_state(num_cores[0], next_core[0]);
+  h.devices[1] = dev_state(num_cores[1], next_core[1]);
   return h;
 }
 
-refines nh_claim_core with abs by ...
+-- The model has room for two devices of four cores.
+bool inv(void) {
+  return num_devices <= 2 && num_cores[0] <= 4 && num_cores[1] <= 4;
+}
+
+refines initially two_devices with abs, inv by ...
+refines nh_claim_core with abs, inv by ...
 ```
 
-`refines` would generate the refinement theorem: for each export, the caller sees the same results
-from the implementation as from the spec, and `abs` of the implementation's new state is the spec's
-new state; `abs` of the initial state is the spec's initial state; and any invariant holds
-initially and is preserved. Together these say that any sequence of calls on the implementation
-returns what the spec returns, so every property holds for the implementation. Platform calls in
-the implementation are the real FFI; in the proof they are read as their `extern` model.
+[`refines`](../README.md#refinement) generates the refinement theorems, and the tactic after `by`
+proves them:
 
-The implementation's state, the `static` variables, works today (see
-[Static variables](../README.md#static-variables)): each function using one takes it as a
-parameter hidden from C, so `abs` is a function of them. Missing, each separate work: `implements`
-and calling an `extern` without its model argument, and the `refines` command.
+- `refines initially two_devices` (`two_devices.refines`): `abs` of the initial state, the static
+  variables' initial values, is the spec's initial model, `two_devices()`, and `inv` holds of it.
+- `refines nh_claim_core` (`nh_claim_core.refines`): from every state where `inv` holds, for every
+  argument, the implementation returns what the spec returns run on `abs` of the state, and writes
+  the same through `out`; `abs` of its new state is the spec's new model; and `inv` still holds.
+
+Together they say that any sequence of calls on the implementation returns what the same calls on
+the spec return (`CStyle.runCalls_refines`), so every property of part 2 holds for the
+implementation too. The example proves both: `claims_refine` for a sequence of claims from the
+initial state, and `impl_claims_are_exclusive`, `prop_claims_are_exclusive` for the
+implementation, from the spec's property and the refinement theorem alone.
+
+A platform call in the implementation, an `extern` called without its model argument, is the real
+platform when C runs it; in the proofs it is the `extern`'s model, and `abs` and `inv` take the
+platform's models as model parameters. [CStyleTest/Refines.lean](../CStyleTest/Refines.lean) has
+one.
+
+The proofs are proof helpers, part 3, and may be as technical as they need. The abstraction
+function and the invariant are helpers too, though written in C: the theorems tie `abs` to the
+spec's initial model and to every call, and `inv` has to hold initially and be kept, so a wrong
+one fails the proof instead of weakening it, and nobody reviews them. Give the invariant only what
+the proof needs (here, that the model's arrays hold every device and core). Lemmas about the spec,
+such as one listing what a claim can do, serve the refinement proof as they serve the properties'.
+
+Example: [CStyleTest/ClaimApi/Implementation.lean](../CStyleTest/ClaimApi/Implementation.lean).
+[CStyleTest/RefinesClaim.lean](../CStyleTest/RefinesClaim.lean) has a second implementation of the
+same spec, over a bitmask per device, which finds the first free core with a few bit operations.
 
 ## Reviewing code in this pattern
 
 What a C developer reviews, because no machine can:
 
 1. **The API**: prototypes, types, error codes, ownership.
-2. **The model state**: does it capture everything the behaviour depends on?
+2. **The model state**: does it capture everything the behaviour depends on? And the initial
+   model, the one `refines initially` names: is it the state C finds before its first call?
 3. **`extern` models**: does each match what the platform really does? This is the main point of
    trust: the proofs are only as good as these models.
 4. **Spec bodies**: does one call do the right thing, edge cases included?
@@ -210,9 +250,10 @@ What a C developer reviews, because no machine can:
 
 What they can skip, because the build checks it:
 
-- property and refinement statements, which are generated;
+- property and refinement statements, which `#property` and `refines` generate;
 - proof helpers and proofs: no `sorry`, and only Lean's standard axioms;
-- the abstraction function;
+- the abstraction function and the invariant: C functions, but a wrong one fails the refinement
+  proof rather than weakening it;
 - the implementation's correctness: review it only for performance and maintainability.
 
 That requires the build to fail on a `sorry` or a non-standard axiom, on a property without
