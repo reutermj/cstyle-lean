@@ -170,3 +170,21 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "Property",
+    src = "Property.lean",
+    meta_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic",
+    ],
+    module = "CStyle.Property",
+    public_deps = [
+        ":Syntax",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic",
+    ],
+    visibility = ["//:__subpackages__"],
+)
