@@ -158,10 +158,11 @@ syntax cmodelParams := "<" cparam,+ ">"
 /-- A function with model parameters, `nh_status claim<nh_host *host>(nh_device *dev) { ... }`. -/
 syntax (name := dModel) (&"static")? (&"inline")? ctype ("*")* ident cmodelParams "(" cparam,* ")"
   (cblock <|> ";") : cdecl
-/-- `export`, part of the public API, whose C prototype goes in the generated header; or `extern`,
-a platform call, whose body is its model. -/
-syntax (name := dLinked) ("export" <|> &"extern") ctype ("*")* ident (cmodelParams)? "(" cparam,* ")"
-  (cblock <|> ";") : cdecl
+/-- `export`, part of the public API, whose C prototype goes in the generated header; `extern`,
+a platform call, whose body is its model; or `implements`, the implementation of an `export`,
+which C calls (see `CStyle.Implements`). -/
+syntax (name := dLinked) ("export" <|> &"extern" <|> &"implements") ctype ("*")* ident
+  (cmodelParams)? "(" cparam,* ")" (cblock <|> ";") : cdecl
 syntax (name := dStruct) !(&"lean" &"union") (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 /-- `struct T;`: an incomplete struct, whose pointers are opaque handles (`CHandle`). -/
@@ -2469,6 +2470,14 @@ meta def transFunction (d : Syntax) (n : Nat) (kind sig : String) (uses : Array 
   let model ← `(command| cstyle_model% $name $(Syntax.mkNumLit (toString n))
     $(Syntax.mkStrLit kind) $(Syntax.mkStrLit sig) [$uses,*])
   let model := if n > 0 || kind == "export" || kind == "extern" then #[model] else #[]
+  -- An `extern`'s model parameters, or the hidden ones of an implementation calling one, as C
+  -- text, for the implementations calling it, which take them too (`CStyle.Implements`).
+  let modelName := mkIdentFrom name (name.getId ++ `cModel)
+  let modelText := ", ".intercalate ((d[6].getSepArgs.extract 0 n).toList.map cParamText)
+  let modelCmd ← `(command| @[expose] public def $modelName : String := $(Syntax.mkStrLit modelText))
+  let model := if (kind == "extern" || kind == "implements") && n > 0 && d.isOfKind ``dFun then
+      model.push modelCmd
+    else model
   if d.isOfKind ``dProto then
     if kind == "extern" then
       Macro.throwErrorAt d[4] "an `extern` function's body is its model: it needs one"
@@ -2493,6 +2502,15 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
   let raw := normalizeNames d.raw
   if let some (fn, n, kind, sig, uses) ← asFunction? raw then
     checkPointerDepth fn
+    if kind == "implements" then
+      if let some m := optional? raw[4] then
+        Macro.throwErrorAt m "an implementation has no model parameters: it runs on the real \
+          platform, keeping its own state in static variables"
+      unless fn.isOfKind ``dFun do
+        Macro.throwErrorAt raw[3] "an implementation needs a body"
+      -- Through `cstyle_implements%` (`CStyle.Implements`), which checks it against its export.
+      return #[⟨Syntax.node .none `CStyle.cImplements #[Syntax.atom .none "cstyle_implements%", fn,
+        Syntax.mkStrLit sig]⟩]
     return ← transFunction fn n kind sig uses
   checkPointerDepth raw
   match raw.getKind with

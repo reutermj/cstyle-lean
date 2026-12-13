@@ -10,3 +10,4 @@ public import CStyle.Moves
 public import CStyle.Termination
 public import CStyle.HeapArrays
 public import CStyle.Property
+public import CStyle.Implements

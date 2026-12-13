@@ -188,3 +188,21 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "Implements",
+    src = "Implements.lean",
+    meta_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Compiler.NameMangling",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    module = "CStyle.Implements",
+    public_deps = [
+        ":Syntax",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Compiler.NameMangling",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    visibility = ["//:__subpackages__"],
+)

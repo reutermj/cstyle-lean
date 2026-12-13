@@ -29,6 +29,7 @@ lean_module(
         "//CStyle:HeapArrays",
         "//CStyle:Header",
         "//CStyle:Property",
+        "//CStyle:Implements",
     ],
     visibility = ["//visibility:public"],
 )
