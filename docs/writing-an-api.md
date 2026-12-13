@@ -257,12 +257,61 @@ What they can skip, because the build checks it:
 - the implementation's correctness: review it only for performance and maintainability.
 
 That requires the build to fail on a `sorry` or a non-standard axiom, on a property without
-`#property`, and on an export without a refinement proof. Today the example checks its axioms
-with `#print axioms` under `#guard_msgs`; the rest is for the Bazel rules below.
+`#property`, and on an export without a refinement proof: `#check_api` checks all three, and the
+Bazel rules below run it.
+
+## Checks
+
+`#check_api` fails unless the modules it names pass the checks a reviewer relies on:
+
+```lean
+import all Net.Spec
+import all Net.Properties
+import all Net.Implementation
+
+#check_api Net.Spec, Net.Properties implementation Net.Implementation
+```
+
+- every declaration depends on Lean's standard axioms alone (`propext`, `Classical.choice`,
+  `Quot.sound`): no `sorry`, no `native_decide`, no `axiom` of the API's own;
+- every C function named `prop_…` is proved by `#property`, and every one named `witness_…` by
+  `#witness`;
+- with `implementation`, every `export` of the modules is proved refined by `refines`. Without it,
+  as for an API with no implementation yet, exports need no refinement.
+
+It reads each module's private declarations, such as the theorems `refines` generates, so a
+`module` running it imports them with `import all`. Run it in a file of its own, which Lake builds
+as any other: the build fails when a check does.
 
 ## Bazel
 
-The pattern is to come with Bazel rules: the generated `.h` and a `cc_library` from the exports;
-the spec, property and proof modules built and checked; and the implementation built against the
-header, with the checks above. They are separate work. Using the pattern without the rules, or the
-rules for only some of the parts, will still work.
+`cstyle_api` in [defs.bzl](../defs.bzl) builds an API in this pattern and runs its checks:
+
+```starlark
+load("@cstyle_lean//:defs.bzl", "cstyle_api")
+
+cstyle_api(
+    name = "net_api",
+    spec = ":Spec",
+    spec_module = "Net.Spec",
+    modules = {
+        ":Properties": "Net.Properties",
+        ":Proofs": "Net.Proofs",
+    },
+    implementation = ":Implementation",
+    implementation_module = "Net.Implementation",
+)
+```
+
+| Target | What it is |
+|---|---|
+| `net_api` | The `cc_library` of `net_api.h`, the exports' prototypes and the types they use, for C callers; `net_api_header_test` compiles it as C. |
+| `net_api_impl` | The `cc_library` of the implementation's C functions, compiled against `net_api.h`, so C checks that they match the prototypes callers see. A program calling them links the implementation's Lean module too, and initializes it. |
+| `net_api_check` | A Lean module running `#check_api` on all the modules; `net_api_check_test` builds it, so `bazel test //...` fails when a check does. |
+
+Leave out `implementation` for an API with parts 1 to 3 only: there is no `net_api_impl`, and
+exports need no refinement. The rules are a convenience: each part builds as any Lean module
+without them, and `cstyle_c_api`, `cstyle_c_impl` and `#check_api` work on their own.
+
+The ticket dispenser in [CStyleTest/TicketApi/](../CStyleTest/TicketApi) is a small API with all
+four parts built this way, with a C program calling it through its header.
