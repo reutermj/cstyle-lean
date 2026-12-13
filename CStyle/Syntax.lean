@@ -1856,7 +1856,9 @@ meta partial def outParamBody (outs : Array Name) (s : Syntax) : MacroM Syntax :
     return s
   | _ => return s.setArgs (← s.getArgs.mapM (outParamBody outs))
 
-meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
+/-- The declarations of the function `d`. `handles` are its parameters `T *p` that are handles
+(`CHandle`), which nothing can be written through: they are never references. -/
+meta def transFun (d : Syntax) (handles : Array Name := #[]) : MacroM (Array (TSyntax `command)) := do
   let paramNames := d[6].getSepArgs.filterMap fun p => (optional? p[3]).map (·.getId)
   let d := d.setArg 8 (renameShadowed paramNames d[8])
   -- An out-parameter `T **p` is the caller's `T *`, which the function may assign through `*p`:
@@ -1923,7 +1925,8 @@ meta def transFun (d : Syntax) : MacroM (Array (TSyntax `command)) := do
       -- An out-parameter the function assigns or writes through goes back to the caller, even
       -- `const T **p`, whose `*p` the function may point at other `const` data.
       if isOut && (assigned.contains x.getId || through.contains x.getId) ||
-          (isPtr || isArray) && through.contains x.getId && !owned && !isConst && !isOut then
+          (isPtr || isArray) && through.contains x.getId && !owned && !isConst && !isOut &&
+            !handles.contains x.getId then
         refs := refs.push x
         refTypes := refTypes.push ty
         refIdx := refIdx.push k
@@ -2316,6 +2319,26 @@ meta def asFunction? (raw : Syntax) : MacroM (Option (Syntax × Nat × String ×
     return some (fn, model.size, kind, sig)
   | _ => return none
 
+/-- `cstyle_defn% f`: the declarations of the function `f` (`transFun`), within `cstyle_fun%`. -/
+syntax (name := cDefn) "cstyle_defn%" cdecl : command
+
+/-- The parameters `T *p` of the function `d` that are handles (`CHandle`). -/
+meta def handleParams (d : Syntax) : Lean.Elab.Command.CommandElabM (Array Name) :=
+  Lean.Elab.Command.liftTermElabM do
+    let mut out := #[]
+    for p in d[6].getSepArgs do
+      unless (optional? p[3]).isSome && p[2].getNumArgs == 1 && p[3][1].getNumArgs == 0 do continue
+      -- A type that does not elaborate is not a handle: the function's own elaboration reports it.
+      let saved ← saveState
+      let handle ← try
+          Lean.Elab.Term.withoutErrToSorry do
+            let ty ← Lean.Elab.Term.elabType (← Lean.Elab.liftMacroM (ptrType ⟨p[1]⟩))
+            Lean.Elab.Term.synthesizeSyntheticMVarsNoPostponing
+            isHandle ty
+        catch _ => saved.restore; pure false
+      if handle then out := out.push p[3][0].getId
+    return out
+
 /-- A function, or its prototype, with `n` model parameters, first among its parameters (see
 `asFunction?`). -/
 meta def transFunction (d : Syntax) (n : Nat) (kind sig : String) : MacroM (Array (TSyntax `command)) := do
@@ -2328,7 +2351,9 @@ meta def transFunction (d : Syntax) (n : Nat) (kind sig : String) : MacroM (Arra
       Macro.throwErrorAt d[4] "an `extern` function's body is its model: it needs one"
     return #[⟨Syntax.node .none `CStyle.cProto #[Syntax.atom .none "cstyle_proto%", d[4]]⟩] ++ model
   let (body, calls) ← (modelCalls name.getId n d[8]).run #[]
-  let cmds ← transFun (d.setArg 8 body)
+  -- Which parameters are handles only the environment knows: `cstyle_fun%` declares it.
+  let cmds : Array (TSyntax `command) :=
+    #[⟨Syntax.node .none `CStyle.cDefn #[Syntax.atom .none "cstyle_defn%", d.setArg 8 body]⟩]
   -- Each callee once, by its name and the number of model arguments passed.
   let mut checks : Array (TSyntax `command) := #[]
   let mut seen : Array (Name × Nat) := #[]
@@ -2487,6 +2512,10 @@ meta def makePartial (cmd : Syntax) : Syntax :=
     catch ex =>
       modifyEnv fun env => pendingExt.modifyState env fun st => { st with declared := st.declared.erase f }
       throw ex
+  let cmds ← cmds.flatMapM fun c => do
+    unless c.isOfKind ``cDefn do return #[c]
+    let handles ← handleParams c[1]
+    return (← Lean.Elab.liftMacroM (transFun c[1] handles)).map (·.raw)
   let st := pendingExt.getState (← getEnv)
   let calls := cmds.any fun c => (identsIn c).any fun n => st.declared.contains n
   if !st.declared.contains f && !calls then
