@@ -54,6 +54,7 @@ build_test(
         ":OutParams",
         ":Pointers",
         ":Properties",
+        ":Scoped",
         ":Statics",
         ":Tagged",
         ":Typedefs",
@@ -546,4 +547,36 @@ cc_library(
 lean_test(
     name = "implements_ffi_test",
     main = ":ImplementsFfi",
+)
+
+lean_module(
+    name = "Scoped",
+    src = "Scoped.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Scoped",
+    public_deps = [
+        ":ScopedExt",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "ScopedExt",
+    src = "ScopedExt.lean",
+    meta_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    module = "CStyleTest.ScopedExt",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    visibility = ["//:__subpackages__"],
 )
