@@ -625,6 +625,62 @@ prototypes.
 [CStyleTest/implements_ffi.c](CStyleTest/implements_ffi.c) calls them from C, with a driver of its
 own.
 
+## Refinement
+
+`refines` proves an implementation equivalent to its spec. It generates the theorem's statement,
+so nobody writes or reviews it; the tactic after `by` proves it. The relation between the two is a
+C function, the abstraction function, which reads the implementation's state and gives what it
+means in the spec's model, and optionally an invariant of that state:
+
+```lean
+static uint32_t num_devices = 2;
+static uint32_t num_cores[2] = {2, 1};
+static uint32_t masks[2];  // bit i: core i is claimed
+
+implements nh_status nh_claim_core(nh_device *device, nh_core **out) { ... }
+
+nh_host abs(void) {
+  nh_host h = {.num_devices = num_devices};
+  h.devices[0] = dev_state(num_cores[0], masks[0]);
+  h.devices[1] = dev_state(num_cores[1], masks[1]);
+  return h;
+}
+
+bool inv(void) {
+  return num_devices <= 2 && num_cores[0] <= 4 && num_cores[1] <= 4 && masks[0] < 16 &&
+    masks[1] < 16;
+}
+
+refines initially two_devices with abs, inv by ...
+refines nh_claim_core with abs, inv by ...
+```
+
+| Command | Theorem |
+|---|---|
+| `refines f with abs, inv by tac` | `f.refines`: for every state where `inv` holds and every argument, `f.impl` returns what the spec `f` returns run on `abs` of the state, and writes the same through each pointer; `abs` of its new state is the spec's new model; and `inv` holds of the new state. |
+| `refines initially init with abs, inv by tac` | `init.refines`: `abs` of the initial state, the static variables' initial values, is `init`'s model, and `inv` holds of it. |
+
+The implementation's state is its static variables and the models of the platform it calls, which
+it takes hidden. `abs` and `inv` take no parameters of their own: they read static variables, and
+take the platform's models as model parameters, matched by name (`nh_host abs<const nh_host
+*host>(void)`). `inv` is optional. A static array has its declared size, which the theorem assumes
+(`masks_size : masks.size = 2`) and, for one the implementation writes, concludes. The spec has at
+most one model parameter, which `abs` gives. In the proof, the implementation's platform calls are
+their `extern` models.
+
+Together the theorems say that any sequence of calls on the implementation returns what the same
+calls on the spec return (`CStyle.runCalls_refines`), so whatever is proved of the spec holds of the
+implementation. The theorems are about the module's own state, so `refines` goes in the module of
+the implementation.
+
+Not supported yet: an assumption about the platform's initial state (`refines initially`
+quantifies over every state of the platform's models).
+
+[CStyleTest/RefinesClaim.lean](CStyleTest/RefinesClaim.lean) proves the example above, a bitmask
+implementation of [Models](CStyleTest/Models.lean)' spec; [CStyleTest/Refines.lean](CStyleTest/Refines.lean)
+one calling the platform, a sequence of calls, and a property of the spec carried over to the
+implementation.
+
 ## How it differs from C
 
 - **Memory is Lean's** ([Pointers](#pointers)). There is no `free`; assigning a pointer moves it;
