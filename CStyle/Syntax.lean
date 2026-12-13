@@ -2493,10 +2493,15 @@ meta def transFunction (d : Syntax) (n : Nat) (kind sig : String) (uses : Array 
     if seen.contains (f.getId, k) then continue
     seen := seen.push (f.getId, k)
     checks := checks.push (← `(command| cstyle_model_check% $(⟨f⟩) $(Syntax.mkNumLit (toString k))))
+  -- A function without model parameters calling the platform is an implementation's helper,
+  -- which only the environment tells: `cstyle_fun%` hands it on as it was.
+  let helper := if n == 0 && (kind == "" || kind == "static") then
+      #[Syntax.node .none `CStyle.cHelper #[Syntax.atom .none "cstyle_helper%", d, Syntax.mkStrLit sig]]
+    else #[]
   -- Through `cstyle_fun%`, which holds a function back while the functions it may call
   -- recursively are not all defined.
   return #[⟨Syntax.node .none `CStyle.cFun #[Syntax.atom .none "cstyle_fun%", d[4],
-    Syntax.node .none nullKind ((checks ++ model ++ cmds).map (·.raw))]⟩]
+    Syntax.node .none nullKind (helper ++ (checks ++ model ++ cmds).map (·.raw))]⟩]
 
 meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := do
   let raw := normalizeNames d.raw
@@ -2626,6 +2631,14 @@ held back are then declared together. -/
 syntax (name := cProto) "cstyle_proto%" ident : command
 /-- `cstyle_fun% f cmds`: the declarations of the function `f`. -/
 syntax (name := cFun) "cstyle_fun%" ident command* : command
+/-- `cstyle_helper% d sig`: the function `d`, with the C prototype `sig`, as an implementation's
+helper, which makes platform calls (`CStyle.Implements`). -/
+syntax (name := cHelper) "cstyle_helper%" cdecl str : command
+
+/-- Whether `f`, called without model arguments, is the platform's: an `extern` taking model
+arguments, or a helper making such calls, each recording its model parameters in `f.cModel`. -/
+meta def isPlatformCallee (f : Syntax) : Lean.Elab.Term.TermElabM Bool := do
+  return (← modelParamsOf f) > 0 && (← cDecl? f `cModel).isSome
 
 structure Pending where
   /-- Functions declared by a prototype and not yet defined. -/
@@ -2720,6 +2733,15 @@ meta partial def localsIn (s : Syntax) : Array Syntax :=
   let here := if s.isOfKind ``cdeclarator then #[s[1]] else #[]
   s.getArgs.foldl (fun acc a => acc ++ localsIn a) here
 
+/-- Whether the function `f` with the body `body` is among functions calling each other through
+prototypes: declared by one, or calling one not yet defined. If it is, it is no longer pending, for
+it is not to be defined: the caller reports why. -/
+meta def callsPending (f : Name) (body : Syntax) : Lean.Elab.Command.CommandElabM Bool := do
+  let pending := (pendingExt.getState (← getEnv)).declared
+  unless pending.contains f || (calleesIn body).any (pending.contains ·.getId) do return false
+  modifyEnv fun env => pendingExt.modifyState env fun st => { st with declared := st.declared.erase f }
+  return true
+
 /-- The static variables the function `d`, with `n` model parameters, uses: those its body names,
 and those of the functions it calls. -/
 meta def staticsOf (d : Syntax) (n : Nat) : Lean.Elab.Command.CommandElabM Hidden := do
@@ -2758,9 +2780,7 @@ meta def staticsOf (d : Syntax) (n : Nat) : Lean.Elab.Command.CommandElabM Hidde
   if used.isEmpty then return ⟨#[], #[], calls, ""⟩
   -- A function declared by a prototype was called as using none, and one calling it is held back
   -- (`elabCFun`), its record with it.
-  let pending := (pendingExt.getState env).declared
-  if pending.contains f.getId || (calleesIn body).any (pending.contains ·.getId) then
-    modifyEnv fun env => pendingExt.modifyState env fun st => { st with declared := st.declared.erase f.getId }
+  if ← callsPending f.getId body then
     throwErrorAt f "functions calling each other cannot use static variables: `{f.getId}` uses \
       `{used[0]!.1.name}`"
   let mine := used.map (·.1.name)
@@ -2789,7 +2809,14 @@ meta def staticsDefn (d : Syntax) : Lean.Elab.Command.CommandElabM (Syntax × Ar
   let f := stx[1].getId
   -- Its calls pass as many model arguments as their callees have model parameters, or the
   -- function is not declared: an error in its body would only repeat the mistake.
-  let (checks, cmds) := stx[2].getArgs.partition (·.isOfKind ``cModelCheck)
+  let (helper, cmds) := stx[2].getArgs.partition (·.isOfKind ``cHelper)
+  let (checks, cmds) := cmds.partition (·.isOfKind ``cModelCheck)
+  -- A call without model arguments of a platform call, or of a helper making them, makes this
+  -- function a helper too.
+  if let some h := helper[0]? then
+    let platform ← checks.anyM fun c => do
+      pure (c[2].isNatLit? == some 0) <&&> Lean.Elab.Command.liftTermElabM (isPlatformCallee c[1])
+    if platform then return ← Lean.Elab.Command.elabCommand h
   -- Its model parameters are recorded at once, even when it is held back, for the calls of the
   -- functions it calls each other with.
   let (models, cmds) := cmds.partition (·.isOfKind ``cModelDecl)

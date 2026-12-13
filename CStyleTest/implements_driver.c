@@ -9,3 +9,8 @@ int32_t nh_drv_reserve(int32_t fd, uint32_t *slot) {
   *slot = 5 + reserved[fd]++;
   return 0;
 }
+
+uint32_t nh_drv_free(int32_t fd) {
+  if (fd < 0 || fd >= 2) return 0;
+  return 2 - reserved[fd];
+}

@@ -116,6 +116,63 @@ implements void nh_counts(uint32_t *total, bool *any) {
 example : uint32_t → uint32_t → Bool → void × uint32_t × Bool := nh_counts.impl
 #guard nh_counts.impl 3 0 false == ((), 3, true)
 
+/-! Helpers: a function without a keyword making a platform call makes it as an implementation
+does, taking the model hidden. So does a function calling it. -/
+
+-- A platform call reading the driver: how many cores device `fd` has free.
+extern uint32_t nh_drv_free<nh_host *host>(int32_t fd) {
+  if (fd < 0 || fd >= 2) return 0;
+  return host->cores[fd] - host->claimed[fd];
+}
+
+static uint32_t lookups = 0;
+
+uint32_t free_cores(int32_t fd) {
+  lookups++;
+  return nh_drv_free(fd);
+}
+
+uint32_t free_total(void) {
+  uint32_t a = free_cores(0);
+  uint32_t b = free_cores(1);
+  return a + b;
+}
+
+export uint32_t nh_free<nh_host *host>(void) {
+  return nh_drv_free<host>(0) + nh_drv_free<host>(1);
+}
+
+implements uint32_t nh_free(void) {
+  return free_total();
+}
+
+-- Each takes the model first, hidden, then the static variables it uses, and returns them as it
+-- does pointers it is passed.
+example : nh_host → uint32_t → int32_t → uint32_t × nh_host × uint32_t := free_cores
+example : nh_host → uint32_t → uint32_t × nh_host × uint32_t := nh_free.impl
+
+-- In Lean the helper's platform call is the model: one core free on device 0, none on device 1.
+example : (nh_free.impl one_core 0).1 = 1 := by decide
+-- It looked twice.
+example : (nh_free.impl one_core 0).2.2 = 2 := by decide
+
+-- A `static` helper is one too.
+static uint32_t free_second(void) {
+  return nh_drv_free(1);
+}
+
+example : nh_host → uint32_t × nh_host := free_second
+
+-- A spec function may call a helper with the model, as it would the `extern`, and passes the
+-- static variables it uses.
+uint32_t free_of<nh_host *host>(int32_t fd) {
+  uint32_t n = 0;
+  n = free_cores<host>(fd);
+  return n;
+}
+
+example : (free_of one_core 0 0).1 = 1 := by decide
+
 /-! Errors -/
 
 uint32_t helper(void) {
@@ -178,10 +235,24 @@ implements uint32_t nh_sum(uint32_t xs[], uint32_t n) {
   return xs[0] + n;
 }
 
--- Outside an implementation a platform call passes the model, as before.
+-- A spec function, with model parameters, passes the model, as before.
 /-- error: `nh_drv_reserve` takes 1 model argument first: call it `nh_drv_reserve<...>(...)` -/
 #guard_msgs in
-int32_t reserve_any(int32_t fd) {
+int32_t reserve_any<nh_host *host>(int32_t fd) {
   uint32_t slot = 0;
   return nh_drv_reserve(fd, &slot);
+}
+
+/-- error: `host` is a model parameter of `nh_drv_free`, which this helper takes hidden to call it: a parameter or local of the same name would hide it -/
+#guard_msgs in
+uint32_t free_host(int32_t host) {
+  return nh_drv_free(host);
+}
+
+uint32_t free_late(int32_t fd);
+
+/-- error: functions calling each other through prototypes cannot make platform calls: `free_late` does -/
+#guard_msgs in
+uint32_t free_late(int32_t fd) {
+  return nh_drv_free(fd);
 }
