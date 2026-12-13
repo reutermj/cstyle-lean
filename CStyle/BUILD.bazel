@@ -206,3 +206,19 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "Refines",
+    src = "Refines.lean",
+    meta_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    module = "CStyle.Refines",
+    public_deps = [
+        ":Implements",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    visibility = ["//:__subpackages__"],
+)

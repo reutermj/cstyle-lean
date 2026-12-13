@@ -547,3 +547,18 @@ lean_test(
     name = "implements_ffi_test",
     main = ":ImplementsFfi",
 )
+
+lean_module(
+    name = "Refines",
+    src = "Refines.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Refines",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
