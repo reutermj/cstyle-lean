@@ -158,7 +158,7 @@ syntax (name := cEval) "c_eval" : tactic
     throwError "c_eval: the goal is false{indentExpr (← g.getType)}"
   replaceMainGoal []
 
-namespace Ext.Api
+namespace ApiRule
 /-- `#property f by tac`: the theorem `f.holds : ∀ x y, f x y = true`, over every parameter of
 the C function `f`, which returns `bool`, proved by `tac`. -/
 scoped syntax (name := property) (priority := high) "#property " ident " by " tacticSeq : command
@@ -166,6 +166,10 @@ scoped syntax (name := property) (priority := high) "#property " ident " by " ta
 /-- `#witness f`: the theorem `f.holds : f = true`, for the C function `f`, which takes no
 parameters and returns `bool`, proved by running it (`c_eval`). -/
 scoped syntax (name := witness) (priority := high) "#witness " ident : command
+end ApiRule
+namespace Ext.Api
+attribute [scoped command_parser high] ApiRule.property
+attribute [scoped command_parser high] ApiRule.witness
 end Ext.Api
 
 /-- `#property` where `CStyle.Ext.Api` is not open. -/
@@ -209,7 +213,7 @@ meta def addHolds (f : Ident) (n : Name) (type proof : Expr) : TermElabM Unit :=
   addDecl (.thmDecl { name, levelParams := [], type, value := proof })
   addConstInfo (mkIdentFrom f name) name
 
-@[command_elab Ext.Api.property] meta def elabProperty : CommandElab := fun stx => do
+@[command_elab CStyle.ApiRule.property] meta def elabProperty : CommandElab := fun stx => do
   let f : Ident := ⟨stx[1]⟩
   liftTermElabM do
     let (n, type) ← holdsStatement f "#property"
@@ -219,7 +223,7 @@ meta def addHolds (f : Ident) (n : Name) (type proof : Expr) : TermElabM Unit :=
       pure p
     addHolds f n type proof
 
-@[command_elab Ext.Api.witness] meta def elabWitness : CommandElab := fun stx => do
+@[command_elab CStyle.ApiRule.witness] meta def elabWitness : CommandElab := fun stx => do
   let f : Ident := ⟨stx[1]⟩
   liftTermElabM do
     let (n, type) ← holdsStatement f "#witness"

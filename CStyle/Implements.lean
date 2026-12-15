@@ -307,7 +307,7 @@ meta partial def redirectCalls (callees : Array (Name × Name × Array Name)) (s
     let f := mkIdentFrom s[0] to
     if models.isEmpty then s.setArg 0 f else
     let ms := models.map fun x => Syntax.node .none ``eVar #[mkIdentFrom s[0] x]
-    Syntax.node .none ``Ext.Api.eModelCall #[f, mkAtomFrom s[0] "<",
+    Syntax.node .none ``ApiRule.eModelCall #[f, mkAtomFrom s[0] "<",
       mkNullNode (mkSepArray ms (mkAtom ",")), mkAtomFrom s[0] ">", mkAtomFrom s[1] "(", s[2],
       mkAtomFrom s[3] ")"]
 
@@ -507,12 +507,15 @@ too. A function with model parameters is a spec function, whose calls pass the m
   for c in ← liftMacroM (transFunction helper n (if isStatic then "static" else "") sig #[]) do
     elabCommand c
 
-namespace Ext.Api
+namespace ApiRule
 /-- `c_glue% M`: the C code of the module `M`'s implementations (`f.impl.cGlue`): for each, C's
 `f`, which calls it, defined with the export's prototype. The types the prototypes use are declared
 first, as their header does. `c_glue% M "api.h"` includes the header `api.h` instead, so that the
 code is compiled against the header C callers include. -/
 scoped syntax (name := cGlueTerm) (priority := high) "c_glue%" ident (str)? : term
+end ApiRule
+namespace Ext.Api
+attribute [scoped term_parser high] ApiRule.cGlueTerm
 end Ext.Api
 
 /-- `c_glue%` where `CStyle.Ext.Api` is not open. -/
@@ -521,7 +524,7 @@ syntax (name := cGlueClosed) "c_glue%" ident (str)? : term
 @[term_elab cGlueClosed] meta def elabCGlueClosed : Term.TermElab := fun stx _ =>
   throwErrorAt stx[0] "`c_glue%` is the API pattern's, which needs `open CStyle.Ext.Api`"
 
-@[term_elab Ext.Api.cGlueTerm] meta def elabCGlue : Term.TermElab := fun stx _ => do
+@[term_elab CStyle.ApiRule.cGlueTerm] meta def elabCGlue : Term.TermElab := fun stx _ => do
   let env ← getEnv
   let m := stx[1].getId
   let some idx := env.getModuleIdx? m | throwErrorAt stx[1] "unknown module `{m}`"
