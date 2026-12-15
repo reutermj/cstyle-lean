@@ -9,6 +9,8 @@ import CStyleTest.ClaimApi.Properties
 equivalent to the spec. Cores are never released, so the claimed cores of a device are always its
 first few, and a count replaces the spec's loop. -/
 
+open CStyle.Ext.Api
+
 static uint32_t num_devices = 2;
 static uint32_t num_cores[2] = {2, 1};
 -- Cores are claimed in order: those below `next_core[d]` are claimed.

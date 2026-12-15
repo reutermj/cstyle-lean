@@ -158,13 +158,25 @@ syntax (name := cEval) "c_eval" : tactic
     throwError "c_eval: the goal is false{indentExpr (← g.getType)}"
   replaceMainGoal []
 
+namespace Ext.Api
 /-- `#property f by tac`: the theorem `f.holds : ∀ x y, f x y = true`, over every parameter of
 the C function `f`, which returns `bool`, proved by `tac`. -/
-syntax (name := property) "#property " ident " by " tacticSeq : command
+scoped syntax (name := property) (priority := high) "#property " ident " by " tacticSeq : command
 
 /-- `#witness f`: the theorem `f.holds : f = true`, for the C function `f`, which takes no
 parameters and returns `bool`, proved by running it (`c_eval`). -/
-syntax (name := witness) "#witness " ident : command
+scoped syntax (name := witness) (priority := high) "#witness " ident : command
+end Ext.Api
+
+/-- `#property` where `CStyle.Ext.Api` is not open. -/
+syntax (name := propertyClosed) "#property " ident " by " tacticSeq : command
+/-- `#witness` where `CStyle.Ext.Api` is not open. -/
+syntax (name := witnessClosed) "#witness " ident : command
+
+@[command_elab propertyClosed, command_elab witnessClosed]
+meta def elabPropertyClosed : CommandElab := fun stx =>
+  throwErrorAt stx[0] s!"`{stx[0].getAtomVal.trimAsciiEnd}` is the API pattern's, which needs \
+    `open CStyle.Ext.Api`"
 
 /-- The statement `∀ x y, f x y = true` for the C function `f`, checked to return a plain `bool`. -/
 meta def holdsStatement (f : Ident) (cmd : String) : TermElabM (Name × Expr) := do
@@ -197,7 +209,7 @@ meta def addHolds (f : Ident) (n : Name) (type proof : Expr) : TermElabM Unit :=
   addDecl (.thmDecl { name, levelParams := [], type, value := proof })
   addConstInfo (mkIdentFrom f name) name
 
-@[command_elab property] meta def elabProperty : CommandElab := fun stx => do
+@[command_elab Ext.Api.property] meta def elabProperty : CommandElab := fun stx => do
   let f : Ident := ⟨stx[1]⟩
   liftTermElabM do
     let (n, type) ← holdsStatement f "#property"
@@ -207,7 +219,7 @@ meta def addHolds (f : Ident) (n : Name) (type proof : Expr) : TermElabM Unit :=
       pure p
     addHolds f n type proof
 
-@[command_elab witness] meta def elabWitness : CommandElab := fun stx => do
+@[command_elab Ext.Api.witness] meta def elabWitness : CommandElab := fun stx => do
   let f : Ident := ⟨stx[1]⟩
   liftTermElabM do
     let (n, type) ← holdsStatement f "#witness"

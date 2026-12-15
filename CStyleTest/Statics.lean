@@ -7,6 +7,8 @@ meta import CStyle
 
 /-! Static variables: a module's own state, which its functions take as hidden parameters. -/
 
+open CStyle.Ext.Api
+
 typedef struct nh_core nh_core;
 typedef int32_t nh_status;
 

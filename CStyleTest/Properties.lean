@@ -7,6 +7,8 @@ public import CStyleTest.Models
 that one holds for every value of its parameters, and `#witness` that one with no parameters
 holds, proved by running it. -/
 
+open CStyle.Ext.Api
+
 -- An early `return true` is a precondition.
 bool prop_halves(uint32_t x) {
   if (x % 2 != 0) return true;

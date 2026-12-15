@@ -6,6 +6,8 @@ public import CStyleTest.TicketApi.Spec
 /-! Part 2 of the ticket dispenser: what the API promises. Part 3, proof helpers, is the proofs
 below: they need no lemmas of their own. -/
 
+open CStyle.Ext.Api
+
 -- Two tickets taken one after the other differ.
 bool prop_tickets_differ(tk_dispenser d) {
   uint32_t a = 0;

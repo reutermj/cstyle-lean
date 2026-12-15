@@ -1,0 +1,122 @@
+module
+
+public import CStyle
+-- The `#guard`s run CStyle's runtime functions while this module compiles.
+meta import CStyle
+
+/-! Plain C, without `CStyle.Ext.Api`: what the API pattern gives a meaning to means what C says
+here, and its own forms, which are not C, say what they need. -/
+
+-- `a < b > (c)` is two comparisons, `(a < b) > (c)`.
+bool between(uint32_t a, uint32_t b, bool c) {
+  return a < b > (c);
+}
+#guard between 1 2 false = true
+#guard between 2 1 false = false
+#guard c!(1 < 2 > (false)) = true
+
+-- The pattern's words are names.
+uint32_t implements(uint32_t refines) {
+  uint32_t implementation = refines;
+  uint32_t initially = implementation + 1;
+  uint32_t export = initially;
+  return export;
+}
+#guard implements 1 = 2
+
+-- `extern T f(...);` declares `f`, as `T f(...);` does, and `extern T f(...) { ... }` defines it.
+extern bool is_even(uint32_t n);
+extern bool is_odd(uint32_t n) {
+  if (n == 0) return false;
+  return is_even(n - 1);
+}
+bool is_even(uint32_t n) {
+  if (n == 0) return true;
+  return is_odd(n - 1);
+}
+#guard is_even 10 && is_odd 7
+
+extern uint32_t triple(uint32_t x) {
+  return 3 * x;
+}
+#guard triple 4 = 12
+
+-- Static variables, out-parameters and handles are C's, and need nothing open.
+static uint32_t calls;
+struct token;
+
+uint32_t count(void) {
+  calls += 1;
+  return calls;
+}
+
+void next_token(uint32_t n, struct token **out) {
+  *out = (struct token *)(uintptr_t)(n + 1);
+}
+
+uint32_t token_id(void) {
+  struct token *t = NULL;
+  uint32_t n = count();
+  next_token(n, &t);
+  return (uint32_t)(uintptr_t)t;
+}
+-- A function using a static variable takes it, and hands back its new value.
+#guard token_id 0 = (2, 1)
+
+/-- error: `extern` variables are not supported: a module's variables are its own, `static` -/
+#guard_msgs in
+extern uint32_t counter;
+
+/-! The pattern's own forms point at the open. -/
+
+/--
+error: model parameters, `export` and `implements` are the API pattern's, which needs `open CStyle.Ext.Api`
+-/
+#guard_msgs in
+uint32_t scaled<uint32_t *m>(uint32_t x) {
+  return *m * x;
+}
+
+/--
+error: model parameters, `export` and `implements` are the API pattern's, which needs `open CStyle.Ext.Api`
+-/
+#guard_msgs in
+export uint32_t answer(void) {
+  return 42;
+}
+
+/--
+error: model parameters, `export` and `implements` are the API pattern's, which needs `open CStyle.Ext.Api`
+-/
+#guard_msgs in
+implements uint32_t answer(void) {
+  return 42;
+}
+
+/--
+error: model parameters, `export` and `implements` are the API pattern's, which needs `open CStyle.Ext.Api`
+-/
+#guard_msgs in
+extern uint32_t platform_read<uint32_t *m>(void) {
+  return *m;
+}
+
+/-- error: `#property` is the API pattern's, which needs `open CStyle.Ext.Api` -/
+#guard_msgs in
+#property between by simp
+
+/-- error: `#witness` is the API pattern's, which needs `open CStyle.Ext.Api` -/
+#guard_msgs in
+#witness between
+
+/-- error: `refines` is the API pattern's, which needs `open CStyle.Ext.Api` -/
+#guard_msgs in
+refines triple with triple by simp
+
+/-- error: `#check_api` is the API pattern's, which needs `open CStyle.Ext.Api` -/
+#guard_msgs in
+#check_api CStyleTest.PlainC
+
+/-- error: `c_header%` is the API pattern's, which needs `open CStyle.Ext.Api` -/
+#guard_msgs in
+#check c_header% CStyleTest.PlainC

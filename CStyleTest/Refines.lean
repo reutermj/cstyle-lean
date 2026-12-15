@@ -8,6 +8,8 @@ meta import CStyle
 here one calling the platform, which proofs read as the platform's model. `RefinesClaim` has an
 implementation over a bitmask, of `Models`' spec. -/
 
+open CStyle.Ext.Api
+
 typedef struct nh_core nh_core;
 typedef int32_t nh_status;
 

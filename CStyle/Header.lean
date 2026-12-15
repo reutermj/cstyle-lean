@@ -20,9 +20,18 @@ namespace CStyle
 
 open Lean Elab Term Meta
 
+namespace Ext.Api
 /-- `c_header% M`: the C header of the module `M`'s exports. `c_header% [f, g]`: the header of the
 exports `f` and `g`. -/
-syntax (name := cHeaderTerm) "c_header%" (ident <|> ("[" ident,* "]")) : term
+scoped syntax (name := cHeaderTerm) (priority := high)
+  "c_header%" (ident <|> ("[" ident,* "]")) : term
+end Ext.Api
+
+/-- `c_header%` where `CStyle.Ext.Api` is not open. -/
+syntax (name := cHeaderClosed) "c_header%" (ident <|> ("[" ident,* "]")) : term
+
+@[term_elab cHeaderClosed] meta def elabCHeaderClosed : TermElab := fun stx _ =>
+  throwErrorAt stx[0] "`c_header%` is the API pattern's, which needs `open CStyle.Ext.Api`"
 
 /-- The string the declaration `n` is defined as. -/
 meta def stringDecl? (env : Environment) (n : Name) : Option String := do
@@ -97,7 +106,7 @@ meta def cHeaderOf (fs : Array Name) : TermElabM String := do
 {body}
 "
 
-@[term_elab cHeaderTerm] meta def elabCHeader : TermElab := fun stx _ => do
+@[term_elab Ext.Api.cHeaderTerm] meta def elabCHeader : TermElab := fun stx _ => do
   let arg := stx[1]
   let fs ← if arg.isIdent then moduleExports arg arg.getId
     else arg[1].getSepArgs.mapM fun f => do

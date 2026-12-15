@@ -9,6 +9,8 @@ Each is a C function returning `bool`, true when the property holds, and `#prope
 it holds for every value of its parameters. A precondition is an early `return true`. Properties
 take the model by value and pass its address to calls, so they return a plain `bool`. -/
 
+open CStyle.Ext.Api
+
 -- Two successful claims on a device never return the same core.
 bool prop_claims_are_exclusive(nh_host host, nh_device *dev) {
   nh_core *a = NULL;

@@ -62,11 +62,13 @@ syntax:max (name := eStr) str : cexpr
 syntax:max (name := eVar) cname : cexpr
 syntax:max (name := eParen) "(" cexpr ")" : cexpr
 syntax:max (name := eCall) ident "(" cexpr,* ")" : cexpr
+namespace Ext.Api
 /-- `f<host>(x)`: a call of a function with model parameters, passing its model arguments first. A
 model argument is parsed above comparisons, so the `>` closing them is never a greater-than: one
-holding a comparison needs parentheses. C reads `a < b > (c)` as comparisons; here it is a call,
-and an error when `a` has no model parameters. -/
-syntax:max (name := eModelCall) atomic(ident "<" cexpr:56,+ ">" "(") cexpr,* ")" : cexpr
+holding a comparison needs parentheses. C reads `a < b > (c)` as comparisons, as it is where
+`CStyle.Ext.Api` is not open; where it is, a call, and an error when `a` has no model parameters. -/
+scoped syntax:max (name := eModelCall) atomic(ident "<" cexpr:56,+ ">" "(") cexpr,* ")" : cexpr
+end Ext.Api
 syntax:max (name := eIndex) cexpr:max "[" cexpr "]" : cexpr
 syntax:max (name := eMember) cexpr:max "." cname : cexpr
 syntax:max (name := eArrow) cexpr:max "->" cname : cexpr
@@ -155,14 +157,41 @@ syntax (name := dProto) (&"static")? (&"inline")? ctype ("*")* ident "(" cparam,
 /-- `<nh_host *host>` after a function's name: its model parameters, which exist in specs and proofs
 only. The function takes them first; its C prototype leaves them out. -/
 syntax cmodelParams := "<" cparam,+ ">"
+/-- `extern T f(...);`, which C reads as `T f(...);`, and `extern T f(...) { ... }`, as the same
+definition without `extern`. -/
+syntax (name := dExtern) &"extern" ctype ("*")* ident "(" cparam,* ")" (cblock <|> ";") : cdecl
+/-- `extern uint32_t x;`: a variable defined elsewhere, which this module cannot reach. -/
+syntax (name := dExternVar) &"extern" cvardecl ";" : cdecl
+
+/-! The four-part API pattern's declarations exist where `CStyle.Ext.Api` is open. Where it is not,
+the same forms, which are not C, are an error saying so: these rules, of a lower priority, match
+them, and `transDecl` reports it. -/
+
+/-- A function with model parameters where `CStyle.Ext.Api` is not open. -/
+syntax (name := dApiClosed) (&"static")? (&"inline")? ctype ("*")* ident cmodelParams
+  "(" cparam,* ")" (cblock <|> ";") : cdecl
+/-- `export` or `implements` where `CStyle.Ext.Api` is not open. -/
+syntax (name := dApiClosedLinked) ("export" <|> &"implements") ctype ("*")* ident (cmodelParams)?
+  "(" cparam,* ")" (cblock <|> ";") : cdecl
+/-- An `extern` with model parameters where `CStyle.Ext.Api` is not open. -/
+syntax (name := dApiClosedExtern) &"extern" ctype ("*")* ident cmodelParams
+  "(" cparam,* ")" (cblock <|> ";") : cdecl
+/-- `refines f with ...` where `CStyle.Ext.Api` is not open, and `refines` a name, never one C has
+(`refines f` followed by a name). -/
+syntax (name := dRefinesClosed) &"refines" (&"initially")? ident " with " ident (", " ident)? " by "
+  Lean.Parser.Tactic.tacticSeq : cdecl
+
+namespace Ext.Api
 /-- A function with model parameters, `nh_status claim<nh_host *host>(nh_device *dev) { ... }`. -/
-syntax (name := dModel) (&"static")? (&"inline")? ctype ("*")* ident cmodelParams "(" cparam,* ")"
-  (cblock <|> ";") : cdecl
+scoped syntax (name := dModel) (priority := high) (&"static")? (&"inline")? ctype ("*")* ident
+  cmodelParams "(" cparam,* ")" (cblock <|> ";") : cdecl
 /-- `export`, part of the public API, whose C prototype goes in the generated header; `extern`,
 a platform call, whose body is its model; or `implements`, the implementation of an `export`,
 which C calls (see `CStyle.Implements`). -/
-syntax (name := dLinked) ("export" <|> &"extern" <|> &"implements") ctype ("*")* ident
-  (cmodelParams)? "(" cparam,* ")" (cblock <|> ";") : cdecl
+scoped syntax (name := dLinked) (priority := high) ("export" <|> &"extern" <|> &"implements") ctype
+  ("*")* ident (cmodelParams)? "(" cparam,* ")" (cblock <|> ";") : cdecl
+end Ext.Api
+
 syntax (name := dStruct) !(&"lean" &"union") (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 /-- `struct T;`: an incomplete struct, whose pointers are opaque handles (`CHandle`). -/
@@ -1002,7 +1031,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     if let some t ← transAlloc? raw then return t
     let args ← raw[2].getSepArgs.mapM (transExpr ⟨·⟩)
     `(c_call% $f $args*)
-  | ``eModelCall =>
+  | ``Ext.Api.eModelCall =>
     let n := Syntax.mkNumLit (toString raw[2].getSepArgs.size)
     `(c_modelcheck% $(⟨raw[0]⟩) $n ($(← transExpr ⟨modelCallAsCall raw⟩)))
   | ``eDeref =>
@@ -2309,8 +2338,8 @@ each with the number of model arguments it passes, to be checked against the cal
 declared. Calls of `self`, which has `selfModel` model parameters, are checked here. -/
 meta partial def modelCalls (self : Name) (selfModel : Nat) (s : Syntax) :
     StateT (Array (Syntax × Nat)) MacroM Syntax := do
-  if s.isOfKind ``eCall || s.isOfKind ``eModelCall then
-    let (n, call) := if s.isOfKind ``eModelCall then (s[2].getSepArgs.size, modelCallAsCall s) else (0, s)
+  if s.isOfKind ``eCall || s.isOfKind ``Ext.Api.eModelCall then
+    let (n, call) := if s.isOfKind ``Ext.Api.eModelCall then (s[2].getSepArgs.size, modelCallAsCall s) else (0, s)
     if s[0].getId == self then
       if let some msg := modelArgsError? self selfModel n then Macro.throwErrorAt s[0] msg
     else modify (·.push (s[0], n))
@@ -2337,9 +2366,15 @@ meta def asFunction? (raw : Syntax) :
   | ``dFun | ``dProto =>
     return some (raw, 0, kw raw[0], abiSignature raw[2] raw[3].getNumArgs raw[4] raw[6].getSepArgs,
       signatureRefs raw[2] raw[6].getSepArgs)
-  | ``dModel | ``dLinked =>
+  | ``dExtern =>
+    -- C's `extern` on a function changes nothing: it is the function without it.
+    let fn := Syntax.node .none (if raw[7].isOfKind ``cblock then ``dFun else ``dProto)
+      (#[mkNullNode, mkNullNode] ++ raw.getArgs.extract 1 8)
+    return some (fn, 0, "", abiSignature raw[1] raw[2].getNumArgs raw[3] raw[5].getSepArgs,
+      signatureRefs raw[1] raw[5].getSepArgs)
+  | ``Ext.Api.dModel | ``Ext.Api.dLinked =>
     -- `dLinked` starts with one keyword, where `dModel` has two optional ones.
-    let linked := raw.isOfKind ``dLinked
+    let linked := raw.isOfKind ``Ext.Api.dLinked
     let (mods, kind) := if linked then
         (#[mkNullNode, mkNullNode], (firstAtom? raw[0]).getD "")
       else (#[raw[0], raw[1]], kw raw[0])
@@ -2519,6 +2554,14 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     return ← transFunction fn n kind sig uses
   checkPointerDepth raw
   match raw.getKind with
+  | ``dApiClosed | ``dApiClosedLinked | ``dApiClosedExtern =>
+    Macro.throwErrorAt raw "model parameters, `export` and `implements` are the API pattern's, \
+      which needs `open CStyle.Ext.Api`"
+  | ``dRefinesClosed =>
+    Macro.throwErrorAt raw[0] "`refines` is the API pattern's, which needs `open CStyle.Ext.Api`"
+  | ``dExternVar =>
+    Macro.throwErrorAt raw "`extern` variables are not supported: a module's variables are its own, \
+      `static`"
   | ``dStruct =>
     let fields := raw[4].getArgs.map parseField
     -- Structs with C's layout need the layouts of their members, so CStyle.Struct elaborates them.
@@ -2720,7 +2763,7 @@ meta initialize staticsExt : Lean.EnvExtension (Array StaticVar) ← Lean.regist
 
 /-- The functions `s` calls. -/
 meta partial def calleesIn (s : Syntax) : Array Syntax :=
-  let here := if s.isOfKind ``eCall || s.isOfKind ``eModelCall then #[s[0]] else #[]
+  let here := if s.isOfKind ``eCall || s.isOfKind ``Ext.Api.eModelCall then #[s[0]] else #[]
   s.getArgs.foldl (fun acc a => acc ++ calleesIn a) here
 
 /-- The variables `s` uses, by the first part of their name. -/

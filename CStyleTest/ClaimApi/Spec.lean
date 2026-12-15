@@ -6,6 +6,8 @@ public import CStyle
 declaration. A host has devices, each with cores, and `nh_claim_core` hands out a free core of a
 device. The model is the state the API's behaviour depends on, as plain C structs. -/
 
+open CStyle.Ext.Api
+
 typedef struct nh_core nh_core;
 typedef struct nh_device nh_device;
 typedef int32_t nh_status;
