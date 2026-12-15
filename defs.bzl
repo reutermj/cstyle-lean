@@ -7,7 +7,7 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_lean//lean:defs.bzl", "lean_binary", "lean_module")
 
 def cstyle_c_structs(name, module, module_name, structs, visibility = None, **kwargs):
-    """The C side of structs declared with C's layout (`packed`, or with bit fields).
+    """The C side of structs and unions declared with C's layout.
 
     Creates:
       <name>: a cc_library with `<name>.h`, the structs' C declarations and the conversions between

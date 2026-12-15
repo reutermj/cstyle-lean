@@ -28,10 +28,10 @@ typedef uint32_t hd_flags;
 
 struct hd_ctx;
 
-packed struct hd_wire {
+struct hd_wire {
   uint8_t kind;
   uint32_t len;
-};
+} __attribute__((packed));
 
 typedef struct {
   hd_color color;

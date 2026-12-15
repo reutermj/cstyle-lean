@@ -269,6 +269,10 @@ cstyle_c_structs(
         "Big",
         "Loose",
         "Holder",
+        "shape_circle",
+        "shape_rect",
+        "shape_data",
+        "shape",
     ],
 )
 
@@ -291,20 +295,9 @@ cstyle_c_structs(
     name = "tagged_structs",
     module = ":Tagged",
     module_name = "CStyleTest.Tagged",
-    # A tagged union's variants are declared before it.
     structs = [
         "Inner",
         "Outer",
-        "Value.Int.Payload",
-        "Value.Ptr.Payload",
-        "Value.Nil.Payload",
-        "Value",
-        "Item.Circle.Payload",
-        "Item.Pair.Payload",
-        "Item",
-        "Slot.Full.Payload",
-        "Slot.Empty.Payload",
-        "Slot",
     ],
 )
 

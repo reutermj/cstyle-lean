@@ -116,7 +116,7 @@ uint32_t squares_sum() {
   return sum(squares, 8);
 }
 
-packed struct Header {
+struct __attribute__((packed)) Header {
   uint8_t version : 4;
   uint8_t kind : 3;
   bool urgent : 1;
@@ -124,9 +124,9 @@ packed struct Header {
   int8_t delta : 5;
 };
 
-packed struct Word {
+struct Word {
   uint64_t value;
-};
+} __attribute__((packed));
 
 struct Header make_header(uint16_t length) {
   struct Header h;
@@ -144,7 +144,7 @@ uint32_t header_bits(uint16_t length) {
 
 -- A packed struct: bit fields pack back to back and plain members start at the next byte, so
 -- `id` is at byte 1, `offset` at byte 10 and `crc` at bit 112. 16 bytes, stored as a `ByteArray`.
-packed struct Frame {
+struct __attribute__((packed)) Frame {
   uint8_t tag : 3;
   uint64_t id;
   bool last : 1;
@@ -336,10 +336,10 @@ struct Tracker {
 };
 
 -- A typed struct inside a packed one, which stores its bytes.
-packed struct Wrapped {
+struct Wrapped {
   uint8_t kind;
   struct Particle p;
-};
+} __attribute__((__packed__));
 
 struct Particle make_particle(double v) {
   struct Particle p;

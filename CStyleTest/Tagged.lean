@@ -4,7 +4,7 @@ public import CStyle
 -- The `#guard`s run CStyle's runtime functions while this module compiles.
 meta import CStyle
 
-/-! Tagged unions: a value is one of several variants, and `switch` says which. -/
+/-! `lean union`: a value is one of several variants, and `switch` says which. -/
 
 -- For `lean struct`, `lean union` and `c!(...)`.
 open CStyle.Ext.Lean
@@ -86,53 +86,6 @@ static int nested() {
 
 #guard nested == 14
 
-/-! Tagged unions with C's layout: each variant is a struct that starts with the tag. -/
-
--- A 2-bit tag sharing its word with 62-bit members: 8 bytes in all.
-tagged union Value {
-  uint64_t tag : 2;
-  Int { int64_t v : 62; };
-  Ptr { uint64_t addr : 62; };
-  Nil;
-};
-
--- Without a tag line the tag is a `uint8_t`.
-tagged union Item {
-  Circle { double r; };
-  Pair { uint8_t a; uint32_t b; };
-};
-
-static int64_t get(union Value x) {
-  switch (x) {
-    case Int: return x.Int.v;
-    case Ptr: return (int64_t)x.Ptr.addr;
-    default: return 0;
-  }
-}
-
-static int64_t values() {
-  union Value a = { .Int = { .v = -5 } };
-  union Value b = { .Ptr = { .addr = 7 } };
-  union Value c = { .tag = Value_Nil_tag };
-  return get(a) + get(b) + get(c) + (int64_t)b.tag;
-}
-
-static uint32_t items() {
-  union Item i = { .Pair = { .a = 3, .b = 40 } };
-  uint32_t n = i.Pair.b + (uint32_t)i.Pair.a + (uint32_t)i.tag;
-  i.Circle.r = 1.0;
-  return n;
-}
-
-#guard values == -5 + 7 + 0 + 1
-#guard items == 44
-#guard CStyle.sizeOf Value == 8
-#guard CStyle.sizeOf Item == 16
-
-/-- Writing a variant sets the tag to the variant's own. -/
-theorem value_tag (s : Value) (p : Value.Int.Payload) : (s.modify_Int fun _ => p).tag = p.tag := by simp
-theorem item_tag (s : Item) (p : Item.Pair.Payload) : (s.modify_Pair fun _ => p).tag = p.tag := by simp
-
 -- Variants without members only: a `lean union`, not a C union of unnamed members.
 lean union Light {
   Red;
@@ -148,17 +101,11 @@ static int go(union Light l) {
 
 #guard go .ofGreen == 1 && go .ofRed == 0
 
--- Both kinds of tagged union can be declared with `typedef`; a tag names the same type.
+-- A `lean union` can be declared with `typedef`.
 typedef lean union {
   Some { int32_t value; };
   None;
 } Maybe;
-
-typedef tagged union Cell {
-  uint32_t tag : 1;
-  Full { uint32_t n : 31; };
-  Empty;
-} Slot;
 
 static int32_t unwrap(Maybe m) {
   switch (m) {
@@ -167,17 +114,4 @@ static int32_t unwrap(Maybe m) {
   }
 }
 
-static uint32_t count(Slot s) {
-  if (s.tag == Slot_Full_tag) return s.Full.n;
-  return 0;
-}
-
-static uint32_t slots() {
-  union Cell a = { .Full = { .n = 9 } };
-  Slot b = { .tag = Slot_Empty_tag };
-  return count(a) + count(b);
-}
-
 #guard unwrap (.ofSome { value := 4 }) == 4 && unwrap .ofNone == -1
-#guard slots == 9
-#guard CStyle.sizeOf Slot == 4

@@ -135,10 +135,10 @@ meta def memberType (t : TSyntax `ctype) : CommandElabM MemberType := do
     target := next
   throwErrorAt t "`{n}` has no C layout: it is a `lean struct` or not a C type"
 
-/-- A pointer member, `T *x`: not yet in a struct with C's layout. Other structs with pointers
-are Lean structures (`ownsHeap`); this is reached from a tagged union's variant. -/
+/-- A pointer member, `T *x`: not yet in a struct with C's layout. Structs with pointers are Lean
+structures (`ownsHeap`), so this is not reached from a declaration. -/
 meta def pointerType (t : TSyntax `ctype) : CommandElabM MemberType :=
-  throwErrorAt t "pointer members are not supported yet in a `tagged union`"
+  throwErrorAt t "pointer members are not supported yet in a struct with C's layout"
 
 /-- An array member's length: a number, or an expression over `const`s such as `N * 2`. Lean
 computes it by reduction, so it cannot involve `size_t`, whose width depends on the platform. -/
@@ -491,7 +491,7 @@ meta def layoutTarget? (env : Environment) (n : Name) : Option Name := Id.run do
 meta def cSide (name : Ident) (kw cName : String) (isTypedef : Bool) (small : Bool) (size : Nat)
     (backingC : String)
     (storage zero : Term) (layout : Layout) (members : Array (Member × String)) (packed : Bool)
-    (extraC : String := "") (words := false) (convert? : Option String := none) :
+    (words := false) (convert? : Option String := none) :
     CommandElabM (Array (TSyntax `command)) := do
   let sizeLit := numLit size
   let bytesOf := mkIdentFrom name (name.getId ++ `cBytes)
@@ -566,7 +566,7 @@ static inline lean_obj_res {fn}_to_lean({kw} {cName} s) \{
 }{closing}
 
 _Static_assert(sizeof({kw} {cName}) == {size}, \"{kw} {cName}: size differs from Lean's layout\");
-{extraC}"
+"
   let declName := mkIdentFrom name (name.getId ++ `cDecl)
   cmds := cmds.push (← `(public def $declName : String := $(Syntax.mkStrLit s!"{typeDecl}\n{convert}")))
   -- For a header of exported functions (`cTypeDecl` in CStyle.Syntax): the declaration without
@@ -1170,7 +1170,7 @@ layout, the C side, its typedef name and its spellings. -/
 meta def structTail (cmds : Array (TSyntax `command)) (name : Ident) (self : Name) (layout : Layout)
     (members : Array (Member × String)) (typedef : Option (Option Ident)) (kw tag : String)
     (small : Bool) (size : Nat) (backingC : String) (storage zero : Term) (packed : Bool)
-    (extraC : String) (words spelling : Bool) (convert? : Option String := none) :
+    (words : Bool) (convert? : Option String := none) :
     CommandElabM Unit := do
   let sub (suffix : String) : Ident := mkIdentFrom name (name.getId ++ .mkSimple suffix)
   let mut cmds := cmds
@@ -1178,7 +1178,7 @@ meta def structTail (cmds : Array (TSyntax `command)) (name : Ident) (self : Nam
   cmds := cmds.push (← liftMacroM <| structRepr name named)
   cmds := cmds.push (← `(@[expose] public def $(sub "cLayout") : String := $(Syntax.mkStrLit layout.encode)))
   cmds := cmds ++ (← cSide name kw tag (typedef.isSome) small size backingC storage zero layout members
-    packed extraC words convert?)
+    packed words convert?)
   if let some (some t) := typedef then
     if t.getId != name.getId then
       cmds := cmds.push (← `(public abbrev $t := $name))
@@ -1200,13 +1200,12 @@ meta def structTail (cmds : Array (TSyntax `command)) (name : Ident) (self : Nam
       ← `(public instance $(sub `instCPtr):ident : CPtr $ptr $name :=
             ⟨$null, $(sub `isSome), $(sub `get), $(sub `modify), $mk⟩)]
   -- How C may spell the type: by its tag with the keyword, by a typedef name without.
-  if spelling then
-    match typedef with
-    | none => cmds := cmds.push (← spellingCmd name [kw])
-    | some none => cmds := cmds.push (← spellingCmd name ["typedef"])
-    | some (some t) =>
-      if t.getId == name.getId then cmds := cmds.push (← spellingCmd name [kw, "typedef"])
-      else cmds := cmds ++ #[← spellingCmd t [kw], ← spellingCmd name ["typedef"]]
+  match typedef with
+  | none => cmds := cmds.push (← spellingCmd name [kw])
+  | some none => cmds := cmds.push (← spellingCmd name ["typedef"])
+  | some (some t) =>
+    if t.getId == name.getId then cmds := cmds.push (← spellingCmd name [kw, "typedef"])
+    else cmds := cmds ++ #[← spellingCmd t [kw], ← spellingCmd name ["typedef"]]
   elabCmds cmds
 
 /-! ## Typed structs -/
@@ -1468,7 +1467,7 @@ the compiler has the attribute and every member is a scalar or unboxed struct la
 Its raw form, the members written into zero words, makes it a member of other structs. -/
 meta def elabTypedStruct (name : Ident) (self : Name) (layout : Layout)
     (members : Array (Member × String)) (typedef : Option (Option Ident)) (kw tag : String)
-    (packed : Bool) (extraC : String) (spelling : Bool) : CommandElabM Unit := do
+    (packed : Bool) : CommandElabM Unit := do
   let env ← getEnv
   let size := layout.size
   -- The raw form: the scalar or words raw storage would be.
@@ -1577,7 +1576,7 @@ meta def elabTypedStruct (name : Ident) (self : Name) (layout : Layout)
   let convert := typedConvert env kw tag (if typedef.isSome then name.getId.getString! else tag)
     layout reprs unboxed
   structTail #[faithful] name self layout members typedef kw tag false size "" wordsTy zero packed
-    extraC true spelling (some convert)
+    true (some convert)
 where
   mkOrT (ts : Array Term) : CommandElabM Term := do
     let some last := ts.back? | `(False)
@@ -1697,8 +1696,7 @@ where
 
 /-- The struct's definitions and proofs. -/
 meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
-    (typedef : Option (Option Ident) := none) (union := false) (cTag : Option String := none)
-    (extraC : String := "") (spelling := true) : CommandElabM Unit := do
+    (typedef : Option (Option Ident) := none) (union := false) : CommandElabM Unit := do
   let self := (← getCurrNamespace) ++ name.getId
   let selfNames := name.getId :: (match typedef with | some (some t) => [t.getId] | _ => [])
   let (layout, members) ← cLayout packed fields self selfNames union
@@ -1712,10 +1710,9 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     if reserved.contains m.name then
       throwErrorAt name "member `{m.name}` of `{name.getId}` has a name CStyle uses for the struct's own declarations; rename the member"
   -- C names: the struct's tag, and how C code spells the type.
-  let tag := match cTag, typedef with
-    | some t, _ => t
-    | none, some (some t) => t.getId.getString!
-    | none, _ => name.getId.getString!
+  let tag := match typedef with
+    | some (some t) => t.getId.getString!
+    | _ => name.getId.getString!
   let layout := { layout with
     cType := if typedef.isSome then name.getId.getString! else s!"{kw} {tag}" }
   let size := layout.size
@@ -1740,7 +1737,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
     else if words then `(allZero_words (σ := $wordsTy) $o $n)
     else `(allZero_bytes $sizeLit $o $n)
   if isTyped (← getEnv) union packed layout then
-    return ← elabTypedStruct name self layout members typedef kw tag packed extraC spelling
+    return ← elabTypedStruct name self layout members typedef kw tag packed
   let layout := { layout with
     repr := if small then backingLean.toLower.replace "uint" "u" else if words then "words" else "bytes" }
   let gs ← layout.members.mapM (mkGMember name union)
@@ -1980,121 +1977,30 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
   elabAll readCmds
   elabAll (← pathReadLemmas (← getEnv) name layout capLit)
   structTail afterCast name self layout members typedef kw tag small size backingC storage zero
-    packed extraC words spelling
+    packed words
 where
   elabAll (cmds : Array (TSyntax `command)) : CommandElabM Unit := elabCmds cmds
   mkOr (ts : Array Term) : CommandElabM Term := do
     let some last := ts.back? | `(False)
     ts.pop.foldrM (fun t acc => `($t ∨ $acc)) last
 
-/-- `tagged union T { [tag line] A { ... }; B; };`: each variant is a struct with C's layout,
-`T.A.Payload`, whose first member is the tag, and `T` is the union of the tag and those structs, as the
-C header declares it. A bit-field tag shares its word with the members after it. -/
-meta def elabCTagged (name : Ident) (tagLine : Option Syntax) (variants : Array Syntax)
-    (cTag : Option Ident := none) (isTypedef := false) : CommandElabM Unit := do
-  if variants.isEmpty then throwErrorAt name "a tagged union needs a variant"
-  let cName := name.getId.getString!
-  let tagField : Field := match tagLine with
-    | some t => mkField t ⟨t[0]⟩ (mkIdentFrom t[1] `tag)
-        (if t[2].getNumArgs == 2 then some ⟨t[2][1]⟩ else none)
-    | none => mkField name ⟨Syntax.node .none ``tyName #[mkIdent `uint8_t]⟩ (mkIdentFrom name `tag)
-  let tagType ← memberType tagField.type
-  unless tagType.isInteger && tagType.cType != "bool" do
-    throwErrorAt tagField.type "a tag must be an integer"
-  let tagBits := match tagField.width with
-    | some w => w.getNat
-    | none => tagType.bits
-  if variants.size > 2 ^ tagBits then
-    throwErrorAt tagField.type s!"{variants.size} variants need a tag of at least {Nat.log2 (variants.size - 1) + 1} bits"
-  let sub (s : String) : Ident := mkIdentFrom name (name.getId ++ s.toName)
-  -- The variants, each a struct starting with the tag.
-  for (v, k) in variants.zipIdx do
-    let x : Ident := ⟨v[0]⟩
-    if x.getId == `tag then throwErrorAt x "`tag` is the tag's name; rename the variant"
-    let fields := match optional? v[1] with
-      | some _ => v[1][1].getArgs.map parseField
-      | none => #[]
-    for f in fields do
-      if f.name.any (·.getId == `tag) then throwErrorAt f.ref "`tag` is the tag's name; rename the member"
-    let vName := mkIdentFrom x (name.getId ++ x.getId ++ `Payload)
-    elabCStruct vName false (#[tagField] ++ fields) (cTag := some s!"{cName}_{x.getId}")
-      (spelling := false)
-    elabCommand (← `(/-- The tag of this variant. -/
-      @[expose] public def $(mkIdentFrom x (vName.getId ++ `cTagValue)) : Nat := $(numLit k)))
-  -- The union, with an enum of the tags in its C declaration.
-  let enumC := "enum { " ++ ", ".intercalate (variants.toList.zipIdx.map fun (v, k) =>
-    s!"{cName}_{v[0].getId}_tag = {k}") ++ " };\n"
-  let members := #[tagField] ++ variants.map fun v =>
-    mkField v ⟨Syntax.node .none ``tyName #[mkIdent (name.getId ++ v[0].getId ++ `Payload)]⟩ ⟨v[0]⟩
-  -- Always a typedef in C, so C code writes `Value` as Lean does; a tag also names it `union Tag`.
-  elabCStruct name false members (typedef := some cTag) (union := true) (extraC := enumC)
-    (spelling := false)
-  -- Spelled as declared: `tagged union V` is `union V`, a typedef name bare.
-  elabCommand <| ← match isTypedef, cTag with
-    | false, _ => spellingCmd name ["union"]
-    | true, some t =>
-      if t.getId == name.getId then spellingCmd name ["union", "typedef"]
-      else do elabCommand (← spellingCmd t ["union"]); spellingCmd name ["typedef"]
-    | true, none => spellingCmd name ["typedef"]
-  let env ← getEnv
-  let self := (← getCurrNamespace) ++ name.getId
-  let some layout := getLayout? env self | throwError "no layout for {self}"
-  let tagTy ← typeTerm tagType.name
-  let cap := capacityOf layout.size
-  let mut cmds : Array (TSyntax `command) := #[
-    ← `(@[expose] public def $(sub "cVariants") : String :=
-        $(Syntax.mkStrLit (",".intercalate (variants.toList.map (·[0].getId.toString))))),]
-  for (v, k) in variants.zipIdx do
-    let x : Ident := ⟨v[0]⟩
-    let vName := mkIdentFrom x (name.getId ++ x.getId ++ `Payload)
-    cmds := cmds.push (← `(/-- The tag of variant `$x`, as the C header's enum names it. -/
-      public abbrev $(mkIdentFrom x (.mkSimple s!"{cName}_{x.getId}_tag")) : $tagTy := $(numLit k)))
-    -- After writing a variant, the tag reads that variant's tag.
-    let some vl := getLayout? env (self ++ x.getId ++ `Payload) | throwError "no layout for {x}"
-    let tw := numLit tagBits
-    let proof ← if vl.isTyped then
-        `((scalar_read_write_copied $(numLit vl.size) $tw $(numLit cap) rfl rfl rfl rfl
-            (fun t : $vName => $(mkIdentFrom x (vName.getId ++ `toRaw)) t) _ _ s.storage s.wf.1
-            (f ($(sub x.getId.toString) s)) rfl).trans
-            ($(mkIdentFrom x (vName.getId ++ `read_toRaw_tag)) _))
-      else if vl.size ≤ 8 then
-        `(scalar_read_write_word $(numLit (8 * vl.size)) $tw $(numLit (capacityOf vl.size))
-            $(numLit cap) rfl rfl rfl rfl (fun t : $vName => t.storage) _ (fun _ _ => rfl)
-            (fun _ => rfl) s.storage s.wf.1 (f ($(sub x.getId.toString) s)))
-      else if vl.size ≤ 8 * maxWords then
-        `(scalar_read_write_copied $(numLit vl.size) $tw $(numLit cap) rfl rfl rfl rfl
-            (fun t : $vName => t.storage) _ _ s.storage s.wf.1 (f ($(sub x.getId.toString) s)) rfl)
-      else
-        `(scalar_read_write_bytes $(numLit vl.size) $tw $(numLit cap) rfl rfl rfl rfl
-            (fun t : $vName => t.storage) _ s.storage s.wf.1 (f ($(sub x.getId.toString) s))
-            ($(mkIdentFrom x (vName.getId ++ `storage_size)) _))
-    cmds := cmds.push (← `(@[simp] public theorem $(sub s!"tag_modify_{x.getId}") (s : $name)
-        (f : $vName → $vName) : ($(sub s!"modify_{x.getId}") s f).tag = (f ($(sub x.getId.toString) s)).tag := by
-      show (scalarValue $tw : CValue $tagTy).read _ 0 = _
-      exact $proof))
-  for cmd in cmds do elabCommand cmd
-
 @[command_elab cdeclCmd] meta def elabCStructCmd : CommandElab := fun stx => do
   let d := normalizeNames stx[0]
   -- C completes a struct declared without members; here its pointers are already handles.
-  let names := if d.isOfKind ``dStruct then #[d[2]]
-    else if d.isOfKind ``dTypedefStruct then #[d[7]] ++ (optional? d[3]).toArray else #[]
+  let names := if d.isOfKind ``dStruct then #[d[3]]
+    else if d.isOfKind ``dTypedefStruct then #[d[10]] ++ (optional? d[5]).toArray else #[]
   for x in names do
     let some n ← (try some <$> liftCoreM (resolveGlobalConstNoOverload x) catch _ => pure none)
       | continue
     if (← liftTermElabM (incompleteType? (mkConst n))).isSome then
       throwErrorAt x "`{x.getId}` was declared incomplete, so pointers to it are handles: it cannot be given members"
   if d.isOfKind ``dStruct then
-    elabCStruct ⟨d[2]⟩ (firstAtom? d[0] == some "packed") (d[4].getArgs.map parseField)
-      (union := firstAtom? d[1] == some "union")
+    let packed ← liftMacroM <| packedAttr #[d[2], d[7]] #[d[0]]
+    elabCStruct ⟨d[3]⟩ packed (d[5].getArgs.map parseField) (union := firstAtom? d[1] == some "union")
   else if d.isOfKind ``dTypedefStruct then
-    let tag := (optional? d[3]).map (⟨·⟩)
-    elabCStruct ⟨d[7]⟩ (firstAtom? d[1] == some "packed") (d[5].getArgs.map parseField) (some tag)
-      (union := firstAtom? d[2] == some "union")
-  else if d.isOfKind ``dTagged then
-    elabCTagged ⟨d[2]⟩ (optional? d[4]) d[5].getArgs
-  else if d.isOfKind ``dTypedefTagged then
-    elabCTagged ⟨d[8]⟩ (optional? d[5]) d[6].getArgs ((optional? d[3]).map (⟨·⟩)) (isTypedef := true)
+    let packed ← liftMacroM <| packedAttr #[d[4], d[9]] #[d[0], d[2], d[11]]
+    elabCStruct ⟨d[10]⟩ packed (d[7].getArgs.map parseField) (some ((optional? d[5]).map (⟨·⟩)))
+      (union := firstAtom? d[3] == some "union")
   else throwUnsupportedSyntax
 
 /-! ## Member access -/

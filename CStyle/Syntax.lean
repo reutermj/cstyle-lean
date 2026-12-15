@@ -6,7 +6,7 @@ public import CStyle.Runtime
 /-!
 C syntax for Lean.
 
-Top-level C declarations (functions, `struct`, `packed struct`, `enum`, `const`) are Lean commands,
+Top-level C declarations (functions, `struct`, `union`, `enum`, `const`) are Lean commands,
 and, where `CStyle.Ext.Lean` is open, `c!(e)` is a C expression in term position. Everything
 translates to ordinary Lean: functions become `def`s whose bodies are `Id.run do` blocks, so C's
 mutable locals, loops, `break`, `continue` and early `return` map onto Lean's `do` notation, and
@@ -209,31 +209,35 @@ attribute [scoped cdecl_parser high] ApiRule.dModel
 attribute [scoped cdecl_parser high] ApiRule.dLinked
 end Ext.Api
 
-syntax (name := dStruct) (&"packed")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
+/-- An attribute in `__attribute__((...))`, with its arguments if it has any. -/
+syntax cattrSpec := ident ("(" cexpr,* ")")?
+/-- `__attribute__((packed))`, GCC's and Clang's spelling. Only `packed` is supported, on a struct
+or union, in the positions where both compilers apply it to the type (see `packedAttr`). -/
+syntax cattr := &"__attribute__" "(" "(" cattrSpec,* ")" ")"
+/-- `struct T { ... };`, `struct __attribute__((packed)) T { ... };` or
+`struct T { ... } __attribute__((packed));`, and the same for `union`. An attribute before
+`struct` parses only to say that GCC and Clang ignore it there. -/
+syntax (name := dStruct) cattr* (&"struct" <|> &"union") cattr* ident "{" cfield* "}" cattr* ";"
+  : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 /-- `struct T;`: an incomplete struct, whose pointers are opaque handles (`CHandle`). -/
 syntax (name := dIncomplete) (&"struct" <|> &"union") ident ";" : cdecl
-/-- A variant of a tagged union, with its members. -/
+/-- A variant of a `lean union`, with its members. -/
 syntax cvariant := ident ("{" cfield* "}")? ";"
-/-- A tagged union's tag, `uint64_t tag : 2;`: its type and, as a bit field, its width. -/
-syntax ctagField := ctype &"tag" (" : " num)? ";"
-/-- `tagged union`, with C's layout. -/
-syntax (name := dTagged) &"tagged" &"union" ident "{" (atomic(ctagField))? cvariant* "}" ";" : cdecl
-syntax (name := dTypedefTagged) &"typedef" &"tagged" &"union" (ident)? "{" (atomic(ctagField))?
-  cvariant* "}" ident ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
 /-- `static uint32_t next_id = 1;`: a variable of the module, which only its functions use. -/
 syntax (name := dStatic) &"static" cvardecl ";" : cdecl
 syntax (name := dTypedef) &"typedef" ctype ident ";" : cdecl
-syntax (name := dTypedefStruct) &"typedef" (&"packed")? (&"struct" <|> &"union") (ident)? "{" cfield* "}"
-  ident ";" : cdecl
+/-- `typedef struct [T] { ... } N;`, packed by `__attribute__((packed))` after `struct` or after
+the closing brace. The other positions parse only to say that GCC and Clang ignore it there. -/
+syntax (name := dTypedefStruct) cattr* &"typedef" cattr* (&"struct" <|> &"union") cattr* (ident)?
+  "{" cfield* "}" cattr* ident cattr* ";" : cdecl
 syntax (name := dTypedefEnum) &"typedef" &"enum" (ident)? "{" cenumItem,* "}" ident ";" : cdecl
 
 /-! Lean interop's declarations, `lean struct` and `lean union`, exist where `CStyle.Ext.Lean` is
 open, declared in `CStyle.LeanRule` as the API pattern's are in `CStyle.ApiRule`, so that opening
-it adds no names. Each has the shape of the C declaration it varies, `lean` in place of `packed` or
-`tagged`, so that the translation reads both alike. Where it is not open, they are an error saying
-so; they are never C, where `lean struct T` is two type specifiers. -/
+it adds no names. Where it is not open, they are an error saying so; they are never C, where
+`lean struct T` is two type specifiers. -/
 
 namespace LeanRule
 /-- `lean struct T { ... };`, a Lean `structure` (see `transStruct`). -/
@@ -242,10 +246,10 @@ scoped syntax (name := dLeanStruct) (priority := high) &"lean" &"struct" ident "
 scoped syntax (name := dLeanTypedefStruct) (priority := high) &"typedef" &"lean" &"struct"
   (ident)? "{" cfield* "}" ident ";" : cdecl
 /-- `lean union T { A { ... }; B; };`, a Lean inductive type (see `transTagged`). -/
-scoped syntax (name := dLeanTagged) (priority := high) &"lean" &"union" ident "{"
-  (atomic(ctagField))? cvariant* "}" ";" : cdecl
+scoped syntax (name := dLeanTagged) (priority := high) &"lean" &"union" ident "{" cvariant* "}"
+  ";" : cdecl
 scoped syntax (name := dLeanTypedefTagged) (priority := high) &"typedef" &"lean" &"union" (ident)?
-  "{" (atomic(ctagField))? cvariant* "}" ident ";" : cdecl
+  "{" cvariant* "}" ident ";" : cdecl
 end LeanRule
 namespace Ext.Lean
 attribute [scoped cdecl_parser high] LeanRule.dLeanStruct
@@ -255,7 +259,7 @@ attribute [scoped cdecl_parser high] LeanRule.dLeanTypedefTagged
 end Ext.Lean
 /-- `lean struct` or `lean union`, plain or in a `typedef`, where `CStyle.Ext.Lean` is not open. -/
 syntax (name := dLeanClosed) (&"typedef")? &"lean" (&"struct" <|> &"union") (ident)? "{"
-  (atomic(ctagField))? (atomic(cvariant) <|> cfield)* "}" (ident)? ";" : cdecl
+  (atomic(cvariant) <|> cfield)* "}" (ident)? ";" : cdecl
 
 /-! ## Member access
 
@@ -345,10 +349,6 @@ syntax (name := cDInit) "c_dinit%" "[" (ident " := " term),* "]" : term
 @[term_elab cDInit] meta def elabCDInit : Lean.Elab.Term.TermElab := fun stx expected? => do
   let ty ← Lean.Elab.Term.tryPostponeIfHasMVars expected? "a nested initializer needs its member's type"
   let mut acc ← `((default : $(← Lean.Elab.Term.exprToSyntax ty)))
-  -- A variant of a tagged union starts with its own tag.
-  if let some n := (← Lean.Meta.whnfR ty).getAppFn.constName? then
-    if (← getEnv).contains (n ++ `cTagValue) then
-      acc ← `($acc |>.modify_tag (fun _ => OfNat.ofNat $(mkIdent (n ++ `cTagValue))))
   for item in stx[2].getSepArgs do
     let x : Ident := ⟨item[0]⟩
     acc ← `($acc |>.$(mkIdentFrom x (.mkSimple s!"modify_{x.getId}")):ident (fun _ => $(⟨item[2]⟩)))
@@ -357,7 +357,7 @@ syntax (name := cDInit) "c_dinit%" "[" (ident " := " term),* "]" : term
 /-- `c_pinit% [a, b]`: the struct the context expects, its members in order set to `a`, `b`. -/
 syntax (name := cPInit) "c_pinit%" "[" term,* "]" : term
 
-/-- `c_case% s label`: whether `switch (s)` takes `case label`. For a tagged union the label is a
+/-- `c_case% s label`: whether `switch (s)` takes `case label`. For a `lean union` the label is a
 variant's name and the test is on the tag; otherwise it is `s == label`. -/
 syntax (name := cCase) "c_case%" term:max term:max : term
 
@@ -368,7 +368,7 @@ syntax (name := cCase) "c_case%" term:max term:max : term
   if let some n := ty.getAppFn.constName? then
     if let some (.defnInfo d) := (← getEnv).find? (n ++ `cVariants) then
       if let .lit (.strVal vs) := d.value.consumeMData then
-        unless label.isIdent do throwErrorAt label "a case of a tagged union names a variant"
+        unless label.isIdent do throwErrorAt label "a case of a `lean union` names a variant"
         let some k := (vs.splitOn ",").idxOf? label.getId.eraseMacroScopes.toString
           | throwErrorAt label "`{n}` has no variant `{label.getId}`"
         return ← Lean.Elab.Term.elabTerm
@@ -2170,6 +2170,24 @@ meta def ptrOps (name ptr : Ident) (members : Array (Ident × Term)) :
     ← `(command| public instance $(sub `instCPtr):ident : CPtr $ptr $name :=
           ⟨$null, $(sub `isSome), $(sub `get), $(sub `modify), $(sub `new)⟩)]
 
+/-- Whether a struct or union declaration is packed, from its `__attribute__((...))` lists:
+`honored` at the positions where GCC and Clang apply `packed` to the type, after `struct` and after
+the closing brace, and `ignored` at those where they ignore it with a warning, before `struct` and
+after a typedef's name. Packing silently, or ignoring silently, would differ from one of them or
+from what was meant, so an attribute in an ignored position is an error, as is any attribute other
+than `packed`. -/
+meta def packedAttr (honored ignored : Array Syntax) : MacroM Bool := do
+  let specs (lists : Array Syntax) := lists.flatMap fun l => l.getArgs.flatMap (·[3].getSepArgs)
+  for s in specs honored ++ specs ignored do
+    let n := s[0].getId.eraseMacroScopes
+    unless n == `packed || n == `__packed__ do
+      Macro.throwErrorAt s s!"`__attribute__(({n}))` is not supported: the only attribute is `packed`"
+    if s[1].getNumArgs != 0 then Macro.throwErrorAt s[1] "`packed` takes no arguments"
+  if let some s := (specs ignored)[0]? then
+    Macro.throwErrorAt s "GCC and Clang ignore `packed` here; write it after `struct` or `union`, or \
+      after the closing brace"
+  return !(specs honored).isEmpty
+
 /-- Whether a struct with these members owns heap memory: a pointer, or a heap array `T xs[]`. -/
 meta def ownsHeap (fields : Array Field) : Bool :=
   fields.any fun f => f.pointer || f.size.any (·.isNone)
@@ -2220,7 +2238,7 @@ meta def transStruct (name : Ident) (fields : Array Field) (selfNames : List Nam
 `s` an `A`, as writing a C union's member makes it the active one), and `s.tag` is the variant's
 index. -/
 meta def transTagged (name : Ident) (variants : Array Syntax) : MacroM (Array (TSyntax `command)) := do
-  if variants.isEmpty then Macro.throwErrorAt name "a tagged union needs a variant"
+  if variants.isEmpty then Macro.throwErrorAt name "a `lean union` needs a variant"
   let sub (s : String) : Ident := mkIdentFrom name (name.getId ++ s.toName)
   let qual (c : Ident) : Ident := mkIdentFrom c (name.getId ++ c.getId)
   let mut cmds := #[]
@@ -2662,30 +2680,26 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
   | ``dLeanClosed =>
     Macro.throwErrorAt raw[1] "`lean struct` and `lean union` are Lean interop, which needs \
       `open CStyle.Ext.Lean`"
-  | ``dStruct | ``LeanRule.dLeanStruct =>
-    let fields := raw[4].getArgs.map parseField
+  | ``dStruct =>
+    let fields := raw[5].getArgs.map parseField
+    let packed ← packedAttr #[raw[2], raw[7]] #[raw[0]]
     -- Structs with C's layout need the layouts of their members, so CStyle.Struct elaborates them.
     -- One with pointers, or a heap array (`T xs[]`), is a Lean structure, for now.
-    let isLean := firstAtom? raw[0] == some "lean"
-    unless isLean || ownsHeap fields do
-      Macro.throwUnsupported
-    return (← transStruct ⟨raw[2]⟩ fields (unboxed := !isLean)).push (← spellingCmd ⟨raw[2]⟩ ["struct"])
+    unless ownsHeap fields do Macro.throwUnsupported
+    if packed then Macro.throwErrorAt raw[3] "a struct with pointers or `T xs[]` cannot be packed"
+    return (← transStruct ⟨raw[3]⟩ fields (unboxed := true)).push (← spellingCmd ⟨raw[3]⟩ ["struct"])
+  | ``LeanRule.dLeanStruct =>
+    return (← transStruct ⟨raw[2]⟩ (raw[4].getArgs.map parseField)).push
+      (← spellingCmd ⟨raw[2]⟩ ["struct"])
   | ``dEnum =>
     let decl := s!"enum {raw[1].getId} {cEnumBody raw[3].getSepArgs};"
     return (← transEnum ⟨raw[1]⟩ raw[3].getSepArgs) ++
       #[← spellingCmd ⟨raw[1]⟩ ["enum"], ← cTypeDeclOf ⟨raw[1]⟩ decl]
-  | ``dTagged | ``LeanRule.dLeanTagged =>
-    -- A `tagged union` with C's layout needs its members' layouts: CStyle.Struct elaborates it.
-    unless firstAtom? raw[0] == some "lean" do Macro.throwUnsupported
-    if (optional? raw[4]).isSome then
-      Macro.throwErrorAt raw[4] "a `lean union` has no tag member to declare"
-    return (← transTagged ⟨raw[2]⟩ raw[5].getArgs).push (← spellingCmd ⟨raw[2]⟩ ["union"])
-  | ``dTypedefTagged | ``LeanRule.dLeanTypedefTagged =>
-    unless firstAtom? raw[1] == some "lean" do Macro.throwUnsupported
-    if (optional? raw[5]).isSome then
-      Macro.throwErrorAt raw[5] "a `lean union` has no tag member to declare"
-    let name : Ident := ⟨raw[8]⟩
-    return (← transTagged name raw[6].getArgs) ++ (← tagAlias raw[3] name "union")
+  | ``LeanRule.dLeanTagged =>
+    return (← transTagged ⟨raw[2]⟩ raw[4].getArgs).push (← spellingCmd ⟨raw[2]⟩ ["union"])
+  | ``LeanRule.dLeanTypedefTagged =>
+    let name : Ident := ⟨raw[7]⟩
+    return (← transTagged name raw[5].getArgs) ++ (← tagAlias raw[3] name "union")
   | ``dTypedef =>
     let name : Ident := ⟨raw[2]⟩
     -- `struct Tag` may not be declared yet, making it incomplete: only the environment knows.
@@ -2706,14 +2720,19 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     let tag := (optional? raw[2]).map (s!"{·.getId} ") |>.getD ""
     let decl := s!"typedef enum {tag}{cEnumBody raw[4].getSepArgs} {name.getId};"
     return cmds ++ (← tagAlias raw[2] name "enum") ++ #[← cTypeDeclOf name decl]
-  | ``dTypedefStruct | ``LeanRule.dLeanTypedefStruct =>
+  | ``dTypedefStruct =>
+    let fields := raw[7].getArgs.map parseField
+    let packed ← packedAttr #[raw[4], raw[9]] #[raw[0], raw[2], raw[11]]
+    unless ownsHeap fields do Macro.throwUnsupported
+    let name : Ident := ⟨raw[10]⟩
+    if packed then Macro.throwErrorAt name "a struct with pointers or `T xs[]` cannot be packed"
+    let tag := (optional? raw[5]).map (·.getId) |>.toList
+    return (← transStruct name fields tag (unboxed := true)) ++ (← tagAlias raw[5] name "struct")
+  | ``LeanRule.dLeanTypedefStruct =>
     let fields := raw[5].getArgs.map parseField
-    let isLean := firstAtom? raw[1] == some "lean"
-    unless isLean || ownsHeap fields do
-      Macro.throwUnsupported
     let name : Ident := ⟨raw[7]⟩
     let tag := (optional? raw[3]).map (·.getId) |>.toList
-    return (← transStruct name fields tag (unboxed := !isLean)) ++ (← tagAlias raw[3] name "struct")
+    return (← transStruct name fields tag) ++ (← tagAlias raw[3] name "struct")
   | ``dStatic =>
     let vd := raw[1]
     let isConst := (optional? vd[0]).isSome
