@@ -1,0 +1,526 @@
+module
+
+public import CStyle
+-- The `#guard`s run CStyle's runtime functions while this module compiles.
+meta import CStyle
+
+/-! Plain C with no extension open, each `#guard` giving the value a C compiler gives. Everything
+here must keep compiling with C's meaning: see `docs/core.md` for what the core accepts and the
+choices it makes where C leaves one. Only C's defined behaviour is checked in the first sections;
+the choices the core makes where C leaves the result to the implementation, or undefined, are
+checked at the end. -/
+
+/-! ## Names
+
+Words the extensions give a meaning to are ordinary names in the core. -/
+
+struct words {
+  uint32_t property;
+  uint32_t refines;
+  uint32_t implements;
+  uint32_t initially;
+  uint32_t lean;
+  uint32_t tag;
+};
+
+uint32_t property(uint32_t refines) {
+  return refines + 1;
+}
+
+uint32_t refines(uint32_t implements, uint32_t initially) {
+  return implements * initially;
+}
+
+uint32_t initially(uint32_t property_of) {
+  uint32_t export = property_of;
+  uint32_t implements = export + 1;
+  struct words w = { .property = implements, .refines = 2 };
+  return w.property;
+}
+
+uint32_t implements(struct words w) {
+  return w.property + w.refines + w.implements + w.initially + w.lean + w.tag;
+}
+
+uint32_t named(void) {
+  struct words w = { 1, 2, 3, 4, 5, 6 };
+  uint32_t lean = implements(w);
+  uint32_t tag = property(lean);
+  return refines(tag, 2);
+}
+#guard named == 44
+
+enum words_e { property_e, refines_e = 4, implements_e };
+int32_t enum_words(void) {
+  enum words_e e = implements_e;
+  return e + property_e;
+}
+#guard enum_words == 5
+
+/-! ## `a < b > (c)` is two comparisons -/
+
+bool between(uint32_t a, uint32_t b, bool c) {
+  return a < b > (c);
+}
+#guard between 1 2 false
+#guard !between 2 1 false
+
+bool compare_chain(uint32_t f, uint32_t a, uint32_t b) {
+  bool lt = f < a;
+  return lt > (b > 0);
+}
+#guard compare_chain 1 2 0
+#guard !compare_chain 1 2 1
+
+/-! ## Operators and precedence -/
+
+uint32_t precedence(uint32_t a, uint32_t b, uint32_t c) {
+  uint32_t r = 0;
+  r += a + b * c;
+  r += a << 1 + 1;
+  r += a & b | c;
+  r += a ^ b & c;
+  r += a - b - c;
+  r += a / b / c;
+  r += a % b * c;
+  return r;
+}
+-- 7 + 6*1 = 13; 7 << 2 = 28; (7 & 6) | 1 = 7; 7 ^ (6 & 1) = 7; 7 - 6 - 1 = 0; 7 / 6 / 1 = 1;
+-- (7 % 6) * 1 = 1
+#guard precedence 7 6 1 == 13 + 28 + 7 + 7 + 0 + 1 + 1
+
+bool logic(uint32_t a, uint32_t b, uint32_t c) {
+  return a == b && b != c || !(a < c);
+}
+#guard logic 1 1 2
+#guard logic 3 1 2
+#guard !logic 1 2 3
+
+int32_t ternary(int32_t x) {
+  return x < 0 ? -1 : x == 0 ? 0 : 1;
+}
+#guard ternary (-5) == -1 && ternary 0 == 0 && ternary 9 == 1
+
+int32_t unary(int32_t x, int32_t y) {
+  int32_t r = -x * y;
+  r += ~x;
+  r += (int32_t)-y;
+  return r;
+}
+-- -(3) * 4 = -12; ~3 = -4; -4
+#guard unary 3 4 == -20
+
+-- `(x) - y` is a subtraction when `x` is a variable.
+int32_t paren_minus(int32_t x, int32_t y) {
+  return (x) - y;
+}
+#guard paren_minus 5 3 == 2
+
+/-! ## Integer arithmetic C defines -/
+
+int32_t div_trunc(int32_t a, int32_t b) {
+  return a / b;
+}
+int32_t mod_sign(int32_t a, int32_t b) {
+  return a % b;
+}
+-- Division truncates toward zero, and `%` takes the dividend's sign.
+#guard div_trunc (-7) 2 == -3 && div_trunc 7 (-2) == -3
+#guard mod_sign (-7) 2 == -1 && mod_sign 7 (-2) == 1
+
+-- Unsigned arithmetic wraps modulo 2^N.
+uint32_t unsigned_wrap(uint32_t x) {
+  uint32_t y = x - 2;
+  y += 0xFFFFFFFF;
+  return -y;
+}
+#guard unsigned_wrap 1 == 2
+
+uint64_t unsigned_shift(uint64_t x) {
+  return x >> 63;
+}
+#guard unsigned_shift 0xFFFFFFFFFFFFFFFF == 1
+
+uint32_t compound(uint32_t x) {
+  x <<= 3;
+  x |= 1;
+  x ^= 2;
+  x %= 5;
+  x *= 7;
+  x /= 2;
+  x &= 0xFF;
+  x >>= 1;
+  x -= 1;
+  x++;
+  ++x;
+  return x;
+}
+-- 1 << 3 = 8; 9; 11; 1; 7; 3; 3; 1; 0; 1; 2
+#guard compound 1 == 2
+
+/-! ## Literals -/
+
+uint64_t literals(void) {
+  uint64_t r = 0;
+  r += 0xff;
+  r += 0XFF;
+  r += (uint64_t)10u;
+  r += 10UL;
+  r += 10ull;
+  r += 'a';
+  return r;
+}
+#guard literals == 255 + 255 + 10 + 10 + 10 + 97
+
+uint32_t escapes(void) {
+  return '\n' + '\t' + '\\' + '\'' + '"' + '\x41' + '\r';
+}
+#guard escapes == 10 + 9 + 92 + 39 + 34 + 65 + 13
+
+double floats(void) {
+  double r = 1.5 + 1e3 + 2.5E-1 + 1.;
+  float f = 0.5f;
+  return r + (double)f;
+}
+#guard floats == 1003.25
+
+int8_t strings(void) {
+  char s[] = "hi";
+  char t[2] = "hi";
+  char u[5] = "ab";
+  return s[2] + t[1] + u[4];
+}
+-- `s` ends in its zero; `t` has no room for one, which C allows; `u` is padded with zeros.
+#guard strings == 0 + 105 + 0
+
+/-! ## Conversions -/
+
+uint8_t narrow(uint32_t x) {
+  return (uint8_t)x;
+}
+#guard narrow 0x1234 == 0x34
+
+int64_t sign_extend(int32_t x) {
+  return (int64_t)x;
+}
+uint64_t to_unsigned(int32_t x) {
+  return (uint64_t)x;
+}
+#guard sign_extend (-1) == -1
+#guard to_unsigned (-1) == 0xFFFFFFFFFFFFFFFF
+
+int32_t float_trunc(double d) {
+  return (int32_t)d;
+}
+#guard float_trunc (-1.7) == -1 && float_trunc 2.9 == 2
+
+bool to_bool(int32_t x) {
+  return (bool)x;
+}
+uint8_t from_bool(bool b) {
+  return (uint8_t)b;
+}
+#guard to_bool 2 && !to_bool 0 && from_bool true == 1
+
+uint32_t word_types(void) {
+  unsigned char c = 255;
+  unsigned short s = 65535;
+  unsigned int i = 7;
+  long long l = 1;
+  unsigned u = 1;
+  return (uint32_t)c + (uint32_t)s + i + (uint32_t)l + u;
+}
+#guard word_types == 255 + 65535 + 7 + 1 + 1
+
+/-! ## Statements -/
+
+int32_t dangling_else(int32_t x) {
+  if (x > 0) if (x > 5) return 1; else return 2;
+  return 3;
+}
+#guard dangling_else 1 == 2 && dangling_else 6 == 1 && dangling_else 0 == 3
+
+-- `break` in a `switch` leaves the `switch`, not the loop around it.
+int32_t break_in_switch(void) {
+  int32_t n = 0;
+  for (int32_t i = 0; i < 3; i++) {
+    switch (i) {
+      case 1:
+        break;
+      default:
+        n += 1;
+        break;
+    }
+  }
+  return n;
+}
+#guard break_in_switch == 2
+
+-- `continue` in a `for` runs the increment; in a `do`, it tests the condition.
+int32_t continue_for(void) {
+  int32_t s = 0;
+  for (int32_t i = 0; i < 4; i++) {
+    if (i == 1) continue;
+    s += i;
+  }
+  return s;
+}
+int32_t continue_do(void) {
+  int32_t n = 0;
+  int32_t i = 0;
+  do {
+    i++;
+    if (i < 3) continue;
+    n += i;
+  } while (i < 5);
+  return n;
+}
+#guard continue_for == 5
+#guard continue_do == 3 + 4 + 5
+
+int32_t switch_labels(int32_t x) {
+  switch (x) {
+    default:
+      return 9;
+    case 1:
+    case 2:
+      return 1;
+    case 3: {
+      x += 1;
+      return x;
+    }
+  }
+}
+#guard switch_labels 1 == 1 && switch_labels 2 == 1 && switch_labels 3 == 4
+#guard switch_labels 7 == 9
+
+int32_t shadowing(void) {
+  int32_t x = 1;
+  {
+    int32_t x = 2;
+    x += 1;
+  }
+  return x;
+}
+#guard shadowing == 1
+
+int32_t two_counters(void) {
+  int32_t n = 0;
+  for (int32_t i = 0, j = 5; i < j; i++, j -= 1) n++;
+  return n;
+}
+#guard two_counters == 3
+
+int32_t while_break(void) {
+  int32_t i = 0;
+  while (true) {
+    i++;
+    if (i == 3) break;
+  }
+  return i;
+}
+#guard while_break == 3
+
+-- `&&` and `||` evaluate their right side only when needed.
+static uint32_t evaluated;
+
+bool count_true(void) {
+  evaluated += 1;
+  return true;
+}
+
+uint32_t short_circuit(void) {
+  bool a = false && count_true();
+  bool b = true || count_true();
+  bool c = true && count_true();
+  if (a || !b || !c) return 0;
+  return evaluated;
+}
+-- A function using a static variable takes it and hands back its new value.
+#guard short_circuit 0 == (1, 1)
+
+/-! ## Declarations -/
+
+uint32_t declarators(void) {
+  uint32_t a = 1, b = 2, c;
+  c = a + b;
+  return c;
+}
+#guard declarators == 3
+
+static uint32_t first = 1, second = 2;
+uint32_t statics(void) {
+  return first + second;
+}
+#guard statics 1 2 == 3
+
+-- Function specifiers C allows in this order.
+static inline uint32_t si(uint32_t x) {
+  return x + 1;
+}
+inline uint32_t in_only(uint32_t x) {
+  return x + 2;
+}
+static uint32_t declared_static(uint32_t);
+static uint32_t declared_static(uint32_t x) {
+  return x + 3;
+}
+uint32_t empty_params();
+uint32_t empty_params() {
+  return 4;
+}
+-- `static` too: a public function cannot call a `static` one (docs/core.md).
+static uint32_t specifiers(void) {
+  return si(0) + in_only(0) + declared_static(0) + empty_params();
+}
+#guard specifiers == 10
+
+enum level { LOW, MID = 5, HIGH };
+int32_t enums(void) {
+  enum level l = HIGH;
+  int32_t n = l;
+  enum level any = 9;
+  return n + LOW + MID + (int32_t)any;
+}
+#guard enums == 6 + 0 + 5 + 9
+
+/-! ## Structs and arrays are values -/
+
+struct point {
+  int32_t x;
+  int32_t y;
+};
+
+void move_by_value(struct point p) {
+  p.x = 9;
+}
+
+void move_through(struct point *p) {
+  p->x = 9;
+}
+
+struct point make_point(int32_t x) {
+  struct point p = { .x = x };
+  return p;
+}
+
+int32_t struct_values(void) {
+  struct point p = { 1, 2 };
+  struct point q = p;
+  q.x = 5;
+  move_by_value(p);
+  int32_t r = p.x;
+  move_through(&q);
+  r += q.x;
+  r += make_point(4).y;
+  r += (int32_t)sizeof(struct point);
+  return r;
+}
+-- `q` is a copy; a struct passed by value is the callee's own; `.y` not given is zero.
+#guard struct_values == 1 + 9 + 0 + 8
+
+void set_first(uint32_t a[]) {
+  a[0] = 7;
+}
+
+uint32_t array_parameter(void) {
+  uint32_t a[3] = { 1, 2 };
+  set_first(a);
+  return a[0] + a[1] + a[2];
+}
+-- An array parameter is the caller's array.
+#guard array_parameter == 7 + 2 + 0
+
+/-! ## Choices the core makes where C leaves one
+
+Implementation-defined in C, made as Clang and GCC make them on the supported targets. -/
+
+int32_t shift_negative(int32_t x) {
+  return x >> 1;
+}
+-- `>>` of a negative value is arithmetic.
+#guard shift_negative (-8) == -4
+
+int8_t narrow_signed(void) {
+  int8_t x = 200;
+  char c = 200;
+  return x + c;
+}
+-- Out-of-range conversions to a signed type keep the low bits; `char` is signed.
+#guard narrow_signed == -112
+
+int32_t wide_to_int(void) {
+  return (int32_t)3000000000u;
+}
+#guard wide_to_int == -1294967296
+
+size_t sizes(void) {
+  return sizeof(long) + sizeof(int) + sizeof(short) + sizeof(size_t) + sizeof(bool);
+}
+#guard sizes == 8 + 4 + 2 + 8 + 1
+
+/-! Undefined in C, defined by the core. -/
+
+int32_t signed_overflow(int32_t x) {
+  return x + 1;
+}
+-- Signed overflow wraps.
+#guard signed_overflow 2147483647 == -2147483648
+
+uint32_t divide(uint32_t a, uint32_t b) {
+  return a / b;
+}
+-- Division by zero gives 0.
+#guard divide 5 0 == 0
+
+uint32_t shift_wide(uint32_t x, uint32_t s) {
+  return x << s;
+}
+-- A shift by the width or more is taken modulo the width.
+#guard shift_wide 1 33 == 2
+
+int32_t saturate(double d) {
+  return (int32_t)d;
+}
+-- A float out of range converts to the nearest value, and NaN to 0.
+#guard saturate 1e20 == 2147483647 && saturate (-1e20) == -2147483648
+
+int32_t uninitialized(void) {
+  int32_t x;
+  return x;
+}
+-- A local read before it is assigned is zero.
+#guard uninitialized == 0
+
+/-! ## Valid C the core rejects
+
+A restriction is an error, never a different meaning. -/
+
+/-- error: falling through to the next case is not supported; end the case with `break` -/
+#guard_msgs in
+int32_t falls_through(int32_t x) {
+  switch (x) {
+    case 0:
+      x = 1;
+    case 1:
+      x = 2;
+      break;
+  }
+  return x;
+}
+
+/-- error: `extern` variables are not supported: a module's variables are its own, `static` -/
+#guard_msgs in
+extern uint32_t shared_counter;
+
+/-- error: a `static const` never changes: declare it `const` -/
+#guard_msgs in
+static const uint32_t LIMIT = 4;
+
+/-- error: `&` is supported only on the argument of a call -/
+#guard_msgs in
+int32_t address_of_local(void) {
+  int32_t x = 1;
+  int32_t *p = &x;
+  return x;
+}
