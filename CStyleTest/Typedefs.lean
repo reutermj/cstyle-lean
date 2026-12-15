@@ -23,10 +23,15 @@ typedef struct Seg_tag {
   u32 color;
 } Segment;
 
-typedef packed struct {
+typedef struct __attribute__((packed)) {
   uint8_t mode : 3;
   bool on : 1;
 } Ctrl;
+
+typedef struct Ctrl2_tag {
+  uint8_t mode : 3;
+  uint16_t level;
+} __attribute__((packed)) Ctrl2;
 
 typedef enum { RED, GREEN, BLUE } Color;
 
@@ -101,3 +106,62 @@ static int32_t bare_tag(Pt p) { return p.x; }
 /-- error: `LPoint` is a `typedef` name: write `LPoint` without `struct` -/
 #guard_msgs in
 static int32_t keyword_typedef(struct LPoint p) { return p.x; }
+
+/-! `__attribute__((packed))` packs where GCC and Clang do: after `struct` or `union`, or after the
+closing brace. Where they ignore it, it is an error rather than ignored or applied silently. -/
+
+#guard CStyle.sizeOf Ctrl == 1
+#guard CStyle.sizeOf Ctrl2 == 3
+
+/-- error: GCC and Clang ignore `packed` here; write it after `struct` or `union`, or after the closing brace -/
+#guard_msgs in
+typedef struct {
+  uint8_t a;
+  uint32_t b;
+} Late __attribute__((packed));
+
+/-- error: GCC and Clang ignore `packed` here; write it after `struct` or `union`, or after the closing brace -/
+#guard_msgs in
+typedef __attribute__((packed)) struct {
+  uint8_t a;
+  uint32_t b;
+} Early;
+
+/-- error: GCC and Clang ignore `packed` here; write it after `struct` or `union`, or after the closing brace -/
+#guard_msgs in
+__attribute__((packed)) typedef struct {
+  uint8_t a;
+  uint32_t b;
+} First;
+
+/-- error: GCC and Clang ignore `packed` here; write it after `struct` or `union`, or after the closing brace -/
+#guard_msgs in
+__attribute__((packed)) struct Before {
+  uint8_t a;
+  uint32_t b;
+};
+
+/-- error: `__attribute__((aligned))` is not supported: the only attribute is `packed` -/
+#guard_msgs in
+struct Aligned {
+  uint8_t a;
+} __attribute__((aligned(8)));
+
+/-- error: `__attribute__((may_alias))` is not supported: the only attribute is `packed` -/
+#guard_msgs in
+typedef union __attribute__((packed, may_alias)) {
+  uint8_t a;
+} Alias;
+
+/-- error: `packed` takes no arguments -/
+#guard_msgs in
+struct __attribute__((packed(1))) Arg {
+  uint8_t a;
+};
+
+/-- error: a struct with pointers or `T xs[]` cannot be packed -/
+#guard_msgs in
+struct __attribute__((packed)) Node {
+  uint8_t a;
+  struct Node *next;
+};

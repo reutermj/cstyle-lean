@@ -19,7 +19,7 @@ def cstyle_bench(name, kernel, cref = None):
       name: the kernel's name.
       kernel: a body valid both as C-style Lean and as C that defines `uint64_t run(uint64_t n)`.
         Lines starting with `//@` are metadata for the runner and are dropped.
-      cref: the C to compile instead, for a kernel whose C-style Lean is not C (a tagged union).
+      cref: the C to compile instead, for a kernel whose C-style Lean is not C.
     """
     module = "K_" + name
     native.genrule(

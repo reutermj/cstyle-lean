@@ -31,7 +31,7 @@ union Big {
 };
 
 -- Packed: byte aligned, so it adds no padding to a struct.
-packed union Loose {
+union __attribute__((packed)) Loose {
   uint16_t half;
   uint8_t three[3];
 };
@@ -85,3 +85,52 @@ theorem value_f (v : Value) (x : float) : (v.modify_f fun _ => x).f = x := by si
 theorem tagged_v (t : Tagged) (v : Value) : (t.modify_v fun _ => v).v = v := by simp
 theorem tagged_kind (t : Tagged) (v : Value) : (t.modify_v fun _ => v).kind = t.kind := by simp
 theorem big_head (b : Big) (x : uint64_t) : (b.modify_head fun _ => x).head = x := by simp
+
+/-! A tagged union in plain C: an enum says which member of the union holds the value, and
+`switch` on it reads that member. -/
+
+enum shape_kind { SHAPE_CIRCLE, SHAPE_RECT, SHAPE_EMPTY };
+
+struct shape_circle {
+  int32_t r;
+};
+
+struct shape_rect {
+  int32_t w;
+  int32_t h;
+};
+
+union shape_data {
+  struct shape_circle circle;
+  struct shape_rect rect;
+};
+
+struct shape {
+  enum shape_kind kind;
+  union shape_data u;
+};
+
+static struct shape make_rect(int32_t w, int32_t h) {
+  struct shape s = { .kind = SHAPE_RECT, .u = { .rect = { .w = w, .h = h } } };
+  return s;
+}
+
+static int32_t area(struct shape s) {
+  switch (s.kind) {
+    case SHAPE_CIRCLE: return 3 * s.u.circle.r * s.u.circle.r;
+    case SHAPE_RECT: return s.u.rect.w * s.u.rect.h;
+    default: return 0;
+  }
+}
+
+static int32_t areas() {
+  struct shape c = { .kind = SHAPE_CIRCLE, .u = { .circle = { .r = 2 } } };
+  struct shape e = { .kind = SHAPE_EMPTY };
+  return area(c) + area(make_rect(2, 5)) + area(e);
+}
+
+#guard areas == 12 + 10 + 0
+
+/-- `switch` takes the case the enum names, which reads the member that was written. -/
+theorem area_rect (w h : int32_t) : area (make_rect w h) = w * h := by
+  simp [area, make_rect]

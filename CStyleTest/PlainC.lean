@@ -172,6 +172,25 @@ uint32_t double_it(uint32_t lean) {
 }
 #guard double_it 2 = 4
 
+-- `packed` and `tagged` are identifiers too, as tags, members and variables.
+struct packed {
+  uint8_t tagged;
+  uint32_t n;
+};
+
+union tagged {
+  uint32_t packed;
+  float f;
+};
+
+uint32_t unpack(uint32_t x) {
+  struct packed p = { .tagged = 1, .n = x };
+  union tagged t = { .packed = p.n };
+  uint32_t packed = t.packed + (uint32_t)p.tagged;
+  return packed;
+}
+#guard unpack 2 = 3
+
 /-! A prototype says a function is defined later, so the functions calling it wait for it. One
 never defined is valid C while nothing calls it; at the end of the file, the functions waiting for
 one are reported rather than left out silently. -/

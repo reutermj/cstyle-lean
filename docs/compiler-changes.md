@@ -127,8 +127,8 @@ structs are `Array`s of boxed structs (array_structs 41×): element kinds are sc
 ### 10. Sum types of scalars stored inline (not needed for C)
 
 A `lean union` is a Lean inductive by design, and costs what the same Lean type costs: it is not
-measured against C. C's `tagged union` has C's layout already; its gap was the copy of variants
-into raw storage, closed by 20.
+measured against C. A tagged union in C, an enum and a union in a struct, has C's layout
+already; its gap was the copy of variants into raw storage, closed by 20.
 
 An inductive type whose constructors' fields are all scalars could be a value (a tag and the
 largest constructor's fields, extending `[unboxed_struct]` to several constructors), which would

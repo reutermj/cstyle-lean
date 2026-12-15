@@ -10,7 +10,7 @@ module
 public import CStyle
 meta import CStyle  -- only for running C-style code at compile time, as `#guard` does
 
-packed struct Header {
+struct __attribute__((packed)) Header {
   uint8_t version : 4;
   uint8_t kind : 3;
   bool urgent : 1;
@@ -78,14 +78,13 @@ and depend on `@cstyle_lean//:CStyle`.
 | Locals, assignment, `+=` and the other compound assignments, `x++`, `++x` | `let mut` and reassignment |
 | `if`/`else`, `while`, `do … while`, `for`, `break`, `continue`, `return` | Lean's `do` notation |
 | `switch` with `case`/`default` | An `if` chain. Each case must end in `break`, `return` or `continue`. Several labels may share a body. |
-| `struct`, `packed struct` | C's memory layout, so C code can share it; see [Structs](#structs). |
+| `struct`, `struct __attribute__((packed))` | C's memory layout, so C code can share it; see [Structs](#structs). |
 | `union` | Every member at the first byte, so writing one reinterprets the others; see [Unions](#union-overlapping-members). |
 | `lean struct` | With `open CStyle.Ext.Lean`: a Lean `structure`; see [`lean struct`](#lean-struct-a-lean-structure). |
 | `T *p`, `malloc`, `calloc`, `NULL`, `p->x` | Heap objects and heap arrays in Lean's memory; see [Pointers](#pointers). |
 | `lean union` | With `open CStyle.Ext.Lean`: a Lean inductive type, one constructor per variant; see [Tagged unions](#tagged-unions). |
-| `tagged union` | C's layout: a union of one struct per variant, each starting with the tag, which may be a bit field; see [Tagged unions](#tagged-unions). |
 | `enum` | An `int32_t` type plus one constant per enumerator |
-| `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `packed`, `lean`, `enum`, `union`, `lean union`, `tagged union`) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
+| `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `union`, `enum`, `lean struct`, `lean union`, and packed ones) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
 | Type names | As in C: a struct, union or enum is written with its keyword, `struct Point`, unless a `typedef` named it, and a `typedef` name without one. Anything else is an error that says how to write it. |
 | `const T NAME = …;` at the top level | A `def` |
 | `struct Point p = {1, 2};`, `struct Point p = { .y = 5 };`, `(struct Point){ .x = 1 }` | The struct with the members given, in order or by name, and the rest zero. |
@@ -100,7 +99,11 @@ and depend on `@cstyle_lean//:CStyle`.
 ### `struct`: C's layout
 
 A `struct` has the memory layout Clang and GCC give it under the System V ABI on little-endian
-targets: Linux and macOS on x86-64 and ARM64. `packed struct` is GCC's `__attribute__((packed))`.
+targets: Linux and macOS on x86-64 and ARM64. `__attribute__((packed))` packs a struct or union
+where GCC and Clang apply it: after `struct` (`struct __attribute__((packed)) T { … };`) or after
+the closing brace (`struct T { … } __attribute__((packed));`, also before a typedef's name).
+Where they ignore it, before `struct` or after a typedef's name, it is an error, as is any other
+attribute.
 
 - Members are aligned to their type's alignment and the size is rounded up to the struct's
   alignment.
@@ -146,7 +149,7 @@ static uint32_t bits_of(float x) {
 ```
 
 A union is stored like a struct, and its members all start at the first byte; its size is its
-largest member's, rounded up to its alignment. A union can be `typedef`'d, `packed`, a member of a
+largest member's, rounded up to its alignment. A union can be `typedef`'d, packed, a member of a
 struct and shared with C. `{x}` initializes its first member, `{.f = x}` another. A bit field
 member starts at bit 0, like every other member.
 
@@ -155,6 +158,49 @@ reads back what was written to it (`(v.modify_f g).f = g v.f`), but writing one 
 others, so a union has no lemmas about other members and no `ext`.
 
 ### Tagged unions
+
+A tagged union is written as in C: an enum says which member of a union holds the value, and
+`switch` on it reads that member.
+
+```c
+enum shape_kind { SHAPE_CIRCLE, SHAPE_RECT, SHAPE_EMPTY };
+
+struct shape_circle { int32_t r; };
+struct shape_rect { int32_t w; int32_t h; };
+
+union shape_data {
+  struct shape_circle circle;
+  struct shape_rect rect;
+};
+
+struct shape {
+  enum shape_kind kind;
+  union shape_data u;
+};
+
+static struct shape make_rect(int32_t w, int32_t h) {
+  struct shape s = { .kind = SHAPE_RECT, .u = { .rect = { .w = w, .h = h } } };
+  return s;
+}
+
+static int32_t area(struct shape s) {
+  switch (s.kind) {
+    case SHAPE_CIRCLE: return 3 * s.u.circle.r * s.u.circle.r;
+    case SHAPE_RECT: return s.u.rect.w * s.u.rect.h;
+    default: return 0;
+  }
+}
+
+theorem area_rect (w h : int32_t) : area (make_rect w h) = w * h := by
+  simp [area, make_rect]
+```
+
+It has C's layout, so C code can share it. `simp` follows the `switch` to the case the enum names,
+and reads back the member that was written. A path into a union's member, `s.u.rect.w`, is one
+read at its offset, as in C; it is marked with its path, so that proofs see `s.u.rect.w` rather
+than `s.u.circle.r`, which is at the same offset.
+
+With `open CStyle.Ext.Lean` (Lean interop), a `lean union` is a Lean inductive type instead:
 
 ```c
 open CStyle.Ext.Lean
@@ -177,8 +223,7 @@ static double area(union Shape s) {
 union Shape s = { .Circle = { .r = 2.0 } };
 ```
 
-A `lean union`, with `open CStyle.Ext.Lean` (Lean interop), is a Lean inductive type with a
-constructor per variant, `Shape.ofCircle`, whose members form the `lean struct`
+It has a constructor per variant, `Shape.ofCircle`, whose members form the `lean struct`
 `Shape.Circle.Payload`. `switch (s)` takes variants as case labels. `s.Circle.r` reads a member of
 the `Circle` variant; when `s` is another variant it reads zero. Writing `s.Circle.r = 1.0` makes
 `s` a `Circle`, keeping its `Circle` members if it was one, as writing a C union's member makes it
@@ -186,40 +231,6 @@ the active one. `s.tag` is the variant's index.
 
 Proofs see the inductive type: `cases s` gives a goal per variant, and generated `@[simp]` lemmas
 say what each member and the tag read for each variant and after each write.
-
-A `tagged union` has C's layout, so C code can share it. Each variant is a struct whose first
-member is the tag, `Value.Int.Payload` (in C `struct Value_Int`), and the tagged union is a C
-`union` of the tag and those structs. A tag line declares the tag; as a bit field it shares its
-word with the members after it:
-
-```c
-tagged union Value {
-  uint64_t tag : 2;
-  Int { int64_t v : 62; };
-  Ptr { uint64_t addr : 62; };
-  Nil;
-};
-```
-
-`Value` is 8 bytes. Without a tag line the tag is a `uint8_t`. The C header declares
-
-```c
-struct Value_Int { uint64_t tag : 2; int64_t v : 62; };
-/* ... */
-typedef union Value {
-  uint64_t tag : 2;
-  struct Value_Int Int;
-  struct Value_Ptr Ptr;
-  struct Value_Nil Nil;
-} Value;
-enum { Value_Int_tag = 0, Value_Ptr_tag = 1, Value_Nil_tag = 2 };
-```
-
-and Lean has the same `Value_Int_tag` constants. Members behave as in C: `v.Int.v = 1` writes
-that member only, and reading another variant's member reinterprets the bytes. An initializer
-naming a variant sets its tag, `union Value v = { .Int = { .v = -5 } };`, and `switch (v)` takes
-variants as case labels. `(v.modify_Int f).tag = (f v.Int).tag` is a `@[simp]` lemma, so after
-writing a variant, proofs know which one `switch` takes.
 
 ### `lean struct`: a Lean structure
 
