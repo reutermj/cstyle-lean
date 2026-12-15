@@ -68,8 +68,9 @@ and depend on `@cstyle_lean//:CStyle`.
 | `char`, `short`, `int`, `long`, `long long`, with `signed` or `unsigned` | The fixed-width type of their size on x86-64 and ARM64 Linux and macOS: `int` is `int32_t`, `long` and `long long` are `int64_t`, `unsigned short` is `uint16_t`. `char` is `int8_t`. |
 | Literals: `42`, `0xff`, `1.5`, `'a'`, suffixes `1u`, `10UL`, `1LL`, `1.5f` | A literal without a suffix takes its type from where it is used. With one it has the suffix's type: `u` is `uint32_t`, `l` and `ll` are `int64_t`, `ul` and `ull` are `uint64_t`, `f` is `float`. `'a'` is the number 97. |
 | Functions | `def`, with the body in `Id.run do`. `static` makes the function `private`; `inline` adds `@[inline]`. A function calling itself is a `def` when CStyle can prove its recursion ends (`c_decreasing`: down a list or tree through `p->next` after `p` was found not `NULL`, or on a smaller integer, as `fib(n - 1)` after `n < 2` was ruled out), which proofs unfold; otherwise a `partial def`, which they cannot. Functions calling each other, declared with a prototype `bool f(uint32_t n);` first, are `partial def`s declared together in a `mutual` block once all of them are defined. |
-| Model parameters, `f<M *m>(...)`, and `export`, `extern` | A function taking the model first, with its C prototype recorded; see [Model parameters](#model-parameters). |
-| `implements T f(...)` | `f.impl`, the code C runs for the export `f`; see [Implementations](#implementations). |
+| `extern T f(...);`, `extern T f(...) { ... }` | As in C, the prototype or the function without `extern`. An `extern` variable is an error. |
+| Model parameters, `f<M *m>(...)`, and `export`, `extern` | With `open CStyle.Ext.Api`: a function taking the model first, with its C prototype recorded; see [Model parameters](#model-parameters). |
+| `implements T f(...)` | With `open CStyle.Ext.Api`: `f.impl`, the code C runs for the export `f`; see [Implementations](#implementations). |
 | `static T x = …;` at the top level | A variable of the module, which a function using it takes as a hidden parameter; see [Static variables](#static-variables). |
 | A local declared again in another scope, as `i` in two loops | Renamed within its scope (`i_1`): Lean allows one mutable variable of a name per function. |
 | Locals, assignment, `+=` and the other compound assignments, `x++`, `++x` | `let mut` and reassignment |
@@ -383,6 +384,19 @@ them; and a fast implementation proved equivalent to the spec ([refinement](#ref
 read in it, with a worked example in [CStyleTest/ClaimApi/](CStyleTest/ClaimApi). It is one
 supported pattern, not a requirement: nothing else in cstyle-lean depends on it.
 
+The pattern is an extension of C, which a file opens after its imports:
+
+```lean
+open CStyle.Ext.Api
+```
+
+Its forms below, model parameters, `export`, `extern` with a model, `implements`, `#property`,
+`#witness`, `refines`, `#check_api`, `c_header%` and `c_glue%`, exist where it is open, as within a
+`section` or with `open CStyle.Ext.Api in` for one command. Elsewhere the file is plain C:
+`a < b > (c)` is two comparisons, `implements` and `refines` are names, and `extern` means what C
+says. The pattern's forms that are not C there are errors saying to open it. While it is open,
+`refines` is a keyword, so no C name may be `refines`.
+
 ## Model parameters
 
 An API's spec runs over a model of the state the library keeps, which an API function declares as
@@ -419,8 +433,9 @@ The model exists in specs and proofs only. A call passes it the same way, `nh_cl
 | `T f<M *m>(...);` | a prototype, for functions calling each other; the definition must have as many model parameters. |
 
 A call passes as many model arguments as its function has model parameters, none for a function
-without them, or it is an error. C reads `a < b > (c)` as two comparisons; here it is a call, an
-error when `a` has no model parameters, and the comparisons are written `(a < b) > (c)`.
+without them, or it is an error. C reads `a < b > (c)` as two comparisons; where the pattern is
+open, it is a call, an error when `a` has no model parameters, and the comparisons are written
+`(a < b) > (c)`.
 
 [CStyleTest/Models.lean](CStyleTest/Models.lean) has the examples above, running.
 
@@ -711,8 +726,9 @@ the example in [CStyleTest/TicketApi/](CStyleTest/TicketApi).
 - **Comments are Lean's** `--` and `/- -/`. As a result `x--` cannot be written; use `x -= 1`.
 - **`(x) - y`** is a subtraction when `x` is a variable and a cast of `-y` when `x` names a type,
   as in C; elaboration decides, since the parser cannot.
-- **`a < b > (c)`** is a call passing the model argument `b`
+- **`a < b > (c)`**, where `CStyle.Ext.Api` is open, is a call passing the model argument `b`
   ([Model parameters](#model-parameters)); C's comparisons need parentheses, `(a < b) > (c)`.
+  Elsewhere it is C's two comparisons.
 - **No preprocessor.** Use `const` for constants.
 
 ## Proofs
