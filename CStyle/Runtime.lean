@@ -661,6 +661,11 @@ A definition rather than `i * b` so that `simp` does not fold a literal subscrip
 number, which the element lemmas, stated at `elemOffset i b`, could not match. -/
 @[inline] def elemOffset (i b : Nat) : Nat := i * b
 
+/-- `x`, a read through a union along the member path `path`, as `"rect_w"` for C's `u.rect.w`.
+A union's members overlap, so the same read at the same offset is also another member's, such as
+`u.circle.r`: naming the path lets the path's lemma, stated at it, say which member the read is. -/
+@[inline] def throughUnion (_path : String) (x : α) : α := x
+
 /-- Sets the `width` bits at bit `offset`, for checking a member's position against C's. -/
 def fillOnes [CStorage σ] (st : σ) (offset width : Nat) : σ :=
   (List.range ((width + 63) / 64)).foldl (init := st) fun st i =>

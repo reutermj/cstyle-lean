@@ -1605,6 +1605,8 @@ structure PathLemma where
   depth : Nat
   /-- In a typed struct, whose array members are fixed arrays rather than `Array`s. -/
   inTyped : Bool
+  /-- Into a member of a union, so its read is marked `throughUnion` (as `walk` marks it). -/
+  viaUnion : Bool := false
 
 /-- `S.read_a_b`, `S.read_xs_elem_b`, and so on for deeper paths: C's read of a member of a
 nested struct (or of an element of an array in one) is a single read of `S`'s storage at the sum
@@ -1651,7 +1653,8 @@ meta def pathReadLemmas (env : Environment) (name : Ident) (layout : Layout) (ca
             isElement := false,
             offset := p.offset + m.offset, rhs := ← `($get $(p.rhs)),
             rewrites := p.rewrites.push (mkCIdent (p.member.type ++ .mkSimple s!"{m.name}_read")),
-            depth := p.depth + 1, inTyped := inner.isTyped }
+            depth := p.depth + 1, inTyped := inner.isTyped,
+            viaUnion := p.viaUnion || layout.isUnion || inner.isUnion }
     done := done ++ next.filter (·.depth ≥ 1)
     todo := next
   let mut cmds := #[]
@@ -1663,6 +1666,7 @@ meta def pathReadLemmas (env : Environment) (name : Ident) (layout : Layout) (ca
         dyn[1:].foldlM (fun acc t => `($acc + $t)) dyn[0]!
       else dyn.foldlM (fun acc t => `($acc + $t)) (numLit p.offset)
     let read ← `(($(← memberValue p.member p.isElement)).read ($s).storage $offset)
+    let read ← if p.viaUnion then `(throughUnion $(Syntax.mkStrLit p.name) $read) else pure read
     let binders ← p.subs.zipIdx.mapM fun ((i, _, n), k) =>
       `(Lean.Parser.Term.bracketedBinderF| ($(hIdx k) : $i < $(numLit n)))
     let idxBinders ← p.subs.mapM fun (i, _, _) => `(Lean.Parser.Term.bracketedBinderF| ($i : Nat))
@@ -1670,6 +1674,7 @@ meta def pathReadLemmas (env : Environment) (name : Ident) (layout : Layout) (ca
     cmds := cmds.push (← `(
       @[simp] public theorem $thmName ($s : $name) $idxBinders* $binders* : $read = $(p.rhs) := by
         have : capacity ($s).storage = $capLit := ($s).wf.1
+        try unfold throughUnion
         unfold $(sub p.top):ident
         rw [$[$(p.rewrites):term],*]
         all_goals (try unfold elemOffset); first | omega | (congr 1 <;> omega)))
@@ -2117,6 +2122,10 @@ structure Place where
   isElement : Bool
   /-- The struct's own member the path goes through. -/
   top : Member
+  /-- The path's name in its read lemma, `top_x_elem_y` (see `pathReadLemmas`). -/
+  path : String
+  /-- Whether the path goes into a member of a union (see `throughUnion`). -/
+  viaUnion : Bool
 
 meta def Place.offsetTerm (p : Place) : TermElabM Term :=
   p.dynamic.foldlM (fun acc t => `($acc + $t)) (Syntax.mkNumLit (toString p.offset))
@@ -2132,7 +2141,8 @@ meta def walk (env : Environment) (layout : Layout) (steps : List Step) :
   let some m := layout.members.find? (·.name == f.getId.toString)
     | throwErrorAt f "no member `{f.getId}`"
   let mut place : Place :=
-    { offset := m.offset, dynamic := #[], guards := #[], member := m, isElement := false, top := m }
+    { offset := m.offset, dynamic := #[], guards := #[], member := m, isElement := false, top := m,
+      path := m.name, viaUnion := false }
   let mut rest := rest
   repeat
     match rest, place with
@@ -2141,14 +2151,17 @@ meta def walk (env : Environment) (layout : Layout) (steps : List Step) :
       let bits := Syntax.mkNumLit (toString place.member.bits)
       place := { place with dynamic := place.dynamic.push (← `(elemOffset $i' $bits)),
                             guards := place.guards.push (← `(decide ($i' < $(Syntax.mkNumLit (toString n))))),
-                            isElement := true }
+                            isElement := true, path := place.path ++ "_elem" }
       rest := rest'
     | .field f :: rest', _ =>
       if place.member.count.isSome && !place.isElement then break
       let some inner := getLayout? env place.member.type | break
       let some m := inner.members.find? (·.name == f.getId.toString)
         | throwErrorAt f "no member `{f.getId}`"
-      place := { place with offset := place.offset + m.offset, member := m, isElement := false }
+      -- Into a member of a union: the struct itself, or a member on the way.
+      let viaUnion := place.viaUnion || layout.isUnion || inner.isUnion
+      place := { place with offset := place.offset + m.offset, member := m, isElement := false,
+                            path := place.path ++ "_" ++ m.name, viaUnion }
       rest := rest'
     | _, _ => break
   return (some place, rest)
@@ -2159,6 +2172,7 @@ meta def Place.value (p : Place) : TermElabM Term := memberValue p.member p.isEl
 /-- Reads the place `p` of the struct `s`. -/
 meta def readPlace (s : Term) (p : Place) : TermElabM Term := do
   let read ← `(($(← p.value)).read ($s).storage $(← p.offsetTerm))
+  let read ← if p.viaUnion then `(throughUnion $(Syntax.mkStrLit p.path) $read) else pure read
   match ← p.guard? with
   | some g => `(if $g then $read else default)
   | none => return read
