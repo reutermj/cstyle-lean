@@ -62,13 +62,26 @@ syntax:max (name := eStr) str : cexpr
 syntax:max (name := eVar) cname : cexpr
 syntax:max (name := eParen) "(" cexpr ")" : cexpr
 syntax:max (name := eCall) ident "(" cexpr,* ")" : cexpr
-namespace Ext.Api
+/-! The API pattern's rules exist where `CStyle.Ext.Api` is open. They are declared in
+`CStyle.ApiRule` and made parsers scoped to `CStyle.Ext.Api` by `attribute [scoped ...]`, so that
+opening it adds no names: a C function named `property` stays the only `property`. (A rule named
+`ApiRule.x` inside `Ext.Api` would be scoped to `Ext.Api.ApiRule` instead.) -/
+namespace ApiRule
 /-- `f<host>(x)`: a call of a function with model parameters, passing its model arguments first. A
 model argument is parsed above comparisons, so the `>` closing them is never a greater-than: one
 holding a comparison needs parentheses. C reads `a < b > (c)` as comparisons, as it is where
 `CStyle.Ext.Api` is not open; where it is, a call, and an error when `a` has no model parameters. -/
-scoped syntax:max (name := eModelCall) atomic(ident "<" cexpr:56,+ ">" "(") cexpr,* ")" : cexpr
+scoped syntax:max (name := eModelCall) (priority := high) atomic(ident "<" cexpr:56,+ ">" "(") cexpr,* ")" : cexpr
+end ApiRule
+namespace Ext.Api
+attribute [scoped cexpr_parser high] ApiRule.eModelCall
 end Ext.Api
+/-- `f<m>()` or `f<m>(x, y)` where `CStyle.Ext.Api` is not open: a model call, which as C would be
+comparisons with `()` or a comma expression, which this C does not have. With one argument,
+`f<m>(x)`, C's comparisons are meant. -/
+-- Up to the `,` in `atomic`, so that `a < b > (c)` fails it without consuming any input.
+syntax:max (name := eModelCallClosed) atomic(ident "<" cexpr:56,+ ">" "(" (")" <|> cexpr ","))
+  (cexpr,+ ")")? : cexpr
 syntax:max (name := eIndex) cexpr:max "[" cexpr "]" : cexpr
 syntax:max (name := eMember) cexpr:max "." cname : cexpr
 syntax:max (name := eArrow) cexpr:max "->" cname : cexpr
@@ -181,7 +194,7 @@ syntax (name := dApiClosedExtern) &"extern" ctype ("*")* ident cmodelParams
 syntax (name := dRefinesClosed) &"refines" (&"initially")? ident " with " ident (", " ident)? " by "
   Lean.Parser.Tactic.tacticSeq : cdecl
 
-namespace Ext.Api
+namespace ApiRule
 /-- A function with model parameters, `nh_status claim<nh_host *host>(nh_device *dev) { ... }`. -/
 scoped syntax (name := dModel) (priority := high) (&"static")? (&"inline")? ctype ("*")* ident
   cmodelParams "(" cparam,* ")" (cblock <|> ";") : cdecl
@@ -190,6 +203,10 @@ a platform call, whose body is its model; or `implements`, the implementation of
 which C calls (see `CStyle.Implements`). -/
 scoped syntax (name := dLinked) (priority := high) ("export" <|> &"extern" <|> &"implements") ctype
   ("*")* ident (cmodelParams)? "(" cparam,* ")" (cblock <|> ";") : cdecl
+end ApiRule
+namespace Ext.Api
+attribute [scoped cdecl_parser high] ApiRule.dModel
+attribute [scoped cdecl_parser high] ApiRule.dLinked
 end Ext.Api
 
 syntax (name := dStruct) !(&"lean" &"union") (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
@@ -417,14 +434,42 @@ meta def modelParamsOf (f : Syntax) : Lean.Elab.Term.TermElabM Nat := do
   let .lit (.strVal s) := d.value.consumeMData | return 0
   return s.toNat?.getD 0
 
-/-- Why a call of `f` passing `n` model arguments is wrong, when `f` has `has` model parameters. -/
-meta def modelArgsError? (f : Name) (has n : Nat) : Option String :=
+/-- Whether `CStyle.Ext.Api` is open: whether `cexpr` has its model calls. -/
+meta def apiOpen (env : Environment) : Bool :=
+  match Parser.getCategory (Parser.parserExtension.getState env).categories `cexpr with
+  | some c => c.kinds.contains ``ApiRule.eModelCall
+  | none => false
+
+/-- What a model call needs where `CStyle.Ext.Api` is not open. -/
+meta def needsApiOpen : String := "a call passing model arguments, `f<...>(...)`, is the API \
+  pattern's, which needs `open CStyle.Ext.Api`"
+
+/-- Why a call of `f` passing `n` model arguments is wrong, when `f` has `has` model parameters,
+where the API pattern is open (`isOpen`) or not. -/
+meta def modelArgsError? (f : Name) (has n : Nat) (isOpen := true) : Option String :=
   if has == n then none
+  else if !isOpen && n == 0 then some s!"`{f}` takes {has} model argument{if has == 1 then "" else "s"} \
+    first: {needsApiOpen}"
   else if has == 0 then some s!"`{f}` has no model parameters, so `{f}<...>(...)` cannot call it; C's \
     comparisons `a < b > (c)` need parentheses: `(a < b) > (c)`"
   else if n == 0 then some s!"`{f}` takes {has} model argument{if has == 1 then "" else "s"} first: \
     call it `{f}<...>(...)`"
   else some s!"`{f}` takes {has} model argument{if has == 1 then "" else "s"}, not {n}"
+
+/-- `c_notmodel% x`: the variable `x`, the left operand of `<`, which is an error if it is a function
+with model parameters: `x<m>(y)` meant as a call. -/
+syntax (name := cNotModel) "c_notmodel%" ident (str <|> term:max) : term
+
+/-- `c_notmodel% f e`: `e`, a comparison `f < m` or `(f < m) > (x)`, which is an error if `f` is a
+function with model parameters: `f<m>(x)` meant as a call. `c_notmodel% f "msg"`: the error `msg`,
+at where the literal is, from translating the comparison, unless that one. -/
+@[term_elab cNotModel] meta def elabCNotModel : Lean.Elab.Term.TermElab := fun stx expected? => do
+  if (← modelParamsOf stx[1]) > 0 then
+    throwErrorAt stx[1] (if apiOpen (← getEnv) then
+        s!"`{stx[1].getId}` has model parameters: call it `{stx[1].getId}<...>(...)`"
+      else s!"`{stx[1].getId}` has model parameters, and {needsApiOpen}")
+  if let some msg := stx[2].isStrLit? then throwErrorAt stx[2] msg
+  Lean.Elab.Term.elabTerm stx[2] expected?
 
 /-- `c_modelcheck% f n e`: `e`, a call of `f` passing `n` model arguments, which must be how many
 model parameters `f` has. -/
@@ -1031,7 +1076,8 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     if let some t ← transAlloc? raw then return t
     let args ← raw[2].getSepArgs.mapM (transExpr ⟨·⟩)
     `(c_call% $f $args*)
-  | ``Ext.Api.eModelCall =>
+  | ``eModelCallClosed => Macro.throwErrorAt e needsApiOpen
+  | ``ApiRule.eModelCall =>
     let n := Syntax.mkNumLit (toString raw[2].getSepArgs.size)
     `(c_modelcheck% $(⟨raw[0]⟩) $n ($(← transExpr ⟨modelCallAsCall raw⟩)))
   | ``eDeref =>
@@ -1101,6 +1147,20 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
         let asCast ← transBinary op cast (← transExpr b)
         let asDifference ← `($x - $(← transBinary op (← transExpr ⟨l[3][1]⟩) (← transExpr b)))
         return ← `(c_first% $asCast $asDifference)
+      -- `f<m>(x)` where the API pattern is not open is C's comparisons, with `f` on the left.
+      -- `f<m>(x)` where the API pattern is not open is C's comparisons `(f < m) > (x)`, an error
+      -- about `f` when it has model parameters, which comes before any other in them.
+      let lt? (x : Syntax) := x.getNumArgs == 3 && x[1].isAtom && x[1].getAtomVal == "<" &&
+        x[0].isOfKind ``eVar && x[0][0].isIdent
+      let f? := if op == "<" && lt? raw then some a.raw[0]
+        else if op == ">" && lt? a.raw then some a.raw[0][0] else none
+      if let some f := f? then
+        let f : Ident := ⟨f⟩
+        let (a, b) ← try pure (← transExpr a, ← transExpr b) catch
+          | .error ref msg =>
+            return ← `(c_notmodel% $f $(Syntax.mkStrLit msg (SourceInfo.fromRef ref)):str)
+          | ex => throw ex
+        return ← `(c_notmodel% $f ($(← transBinary op a b)))
       transBinary op (← transExpr a) (← transExpr b)
     else
       Macro.throwErrorAt e "unsupported C expression"
@@ -2338,8 +2398,8 @@ each with the number of model arguments it passes, to be checked against the cal
 declared. Calls of `self`, which has `selfModel` model parameters, are checked here. -/
 meta partial def modelCalls (self : Name) (selfModel : Nat) (s : Syntax) :
     StateT (Array (Syntax × Nat)) MacroM Syntax := do
-  if s.isOfKind ``eCall || s.isOfKind ``Ext.Api.eModelCall then
-    let (n, call) := if s.isOfKind ``Ext.Api.eModelCall then (s[2].getSepArgs.size, modelCallAsCall s) else (0, s)
+  if s.isOfKind ``eCall || s.isOfKind ``ApiRule.eModelCall then
+    let (n, call) := if s.isOfKind ``ApiRule.eModelCall then (s[2].getSepArgs.size, modelCallAsCall s) else (0, s)
     if s[0].getId == self then
       if let some msg := modelArgsError? self selfModel n then Macro.throwErrorAt s[0] msg
     else modify (·.push (s[0], n))
@@ -2372,9 +2432,9 @@ meta def asFunction? (raw : Syntax) :
       (#[mkNullNode, mkNullNode] ++ raw.getArgs.extract 1 8)
     return some (fn, 0, "", abiSignature raw[1] raw[2].getNumArgs raw[3] raw[5].getSepArgs,
       signatureRefs raw[1] raw[5].getSepArgs)
-  | ``Ext.Api.dModel | ``Ext.Api.dLinked =>
+  | ``ApiRule.dModel | ``ApiRule.dLinked =>
     -- `dLinked` starts with one keyword, where `dModel` has two optional ones.
-    let linked := raw.isOfKind ``Ext.Api.dLinked
+    let linked := raw.isOfKind ``ApiRule.dLinked
     let (mods, kind) := if linked then
         (#[mkNullNode, mkNullNode], (firstAtom? raw[0]).getD "")
       else (#[raw[0], raw[1]], kw raw[0])
@@ -2742,7 +2802,7 @@ meta def usesText (uses : Array Syntax) : Lean.Elab.Command.CommandElabM String 
 
 @[command_elab cModelCheck] meta def elabCModelCheck : Lean.Elab.Command.CommandElab := fun stx => do
   let has ← Lean.Elab.Command.liftTermElabM (modelParamsOf stx[1])
-  if let some msg := modelArgsError? stx[1].getId has (stx[2].isNatLit?.getD 0) then
+  if let some msg := modelArgsError? stx[1].getId has (stx[2].isNatLit?.getD 0) (apiOpen (← getEnv)) then
     throwErrorAt stx[1] msg
 
 /-! ### Functions using static variables -/
@@ -2763,7 +2823,7 @@ meta initialize staticsExt : Lean.EnvExtension (Array StaticVar) ← Lean.regist
 
 /-- The functions `s` calls. -/
 meta partial def calleesIn (s : Syntax) : Array Syntax :=
-  let here := if s.isOfKind ``eCall || s.isOfKind ``Ext.Api.eModelCall then #[s[0]] else #[]
+  let here := if s.isOfKind ``eCall || s.isOfKind ``ApiRule.eModelCall then #[s[0]] else #[]
   s.getArgs.foldl (fun acc a => acc ++ calleesIn a) here
 
 /-- The variables `s` uses, by the first part of their name. -/

@@ -26,12 +26,15 @@ namespace CStyle
 
 open Lean Elab Command
 
-namespace Ext.Api
+namespace ApiRule
 /-- `#check_api M₁, M₂ implementation I₁, I₂`: fails unless the modules depend on the standard
 axioms alone, every `prop_…` and `witness_…` function is proved by `#property` or `#witness`, and,
 with `implementation`, every `export` is proved refined by `refines`. -/
 scoped syntax (name := checkApi) (priority := high)
   "#check_api " ident,+ (&" implementation " ident,+)? : command
+end ApiRule
+namespace Ext.Api
+attribute [scoped command_parser high] ApiRule.checkApi
 end Ext.Api
 
 /-- `#check_api` where `CStyle.Ext.Api` is not open. -/
@@ -60,7 +63,7 @@ meta def isCFunction (env : Environment) (n : Name) (pre : String) : Bool :=
   | f@(.str _ s) => s.startsWith pre && !f.isInternalDetail && (env.find? n matches some (.defnInfo _))
   | _ => false
 
-@[command_elab Ext.Api.checkApi] meta def elabCheckApi : CommandElab := fun stx => do
+@[command_elab CStyle.ApiRule.checkApi] meta def elabCheckApi : CommandElab := fun stx => do
   let spec := stx[1].getSepArgs
   let impl := if stx[2].isNone then #[] else stx[2][1].getSepArgs
   let env ← getEnv

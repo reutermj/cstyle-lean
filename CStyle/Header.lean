@@ -20,11 +20,14 @@ namespace CStyle
 
 open Lean Elab Term Meta
 
-namespace Ext.Api
+namespace ApiRule
 /-- `c_header% M`: the C header of the module `M`'s exports. `c_header% [f, g]`: the header of the
 exports `f` and `g`. -/
 scoped syntax (name := cHeaderTerm) (priority := high)
   "c_header%" (ident <|> ("[" ident,* "]")) : term
+end ApiRule
+namespace Ext.Api
+attribute [scoped term_parser high] ApiRule.cHeaderTerm
 end Ext.Api
 
 /-- `c_header%` where `CStyle.Ext.Api` is not open. -/
@@ -106,7 +109,7 @@ meta def cHeaderOf (fs : Array Name) : TermElabM String := do
 {body}
 "
 
-@[term_elab Ext.Api.cHeaderTerm] meta def elabCHeader : TermElab := fun stx _ => do
+@[term_elab CStyle.ApiRule.cHeaderTerm] meta def elabCHeader : TermElab := fun stx _ => do
   let arg := stx[1]
   let fs ← if arg.isIdent then moduleExports arg arg.getId
     else arg[1].getSepArgs.mapM fun f => do

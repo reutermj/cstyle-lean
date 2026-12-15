@@ -60,3 +60,80 @@ bool cmp_last(uint32_t a, uint32_t b, bool c) {
   return a < b > (c);
 }
 #guard cmp_last 1 2 false = true
+
+/-! Where the extension is not open, a call of a function with model parameters says it needs it. -/
+
+/--
+error: `twice` has model parameters, and a call passing model arguments, `f<...>(...)`, is the API pattern's, which needs `open CStyle.Ext.Api`
+-/
+#guard_msgs in
+uint32_t closed_call(uint32_t m, uint32_t x) {
+  return twice<m>(x);
+}
+
+/--
+error: `twice` has model parameters, and a call passing model arguments, `f<...>(...)`, is the API pattern's, which needs `open CStyle.Ext.Api`
+-/
+#guard_msgs in
+uint32_t closed_call_addr(uint32_t m, uint32_t x) {
+  return twice<&m>(x);
+}
+
+/--
+error: a call passing model arguments, `f<...>(...)`, is the API pattern's, which needs `open CStyle.Ext.Api`
+-/
+#guard_msgs in
+uint32_t closed_call_two(uint32_t m, uint32_t x) {
+  return twice<&m>(x, x);
+}
+
+/--
+error: `twice` takes 1 model argument first: a call passing model arguments, `f<...>(...)`, is the API pattern's, which needs `open CStyle.Ext.Api`
+-/
+#guard_msgs in
+uint32_t closed_plain_call(uint32_t x) {
+  return twice(x);
+}
+
+-- A comparison whose right operand is a comma-free `( )` is still C's, in a call's arguments too.
+bool both(bool p, bool q) {
+  return p && q;
+}
+bool cmp_args(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+  return both(a < b, c > (d));
+}
+#guard cmp_args 1 2 4 3 = true
+
+/-! Opening the extension adds no names: C functions named after its rules stay
+unambiguous, in proofs and in its own commands. -/
+
+section
+open CStyle.Ext.Api
+
+bool property(uint32_t x) {
+  return x == x;
+}
+bool witness(void) {
+  return property(3);
+}
+bool checkApi(void) {
+  return true;
+}
+
+example : property 2 = true := by simp [property]
+example : witness = true := by unfold witness property; simp
+#property property by intro x; simp [property]
+#witness witness
+#guard checkApi
+end
+
+/-- The names opening `CStyle.Ext.Api` adds: the first component of each name under it. -/
+meta def extApiNames (env : Lean.Environment) : List String :=
+  (env.constants.toList.filterMap fun (n, _) =>
+      if (`CStyle.Ext.Api).isPrefixOf n && n != `CStyle.Ext.Api then
+        (n.componentsRev.reverse.drop 3).head?.map toString
+      else none).eraseDups
+
+#eval show Lean.CoreM Unit from do
+  unless (extApiNames (← Lean.getEnv)).isEmpty do
+    throwError "opening `CStyle.Ext.Api` adds {extApiNames (← Lean.getEnv)}"

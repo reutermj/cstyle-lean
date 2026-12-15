@@ -81,7 +81,7 @@ syntax (name := cStaticType) "c_static_type%" ident : term
     throwErrorAt stx[1] "`{stx[1].getId}` is not a static variable of this module"
   return c.type
 
-namespace Ext.Api
+namespace ApiRule
 /-- `refines f with abs, inv by tac`: the theorem `f.refines`, that `f`'s implementation is
 equivalent to its spec, with `abs` the abstraction function and `inv` the invariant. -/
 scoped syntax (name := cRefines) (priority := high) "refines " ident " with " ident
@@ -91,6 +91,10 @@ scoped syntax (name := cRefines) (priority := high) "refines " ident " with " id
 implementation's initial state is `init`'s model, the spec's, and `inv` holds of it. -/
 scoped syntax (name := cRefinesInitially) (priority := high) "refines "
   &"initially " ident " with " ident (", " ident)? " by " Parser.Tactic.tacticSeq : command
+end ApiRule
+namespace Ext.Api
+attribute [scoped command_parser high] ApiRule.cRefines
+attribute [scoped command_parser high] ApiRule.cRefinesInitially
 end Ext.Api
 
 /-- A C function, as the refinement theorems call it. -/
@@ -215,7 +219,7 @@ meta def checkNames (ref : Syntax) (parts : Array Name) (names : List Name) :
 
 -- Its quotation is the extension's `refines`.
 open Ext.Api in
-@[command_elab Ext.Api.cRefines] meta def elabCRefines : CommandElab := fun stx => do
+@[command_elab CStyle.ApiRule.cRefines] meta def elabCRefines : CommandElab := fun stx => do
   let `(command| refines $f:ident with $absId:ident $[, $invId?:ident]? by $tac:tacticSeq) := stx |
     throwUnsupportedSyntax
   let fName ← liftCoreM (realizeGlobalConstNoOverloadWithInfo f)
@@ -284,7 +288,7 @@ open Ext.Api in
     `refines`." binders stmt tac
 
 open Ext.Api in
-@[command_elab Ext.Api.cRefinesInitially] meta def elabCRefinesInitially : CommandElab := fun stx => do
+@[command_elab CStyle.ApiRule.cRefinesInitially] meta def elabCRefinesInitially : CommandElab := fun stx => do
   let `(command| refines initially $init:ident with $absId:ident $[, $invId?:ident]?
       by $tac:tacticSeq) := stx | throwUnsupportedSyntax
   let initF ← cFunOf init
