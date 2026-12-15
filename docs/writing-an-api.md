@@ -19,6 +19,20 @@ what the API promises is as little as callers need, so the implementation stays 
 The worked example is in [CStyleTest/ClaimApi/](../CStyleTest/ClaimApi): a host with devices,
 each with cores, and `nh_claim_core`, which hands out a free core.
 
+The pattern's syntax is an extension of C, `CStyle.Ext.Api`, which each file of the API opens
+after its imports:
+
+```lean
+module
+
+public import CStyle
+
+open CStyle.Ext.Api
+```
+
+Without it the file is plain C: model parameters, `export`, `implements`, `#property`, `#witness`,
+`refines` and `#check_api` are errors that say to open it, and `a < b > (c)` is two comparisons.
+
 ## 1. API and spec in one declaration
 
 The model is plain C structs: the state the API's behaviour depends on (devices, cores, driver
@@ -270,6 +284,8 @@ Bazel rules below run it.
 import all Net.Spec
 import all Net.Properties
 import all Net.Implementation
+
+open CStyle.Ext.Api
 
 #check_api Net.Spec, Net.Properties implementation Net.Implementation
 ```
