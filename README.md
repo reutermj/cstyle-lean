@@ -729,6 +729,9 @@ the example in [CStyleTest/TicketApi/](CStyleTest/TicketApi).
 
 ## How it differs from C
 
+[docs/core.md](docs/core.md) goes through C construct by construct: what the core accepts with
+C's meaning, what it rejects, the choices it makes where C leaves one, and the known differences.
+
 - **Memory is Lean's** ([Pointers](#pointers)). There is no `free`; assigning a pointer moves it;
   there is no pointer arithmetic, and pointers compare only with `NULL`, except
   [handles](#handles), which compare with each other. Shared mutable state,
