@@ -41,6 +41,7 @@ build_test(
     targets = [
         ":Basics",
         ":Check",
+        ":Conformance",
         ":Everyday",
         "//CStyleTest/ClaimApi:Implementation",
         "//CStyleTest/ClaimApi:Properties",
@@ -642,6 +643,21 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     module = "CStyleTest.ExtLean",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Conformance",
+    src = "Conformance.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.Conformance",
     public_deps = [
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",

@@ -9,6 +9,6 @@ name = "CStyle"
 [[lean_lib]]
 name = "CStyleTest"
 roots = ["CStyleTest.Basics", "CStyleTest.Check", "CStyleTest.CheckFails", "CStyleTest.ClaimApi.Spec", "CStyleTest.ClaimApi.Proofs", "CStyleTest.ClaimApi.Properties",
-  "CStyleTest.ClaimApi.Implementation",
+  "CStyleTest.ClaimApi.Implementation", "CStyleTest.Conformance",
   "CStyleTest.Everyday", "CStyleTest.ExtApi", "CStyleTest.ExtLean", "CStyleTest.Forms", "CStyleTest.Handles", "CStyleTest.HeaderApi", "CStyleTest.Headers", "CStyleTest.Heap", "CStyleTest.Implements", "CStyleTest.Imports", "CStyleTest.ImportsA", "CStyleTest.ImportsB", "CStyleTest.Large", "CStyleTest.Loops", "CStyleTest.Models", "CStyleTest.OutParams", "CStyleTest.PlainC", "CStyleTest.Pointers", "CStyleTest.Properties", "CStyleTest.Refines", "CStyleTest.RefinesClaim", "CStyleTest.TicketApi.Spec", "CStyleTest.TicketApi.Properties", "CStyleTest.TicketApi.Implementation", "CStyleTest.Statics", "CStyleTest.StaticsA",
   "CStyleTest.Tagged", "CStyleTest.Typedefs", "CStyleTest.Unions"]
