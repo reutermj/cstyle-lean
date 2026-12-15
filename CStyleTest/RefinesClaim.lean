@@ -7,6 +7,8 @@ import Std.Tactic.Do
 looks for a free core in a loop, implemented over a bitmask per device, which finds the first free
 core with a few bit operations. -/
 
+open CStyle.Ext.Api
+
 /-! ### The implementation -/
 
 static uint32_t num_devices = 2;

@@ -6,6 +6,8 @@ public import CStyle
 `cstyle_api`: a ticket dispenser, which hands out tickets numbered from 1, at most 100. Part 1: the
 API and its spec. -/
 
+open CStyle.Ext.Api
+
 typedef int32_t tk_status;
 
 const tk_status TK_OK = 0;

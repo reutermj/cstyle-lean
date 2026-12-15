@@ -9,6 +9,8 @@ import CStyleTest.Models
 
 /-! `#check_api`: what a reviewer of an API in four parts can skip, because the build checks it. -/
 
+open CStyle.Ext.Api
+
 -- The ticket dispenser passes: its proofs use the standard axioms, its properties and witnesses
 -- are proved, and each export is refined.
 #check_api CStyleTest.TicketApi.Spec, CStyleTest.TicketApi.Properties

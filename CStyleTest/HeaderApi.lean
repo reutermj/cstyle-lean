@@ -5,6 +5,8 @@ public import CStyle
 /-! An API whose C header `c_header%` generates (see CStyleTest/Headers.lean): its exports use
 structs, enums, typedefs and an incomplete struct. -/
 
+open CStyle.Ext.Api
+
 typedef struct {
   int32_t x;
   int32_t y;

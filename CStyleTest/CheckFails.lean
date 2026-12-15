@@ -4,6 +4,8 @@ public import CStyle
 
 /-! An API that fails each of `#check_api`'s checks, for `CStyleTest.Check`. -/
 
+open CStyle.Ext.Api
+
 typedef struct {
   uint32_t n;
 } ck_state;

@@ -7,6 +7,8 @@ meta import CStyle
 /-! Implementations: the code C runs for an export, with the export's C prototype, its own state in
 static variables, and real platform calls. -/
 
+open CStyle.Ext.Api
+
 typedef struct nh_core nh_core;
 typedef int32_t nh_status;
 

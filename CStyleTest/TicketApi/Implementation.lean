@@ -6,6 +6,8 @@ public import CStyleTest.TicketApi.Spec
 /-! Part 4 of the ticket dispenser: the implementation C calls, proved equivalent to the spec. It
 keeps the next ticket rather than the number taken. -/
 
+open CStyle.Ext.Api
+
 static uint32_t next = 1;
 
 implements tk_status tk_take(uint32_t *ticket) {
