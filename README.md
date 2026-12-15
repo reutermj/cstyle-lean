@@ -26,7 +26,9 @@ uint32_t sum(uint32_t xs[], uint32_t n) {
 }
 
 #guard sum #[1, 2, 3] 3 == 6
-#guard let xs : Array uint32_t := #[1, 2, 3]; c!(sum(xs, 2)) == 3  -- c!(...): C inside Lean
+
+open CStyle.Ext.Lean in  -- Lean interop: c!(...), C inside Lean
+#guard let xs : Array uint32_t := #[1, 2, 3]; c!(sum(xs, 2)) == 3
 ```
 
 More examples: [CStyleTest/Basics.lean](CStyleTest/Basics.lean).
@@ -78,9 +80,9 @@ and depend on `@cstyle_lean//:CStyle`.
 | `switch` with `case`/`default` | An `if` chain. Each case must end in `break`, `return` or `continue`. Several labels may share a body. |
 | `struct`, `packed struct` | C's memory layout, so C code can share it; see [Structs](#structs). |
 | `union` | Every member at the first byte, so writing one reinterprets the others; see [Unions](#union-overlapping-members). |
-| `lean struct` | A Lean `structure`; see [Structs](#structs). |
+| `lean struct` | With `open CStyle.Ext.Lean`: a Lean `structure`; see [`lean struct`](#lean-struct-a-lean-structure). |
 | `T *p`, `malloc`, `calloc`, `NULL`, `p->x` | Heap objects and heap arrays in Lean's memory; see [Pointers](#pointers). |
-| `lean union` | A Lean inductive type, one constructor per variant; see [Tagged unions](#tagged-unions). |
+| `lean union` | With `open CStyle.Ext.Lean`: a Lean inductive type, one constructor per variant; see [Tagged unions](#tagged-unions). |
 | `tagged union` | C's layout: a union of one struct per variant, each starting with the tag, which may be a bit field; see [Tagged unions](#tagged-unions). |
 | `enum` | An `int32_t` type plus one constant per enumerator |
 | `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `packed`, `lean`, `enum`, `union`, `lean union`, `tagged union`) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
@@ -155,6 +157,8 @@ others, so a union has no lemmas about other members and no `ext`.
 ### Tagged unions
 
 ```c
+open CStyle.Ext.Lean
+
 lean union Shape {
   Circle { double r; };
   Rect { double w; double h; };
@@ -173,11 +177,12 @@ static double area(union Shape s) {
 union Shape s = { .Circle = { .r = 2.0 } };
 ```
 
-A `lean union` is a Lean inductive type with a constructor per variant, `Shape.ofCircle`,
-whose members form the `lean struct` `Shape.Circle.Payload`. `switch (s)` takes variants as case
-labels. `s.Circle.r` reads a member of the `Circle` variant; when `s` is another variant it reads
-zero. Writing `s.Circle.r = 1.0` makes `s` a `Circle`, keeping its `Circle` members if it was one,
-as writing a C union's member makes it the active one. `s.tag` is the variant's index.
+A `lean union`, with `open CStyle.Ext.Lean` (Lean interop), is a Lean inductive type with a
+constructor per variant, `Shape.ofCircle`, whose members form the `lean struct`
+`Shape.Circle.Payload`. `switch (s)` takes variants as case labels. `s.Circle.r` reads a member of
+the `Circle` variant; when `s` is another variant it reads zero. Writing `s.Circle.r = 1.0` makes
+`s` a `Circle`, keeping its `Circle` members if it was one, as writing a C union's member makes it
+the active one. `s.tag` is the variant's index.
 
 Proofs see the inductive type: `cases s` gives a goal per variant, and generated `@[simp]` lemmas
 say what each member and the tag read for each variant and after each write.
@@ -218,7 +223,8 @@ writing a variant, proofs know which one `switch` takes.
 
 ### `lean struct`: a Lean structure
 
-A `lean struct` is an ordinary Lean `structure`, for data that does not need to be shared with C:
+A `lean struct` is an ordinary Lean `structure`, for data that does not need to be shared with C.
+Like `lean union` and `c!(...)`, it is Lean interop, which needs `open CStyle.Ext.Lean`:
 
 - Members can be growable arrays (`T xs[]`, a Lean `Array`) and other `lean struct`s, besides
   everything a `struct` allows.
