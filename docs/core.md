@@ -18,15 +18,18 @@ Opinions beyond C are extensions, each enabled by an `open`:
 - `open CStyle.Ext.Api`: the four-part API pattern (model parameters and `f<m>(x)` calls,
   `export`, `extern` with a body as a platform model, `implements`, `refines`, `#property`,
   `#witness`, `#check_api`, `c_header%`, `c_glue%`). See [writing-an-api.md](writing-an-api.md).
-- `open CStyle.Ext.Lean`: Lean interop (`lean struct`, `lean union`, `c!(...)`, `c_path%`,
-  `c_update%`, `c_first%`).
+- `open CStyle.Ext.Lean`: Lean interop (`lean struct`, `lean union`, `c!(...)`).
+
+`c_path%`, `c_update%` and `c_first%` need no `open`: the translation of the core produces them.
 
 Without the `open`, an extension's forms are an error naming it, and its words are ordinary names.
 `CStyleTest/Conformance.lean` checks the core's answers against C's; `CStyleTest/PlainC.lean`
 checks that the extensions stay out of the way.
 
 The supported targets are x86-64 and ARM64, Linux and macOS: LP64, little-endian, IEEE 754 floats,
-two's complement. "As C" below means as Clang and GCC compile C for these targets.
+two's complement. "As C" below means as Clang and GCC compile C for these targets;
+[GCC and Clang](#gcc-and-clang) records where the two compilers disagree, and which one the core
+follows.
 
 ## Lexical
 
@@ -46,10 +49,11 @@ two's complement. "As C" below means as Clang and GCC compile C for these target
 | `1.5`, `1e3`, `2.5E-1`, `1.` | As C | Same. `.5`, hex floats `0x1p3`: restriction |
 | `'a'` | Its code, 97 | Same, except that C's `'a'` is an `int` and the core's takes its context's type |
 | Escapes `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\x41` | As C | Same |
+| `\x80` to `\xff` | **The code point**: `'\xff'` is 255, and `"\xff"` its two UTF-8 bytes | **Bug**: C's `'\xff'` is -1 where `char` is signed, and `"\xff"` is one byte |
 | Escapes `\0`, octal `\101`, `\a`, `\b`, `\f`, `\v`, `\?` | Not accepted (Lean's escapes) | Restriction |
-| `'é'` | Its code point, 233 | Choice: C leaves a multibyte character constant to the implementation; GCC gives 50089 with a warning |
+| `'é'` | Its code point, 233 | Choice: C leaves a multibyte character constant to the implementation. GCC gives 50089 with a warning; Clang rejects it |
 | Multi-character constants, `'ab'` | Not accepted | Restriction |
-| `"hi"` | A `char` (or `uint8_t`) array of the UTF-8 bytes and a zero | Same |
+| `"hi"` | A `char` (or `uint8_t`) array of the UTF-8 bytes and a zero | Same for characters below `\x80` |
 | Adjacent string literals, `"a" "b"` | Not accepted | Restriction |
 | Preprocessor | None | Restriction: use `const` for constants |
 
@@ -65,7 +69,7 @@ two's complement. "As C" below means as Clang and GCC compile C for these target
 | `void` | `Unit` | Same |
 | `enum E` | `int32_t`, its enumerators `int32_t` constants | Choice. GCC and Clang give an enum with no negative enumerator the type `unsigned int`, so `enum E e = -1; e < 0` is false there and true here; MSVC agrees with the core |
 | `struct T`, `union T` | C's layout; see the README's "Structs" | Same |
-| `struct T __attribute__((packed))` | GCC's packed layout | Same. Any other attribute is an error |
+| `struct __attribute__((packed)) T { ... }`, `struct T { ... } __attribute__((packed))` | GCC's packed layout | Same. After a typedef's name, where GCC and Clang ignore it, `packed` is an error; any other attribute is an error |
 | `struct T;` | An incomplete struct, whose pointers are handles | Same; `T v;` and `malloc(sizeof(T))` are errors, as in C |
 | `T *` | A heap object or `NULL`; see [Pointers](#pointers) | Restriction where C's pointers do more |
 | `T a[N]` | A fixed array | Same. Arrays of arrays: restriction |
@@ -88,7 +92,7 @@ names a type, as in C.
 | `&&`, `\|\|` | Evaluate the right side only when needed | Same |
 | `?:` | Evaluates one branch | Same |
 | `==`, `<`, ... , `!`, `&&`, `\|\|` | `bool` | Restriction: C's result is an `int`; the core's `bool` is not converted implicitly, so `(a < b) + 1` is an error |
-| An integer condition, `if (n)` | True when nonzero | Same. A bare literal, `while (1)`: restriction (`while (true)` works) |
+| An integer condition, `if (n)` | True when nonzero | Same. A bare literal, `while (1)`, and a floating condition, `if (d)`: restriction (`while (true)` works) |
 | Operands of different types, `u8 + u32`, `i32 < u32` | An error | Restriction: no implicit conversions, so a cast is needed. This keeps C's surprising signed/unsigned comparisons out |
 | Operands narrower than `int` (`uint8_t`, `int16_t`, `char`, ...) | **Computed at their own width** | **Bug** where C's promotion to `int` gives another result. See [Known differences](#known-differences) |
 | `-x` on unsigned, `~x` | As C at the operand's width | Same for `int` and wider |
@@ -113,8 +117,9 @@ Only casts convert; nothing converts implicitly, except a literal to its context
 | Narrowing to an unsigned type | Keeps the low bits | Same |
 | Narrowing to a signed type, out of range: `(int8_t)200`, `(int32_t)3000000000u` | Keeps the low bits: -56, -1294967296 | Choice, as GCC and Clang |
 | A float to an integer | Truncates toward zero | Same |
+| A `double` compared with a `float` | **The `float` is not widened**: `float f = 0.1f; f == 0.1` is true, the literal `0.1` read as a `float` | **Bug**: C widens `f` to `double`, and the comparison is false |
 | A float out of the integer's range, or NaN | Saturates, NaN to 0 | Choice: undefined in C |
-| `(bool)x` | `x != 0` | Same |
+| `(bool)x` for an integer `x` | `x != 0` | Same. `(bool)d` for a `double` or `float`: restriction |
 | `(T *)(uintptr_t)n`, `(uintptr_t)h` | A handle from its identity, and back | Choice: implementation-defined in C, and this is what it does on the targets |
 | A struct to and from its raw integer or bytes, `(uint32_t)s`, `(struct Frame)bytes` | **Its bytes, padding cleared** | **Bug**: C rejects casting a struct; it copies the bytes with `memcpy` |
 
@@ -123,11 +128,13 @@ Only casts convert; nothing converts implicitly, except a literal to its context
 | C | Core | Status |
 |---|---|---|
 | Blocks, declarations in blocks, shadowing in an inner scope | As C | Same |
+| A variable declared twice in one scope, or a parameter declared again at the top of the body | **Accepted**: the second hides the first | **Bug**: C rejects both |
 | `if`/`else`, `while`, `do ... while`, `for`, `break`, `continue`, `return` | As C: `continue` in a `for` runs the increment, in a `do` tests the condition | Same |
 | `for (int i = 0, j = 5; ...; i++, j -= 1)` | As C | Same. `for (i = 0; ...)` with an existing `i`: restriction |
 | `switch`, `case`, `default` | As C, including several labels on one body and `default` anywhere; `break` leaves the `switch` | Same |
 | Falling through to the next case | An error | Restriction |
 | `case y:` with a variable, duplicate `case` labels | **Accepted** | **Bug**: C rejects both |
+| `case 256:` on a `uint8_t` | **Matches 0**: the label is read as a `uint8_t` | **Bug**: C compares in `int`, and nothing matches |
 | An expression statement, `f(x);`, `x;` | As C | Same |
 | The empty statement `;`, `goto`, labels | Not accepted | Restriction |
 | Reaching the end of a non-`void` function | An error | Restriction: undefined in C if the value is used |
@@ -168,10 +175,11 @@ is a heap object or `NULL`, freed when its last reference goes. In summary:
   through a `T *p` or `T a[]` parameter seen by the caller, out-parameters `T **out`.
 - **Choices.** `malloc` returns zeroed memory (reading uninitialized memory is undefined in C) and
   never `NULL` (allocation failure aborts). A handle is an integer identity with `NULL` as 0.
-- **Known differences**, outside the core's rule today: a `const T *` view is a snapshot, so a
-  write to the object after the view was taken is not seen through it; a read through `NULL` gives
-  zero and a write does nothing; one object passed to two pointer parameters of a call is two
-  copies (above).
+- **Choices** where C is undefined: a read through `NULL` gives zero and a write does nothing.
+- **Known differences**, bugs listed below: a `const T *` view is a snapshot, so a write to the
+  object after the view was taken is not seen through it; one object passed to two pointer
+  parameters of a call, or a `static` variable passed as `&g` to a function that also uses `g`, is
+  two copies.
 
 ## Choices
 
@@ -198,7 +206,7 @@ from wrapping hardware:
 |---|---|
 | Signed overflow, `INT_MIN / -1` | Wraps |
 | Division or remainder by zero | 0 |
-| A shift by a negative amount, or by the width or more | Taken modulo the width |
+| A shift by a negative amount, or by the width or more, of an `int` or wider | Taken modulo the width (narrower operands are promoted in C, where the shift is defined; see [Known differences](#known-differences)) |
 | A float to an integer out of range, or NaN | Saturates; NaN is 0 |
 | Reading a local before assigning it | 0 |
 | Reading through `NULL` | 0; a write does nothing |
@@ -209,6 +217,68 @@ Today an array read out of bounds logs a panic and gives 0, a write out of bound
 a negative signed index reads index 0. C leaves all of them undefined. Whether the core keeps this,
 traps, or requires a proof that the index is in bounds is not decided; until it is, this is the
 behaviour, recorded here rather than relied on.
+
+## GCC and Clang
+
+Every implementation-defined or undefined case the core gives a result for, with what GCC 14.2 and
+Clang 19.1 give on x86-64 Linux at `-O0` and `-O2`. The programs are in
+[compilers/](compilers/README.md), which also says how to run them again. Inputs are read from
+`volatile` variables, so the compilers compute at run time; "folded" is the same expression on
+constants. ARM64 columns come from Clang compiling for `aarch64-linux-gnu` and `arm64-apple-macos`
+without running anything, so they cover only what is fixed at compile time; ARM64 run-time rows
+cite the architecture's documented instruction behaviour and are marked not run.
+
+For undefined behaviour the answers are what was **observed**, not what either compiler promises:
+another program, another version or another optimization level may give another answer.
+
+**⚠** marks a row where GCC and Clang disagree, where one compiler's answer changes with the
+optimization level or with folding, or where x86-64 and ARM64 differ.
+
+### Implementation-defined
+
+| Case | GCC | Clang | ARM64 | Core |
+|---|---|---|---|---|
+| Sizes of `char`, `short`, `int`, `long`, `long long`, pointers, `size_t` | 1, 2, 4, 8, 8, 8, 8 | Same | Same (Linux and macOS) | Same |
+| ⚠ `char` signedness, `(char)200` | Signed: -56 | Signed: -56 | Unsigned on Linux (200); signed on macOS | Signed. Follows x86-64 and Apple ARM64. On ARM64 Linux, C code reading a `char` gets another value than the core; the generated header says `int8_t`, so a shared struct is not affected |
+| ⚠ `'\xff'` | -1 | -1 | 255 on Linux, -1 on macOS | 255 in an `int`, a bug (see [Known differences](#known-differences)), whatever the target |
+| `(int8_t)200`, `(int32_t)3000000000u` | -56, -1294967296 | Same | Two's complement on both | Same |
+| `-8 >> 1` | -4 | -4 | Arithmetic on both | Same |
+| Enum underlying type: `enum E { A, B }; enum E e = -1; e < 0` | `unsigned int`: false | `unsigned int`: false | `unsigned int` on both | `int32_t`: true. **Both compilers agree and the core differs.** It gives every enum `int32_t` so that an enum and its enumerators are one type; the answers differ only for a value outside the enumerators that is used as a negative number. An enum with a negative enumerator is `int` everywhere |
+| Plain `int` bit field, `int x : 3` set to 7 | Signed: -1 | -1 | Signed on both | Same |
+| Bit-field layout: `{ uint8_t a : 6; uint8_t b : 4; }`, `{ uint8_t a : 4; uint16_t b : 12; }`, `{ int x : 3; }` | 2, 2, 4 bytes | Same | Same on both | Same |
+| `__attribute__((packed))` after `struct`, after the closing brace, after a typedef's closing brace | Packed: 5 bytes for `{ char c; int32_t i; }` | Same | Same on both | Same |
+| `__attribute__((packed))` after a typedef's name | Ignored (8 bytes) | Ignored | Ignored on both | An error, rather than silently not packing |
+| Packed bit fields `{ uint8_t a : 6; uint8_t b : 4; }` | 2 bytes | Same | Same on both | Same |
+| ⚠ `'é'` (UTF-8 source) | 50089, with a warning | **Rejected**: character too large | Not run | 233, its code point. Follows neither: Lean reads the literal as one character. Clang's rejection is the answer that fits the subset rule |
+| `'ab'` | 24930, with a warning | 24930 | Same on both | Rejected (a restriction) |
+| Reading another union member: `float` 1.0 read as `uint32_t` | 1065353216 | Same | Same on both | Same |
+| `(int *)(uintptr_t)42`, and back | 42 | 42 | Not run | A handle with identity 42 |
+| A NaN's payload through a copy and through `d + 0.0` | Kept by both | Kept by both | Not run; ARM64 keeps payloads unless the default-NaN mode is on, which Linux and macOS leave off | Every NaN is the canonical one. **Both compilers agree and the core differs**: Lean's model of floats has one NaN, and the runtime canonicalizes a NaN converted to or from its bits |
+
+### Undefined, observed
+
+| Case | GCC `-O0` | GCC `-O2` | Clang `-O0` | Clang `-O2` | ARM64 (not run) | Core |
+|---|---|---|---|---|---|---|
+| ⚠ `INT_MAX + 1`, returned as `long long` | -2147483648 | -2147483648 | -2147483648 | 2147483648: computed in 64 bits, assuming no overflow | Wraps in hardware | Wraps: -2147483648 |
+| ⚠ `x + 1 > x` for `x = INT_MAX` | true (folded even at `-O0`) | true | false | true | | false: wraps |
+| `INT_MIN / -1`, `INT_MIN % -1` | Trap (SIGFPE) | Trap | Trap | Trap | `sdiv` gives `INT_MIN`; the remainder is 0 | `INT_MIN` and 0, as ARM64 |
+| ⚠ `1 / 0` at run time, signed and unsigned | Trap (SIGFPE) | Trap | Trap | Trap | `sdiv`, `udiv` give 0 | 0, as ARM64 |
+| ⚠ `1 / 0` folded | Trap | Illegal instruction (`ud2`) | Trap | 0 | | 0 |
+| ⚠ `1u << 32`, `1u << 33`, `1u << -1` at run time | 1, 2, 2147483648 | 1, 2, 2147483648 | 1, 2, 2147483648 | 4294967296, 8589934592, -9223372036854775808: computed in 64 bits | `lsl` takes the count modulo the width: 1, 2, 2147483648 | 1, 2, 2147483648: modulo the width, as both machines |
+| `1ull << 64` at run time | 1 | 1 | 1 | 1 | 1 | 1 |
+| ⚠ `1u << 32` folded | 0 | 0 | Whatever the register held | 0 | | 1 |
+| `(int32_t)1e20`, `(int32_t)-1e20`, `(int32_t)NaN` at run time | `INT_MIN` for all three | Same | Same | Same | Saturates: `INT_MAX`, `INT_MIN`, 0 | Saturates, NaN 0, as ARM64 |
+| ⚠ `(int32_t)1e20` folded | 2147483647 | 2147483647 | Whatever the register held | 0 | | 2147483647 |
+| `(uint32_t)-1.0` | 4294967295 | 4294967295 | 4294967295 | 4294967295 | Saturates: 0 | 0, as ARM64. **Both compilers agree on x86-64 and the core differs** |
+| ⚠ `(uint64_t)1e20` | 0 | 0 | 9223372036854775808 | 9223372036854775808 | Saturates: 18446744073709551615 | 18446744073709551615, as ARM64 |
+| ⚠ A local read before it is assigned | 0 | 7 (the value of the branch that assigns it) | 0 | 7 | | 0 |
+| Reading through `NULL` | Crash (SIGSEGV) | Crash | Crash | Crash | Crash | 0, and a write does nothing. **Both compilers agree and the core differs**: Lean has no address to fault on; the core's model of `NULL` is the absence of an object |
+
+Where the two compilers, or the two machines, disagree, the core follows ARM64's hardware: wrapping
+arithmetic, division by zero giving 0, shifts modulo the width, and saturating float conversions.
+Each makes the operation a total function that proofs can reason about, which is why it was
+chosen. Wrapping and shifts are also what x86-64 does at run time. Division by zero and float
+conversions are not: an x86-64 build traps or gives `INT_MIN` where the core gives 0 or saturates.
 
 ## Known differences
 
@@ -224,12 +294,19 @@ fixed separately; `Conformance.lean` gains a test as each is fixed.
 | `double d = 1 / 2;` | 0.5: the literals are `double`s | 0.0: integer division |
 | `uint64_t x = 0xFFFFFFFF + 1;` | 4294967296 | 0: `0xFFFFFFFF` is an `unsigned int` |
 | `uint8_t x = 0; x == 256` | `true`: 256 is a `uint8_t`, 0 | `false` |
+| `uint8_t x = 1; x <<= 8;` | 1: the shift is taken modulo 8 | 0: the shift is done in `int` |
+| `float f = 0.1f; f == 0.1` | `true` | `false`: `f` is widened to `double` |
+| `switch (x)` on a `uint8_t` 0, `case 256:` | Matches | Does not match |
+| `'\xff'`, `"\xff"` | 255; two bytes, `c3 bf` | -1 where `char` is signed; one byte, `ff` |
 | `f(&x, &x)` where `f` writes `*b` and reads `*a` | `*a` is the old value | `*a` is the new value |
+| `static int32_t g;` and `r(&g)`, where `r` does `g = 5; return *p;` | 0: `p` and `g` are two copies | 5: one variable |
+| `const struct P *v = p; p->x = 5;` then `v->x` | The old value: the view is a snapshot | 5 |
 | `struct P p, q; p == q` | Compares members | Error |
 | `int a[2], b[2]; a = b;` | Copies | Error |
 | `uint32_t a[2] = {1, 2, 3};`, `char s[1] = "hi";` | Extra elements dropped | Error |
 | `case y:` with a variable `y`; `case 1:` twice | Accepted | Error |
 | `struct H h; (uint32_t)h` | `h`'s bytes as an integer | Error: a struct cannot be cast |
+| `int32_t x = 1; int32_t x = 2;` in one scope; a parameter declared again in the body | Accepted | Error |
 
 The literal and promotion rows are two sides of one difference: C computes in `int` and gives
 literals their own type, and the core computes in the operands' type and gives literals the
