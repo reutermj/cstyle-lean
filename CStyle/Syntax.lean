@@ -2727,8 +2727,9 @@ syntax (name := cdeclCmd) cdecl : command
 C declares a function before it is defined, with a prototype, so that functions may call each
 other. Lean declares such functions together, in a `mutual` block, as `partial` definitions: Lean
 cannot prove that such recursion ends. A prototype makes its function pending; a function that is
-pending, or that calls one that is, is held back until no prototyped function is pending, and those
-held back are then declared together. -/
+pending, or that calls one that is or one held back, is held back until none it calls, directly or
+through others held back, is pending; those held back are then declared together. A function still
+held back at the end of the file calls a prototype never defined: that is an error. -/
 
 /-- `cstyle_proto% f`: `f` is declared, and will be defined. -/
 syntax (name := cProto) "cstyle_proto%" ident : command
@@ -2748,6 +2749,8 @@ structure Pending where
   declared : Array Name := #[]
   /-- The functions held back, with their declarations. -/
   held : Array (Name × Array Syntax) := #[]
+  /-- Where each function in `declared` was declared, for the error if it never is defined. -/
+  protos : Array (Name × Syntax) := #[]
 
 meta instance : Inhabited Pending := ⟨{}⟩
 
@@ -2755,8 +2758,39 @@ meta initialize pendingExt : Lean.EnvExtension Pending ← Lean.registerEnvExten
 
 @[command_elab cProto] meta def elabCProto : Lean.Elab.Command.CommandElab := fun stx => do
   let f := stx[1].getId
+  -- C allows a prototype after the definition too: the function is defined, not pending.
+  if (← getEnv).contains ((← Lean.getCurrNamespace) ++ f) then return
   modifyEnv fun env => pendingExt.modifyState env fun st =>
-    if st.declared.contains f then st else { st with declared := st.declared.push f }
+    if st.declared.contains f then st
+    else { st with declared := st.declared.push f, protos := st.protos.push (f, stx[1]) }
+
+/-- The functions of `held` that call one of `declared`, directly or through others of `held`:
+those still to hold back. -/
+meta def blockedBy (declared : Array Name) (held : Array (Name × Array Syntax)) : Array Name := Id.run do
+  let calls := held.map fun (f, cs) => (f, cs.flatMap identsIn)
+  let mut blocked := (calls.filter fun (_, ns) => ns.any declared.contains).map (·.1)
+  let mut more := true
+  while more do
+    let next := calls.filter fun (f, ns) => !blocked.contains f && ns.any blocked.contains
+    more := !next.isEmpty
+    blocked := blocked ++ next.map (·.1)
+  return blocked
+
+/-- At the end of the file, the functions still held back, which call a prototype never defined,
+are reported, so that they do not disappear silently. -/
+@[command_elab Lean.Parser.Command.eoi] meta def elabPendingEoi : Lean.Elab.Command.CommandElab :=
+  fun _ => do
+    -- This module's own end: its extension is not yet initialized, and it holds no functions.
+    if ((← getEnv).getModuleIdxFor? ``pendingExt).isNone then Lean.Elab.throwUnsupportedSyntax
+    let st := pendingExt.getState (← getEnv)
+    if st.held.isEmpty then Lean.Elab.throwUnsupportedSyntax
+    modifyEnv fun env => pendingExt.setState env {}
+    for (p, ref) in st.protos do
+      let lost := blockedBy #[p] st.held
+      unless st.declared.contains p && !lost.isEmpty do continue
+      let lost := ", ".intercalate (lost.toList.map fun f => s!"`{f}`")
+      Lean.logErrorAt ref m!"`{p}` is declared by a prototype but never defined, so the functions \
+        calling it, directly or through others, are not defined: {lost}"
 
 /-- `cmd`, a `def`, made `partial`. -/
 meta def makePartial (cmd : Syntax) : Syntax :=
@@ -2837,11 +2871,12 @@ meta partial def localsIn (s : Syntax) : Array Syntax :=
   s.getArgs.foldl (fun acc a => acc ++ localsIn a) here
 
 /-- Whether the function `f` with the body `body` is among functions calling each other through
-prototypes: declared by one, or calling one not yet defined. If it is, it is no longer pending, for
-it is not to be defined: the caller reports why. -/
+prototypes: declared by one, or calling one not yet defined or held back. If it is, it is no longer
+pending, for it is not to be defined: the caller reports why. -/
 meta def callsPending (f : Name) (body : Syntax) : Lean.Elab.Command.CommandElabM Bool := do
-  let pending := (pendingExt.getState (← getEnv)).declared
-  unless pending.contains f || (calleesIn body).any (pending.contains ·.getId) do return false
+  let st := pendingExt.getState (← getEnv)
+  let pending (g : Name) := st.declared.contains g || st.held.any (·.1 == g)
+  unless pending f || (calleesIn body).any (pending ·.getId) do return false
   modifyEnv fun env => pendingExt.modifyState env fun st => { st with declared := st.declared.erase f }
   return true
 
@@ -2935,14 +2970,21 @@ meta def staticsDefn (d : Syntax) : Lean.Elab.Command.CommandElabM (Syntax × Ar
     let handles ← handleParams d
     return statics ++ (← Lean.Elab.liftMacroM (transFun d handles)).map (·.raw)
   let st := pendingExt.getState (← getEnv)
-  let calls := cmds.any fun c => (identsIn c).any fun n => st.declared.contains n
+  let calls := cmds.any fun c => (identsIn c).any fun n =>
+    st.declared.contains n || st.held.any (·.1 == n)
   if !st.declared.contains f && !calls then
     for c in cmds do Lean.Elab.Command.elabCommand c
     return
-  let st := { st with declared := st.declared.erase f, held := st.held.push (f, cmds) }
-  modifyEnv fun env => pendingExt.setState env st
-  unless st.declared.isEmpty do return
-  modifyEnv fun env => pendingExt.setState env {}
+  let declared := st.declared.erase f
+  let held := st.held.push (f, cmds)
+  -- Those calling no pending function, even through others held back, are declared now; a
+  -- prototype never defined holds back only the functions calling it.
+  let blocked := blockedBy declared held
+  let (stillHeld, ready) := held.partition fun (g, _) => blocked.contains g
+  modifyEnv fun env => pendingExt.setState env { st with
+    declared, held := stillHeld, protos := st.protos.filter fun (p, _) => declared.contains p }
+  if ready.isEmpty then return
+  let st : Pending := { held := ready }
   -- Each function's other declarations (`f.cRefs`, ...), then the functions together, then the
   -- move checks.
   let declName (c : Syntax) : Name :=

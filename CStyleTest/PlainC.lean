@@ -120,3 +120,66 @@ refines triple with triple by simp
 /-- error: `c_header%` is the API pattern's, which needs `open CStyle.Ext.Api` -/
 #guard_msgs in
 #check c_header% CStyleTest.PlainC
+
+/-! A prototype says a function is defined later, so the functions calling it wait for it. One
+never defined is valid C while nothing calls it; at the end of the file, the functions waiting for
+one are reported rather than left out silently. -/
+
+-- Declared and never called: valid C, and it holds back nothing else.
+uint32_t never_called(uint32_t x);
+extern uint32_t never_called_extern(uint32_t x);
+
+bool even_again(uint32_t n);
+bool odd_again(uint32_t n) {
+  if (n == 0) return false;
+  return even_again(n - 1);
+}
+bool even_again(uint32_t n) {
+  if (n == 0) return true;
+  return odd_again(n - 1);
+}
+#guard even_again 4 && odd_again 3
+
+-- A prototype after the definition declares nothing new.
+uint32_t defined_first(uint32_t x) {
+  return x + 1;
+}
+uint32_t defined_first(uint32_t x);
+uint32_t calls_defined_first(uint32_t x) {
+  return defined_first(x);
+}
+#guard calls_defined_first 1 = 2
+
+-- A function calling one held back waits with it.
+bool waits_for(uint32_t n);
+bool waits(uint32_t n) {
+  return waits_for(n);
+}
+bool waits_too(uint32_t n) {
+  return !waits(n);
+}
+bool waits_for(uint32_t n) {
+  return n == 0;
+}
+#guard waits 0 && waits_too 1
+
+extern uint32_t never_defined(uint32_t x);
+uint32_t never_defined_plain(uint32_t x);
+uint32_t calls_undefined(uint32_t x) {
+  return never_defined(x);
+}
+uint32_t calls_caller(uint32_t x) {
+  return calls_undefined(x) + 1;
+}
+uint32_t calls_undefined_plain(uint32_t x) {
+  return never_defined_plain(x);
+}
+
+-- What the end of the file reports, here before it.
+/--
+error: `never_defined` is declared by a prototype but never defined, so the functions calling it, directly or through others, are not defined: `calls_undefined`, `calls_caller`
+---
+error: `never_defined_plain` is declared by a prototype but never defined, so the functions calling it, directly or through others, are not defined: `calls_undefined_plain`
+-/
+#guard_msgs in
+run_cmd Lean.Elab.Command.elabCommand (Lean.mkNode ``Lean.Parser.Command.eoi #[Lean.mkAtom ""])
