@@ -6,6 +6,9 @@ meta import CStyle
 
 /-! Tagged unions: a value is one of several variants, and `switch` says which. -/
 
+-- For `lean struct`, `lean union` and `c!(...)`.
+open CStyle.Ext.Lean
+
 lean union Shape {
   Circle { double r; };
   Rect { double w; double h; };

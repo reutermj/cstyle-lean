@@ -4,8 +4,8 @@ public import CStyle
 -- The `#guard`s run CStyle's runtime functions while this module compiles.
 meta import CStyle
 
-/-! Plain C, without `CStyle.Ext.Api`: what the API pattern gives a meaning to means what C says
-here, and its own forms, which are not C, say what they need. -/
+/-! Plain C, with no extension open: what the API pattern gives a meaning to means what C says
+here, and the extensions' own forms, which are not C, say what they need. -/
 
 -- `a < b > (c)` is two comparisons, `(a < b) > (c)`.
 bool between(uint32_t a, uint32_t b, bool c) {
@@ -13,7 +13,6 @@ bool between(uint32_t a, uint32_t b, bool c) {
 }
 #guard between 1 2 false = true
 #guard between 2 1 false = false
-#guard c!(1 < 2 > (false)) = true
 
 -- The pattern's words are names.
 uint32_t implements(uint32_t refines) {
@@ -120,6 +119,58 @@ refines triple with triple by simp
 /-- error: `c_header%` is the API pattern's, which needs `open CStyle.Ext.Api` -/
 #guard_msgs in
 #check c_header% CStyleTest.PlainC
+
+/-! Lean interop's forms point at its open, and `lean` is a name. -/
+
+/-- error: `lean struct` and `lean union` are Lean interop, which needs `open CStyle.Ext.Lean` -/
+#guard_msgs in
+lean struct Scene {
+  uint32_t xs[];
+};
+
+/-- error: `lean struct` and `lean union` are Lean interop, which needs `open CStyle.Ext.Lean` -/
+#guard_msgs in
+typedef lean struct {
+  uint32_t n;
+} counter_t;
+
+/-- error: `lean struct` and `lean union` are Lean interop, which needs `open CStyle.Ext.Lean` -/
+#guard_msgs in
+lean union Shape {
+  Circle { double r; };
+  Empty;
+};
+
+/-- error: `lean struct` and `lean union` are Lean interop, which needs `open CStyle.Ext.Lean` -/
+#guard_msgs in
+typedef lean union {
+  On;
+  Off;
+} light_t;
+
+/-- error: `c!(...)` is Lean interop, which needs `open CStyle.Ext.Lean` -/
+#guard_msgs in
+#check c!(triple(2))
+
+struct lean {
+  uint32_t n;
+};
+
+uint32_t bump(struct lean l) {
+  return l.n + 1;
+}
+
+uint32_t bump_one(void) {
+  struct lean l = { .n = 1 };
+  return bump(l);
+}
+#guard bump_one = 2
+
+uint32_t double_it(uint32_t lean) {
+  uint32_t tagged = lean + lean;
+  return tagged;
+}
+#guard double_it 2 = 4
 
 /-! A prototype says a function is defined later, so the functions calling it wait for it. One
 never defined is valid C while nothing calls it; at the end of the file, the functions waiting for

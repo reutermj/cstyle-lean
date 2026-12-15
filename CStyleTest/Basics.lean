@@ -4,6 +4,9 @@ public import CStyle
 -- The `#guard`s below run CStyle's runtime functions while this module compiles.
 meta import CStyle
 
+-- For `lean struct`, `lean union` and `c!(...)`.
+open CStyle.Ext.Lean
+
 uint32_t add(uint32_t a, uint32_t b) {
   return a + b;
 }

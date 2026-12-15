@@ -7,7 +7,7 @@ meta import CStyle
 /-! Model parameters: an API function declares the state its spec runs over, `<nh_host *host>`,
 which it takes first, and which its C prototype leaves out. -/
 
-open CStyle.Ext.Api
+open CStyle.Ext.Api CStyle.Ext.Lean
 
 typedef struct nh_core nh_core;
 typedef struct nh_device nh_device;
