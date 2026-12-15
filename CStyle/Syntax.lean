@@ -7,10 +7,10 @@ public import CStyle.Runtime
 C syntax for Lean.
 
 Top-level C declarations (functions, `struct`, `packed struct`, `enum`, `const`) are Lean commands,
-and `c!(e)` is a C expression in term position. Everything translates to ordinary Lean: functions
-become `def`s whose bodies are `Id.run do` blocks, so C's mutable locals, loops, `break`,
-`continue` and early `return` map onto Lean's `do` notation, and the result is pure Lean that
-proofs can unfold.
+and, where `CStyle.Ext.Lean` is open, `c!(e)` is a C expression in term position. Everything
+translates to ordinary Lean: functions become `def`s whose bodies are `Id.run do` blocks, so C's
+mutable locals, loops, `break`, `continue` and early `return` map onto Lean's `do` notation, and
+the result is pure Lean that proofs can unfold.
 
 Keywords Lean does not already reserve (`struct`, `switch`, `case`, `default`, `uint32_t`, ...)
 are matched as identifiers, so importing this module does not take those names away from Lean
@@ -209,7 +209,7 @@ attribute [scoped cdecl_parser high] ApiRule.dModel
 attribute [scoped cdecl_parser high] ApiRule.dLinked
 end Ext.Api
 
-syntax (name := dStruct) !(&"lean" &"union") (&"packed" <|> &"lean")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
+syntax (name := dStruct) (&"packed")? (&"struct" <|> &"union") ident "{" cfield* "}" ";" : cdecl
 syntax (name := dEnum) &"enum" ident "{" cenumItem,* "}" ";" : cdecl
 /-- `struct T;`: an incomplete struct, whose pointers are opaque handles (`CHandle`). -/
 syntax (name := dIncomplete) (&"struct" <|> &"union") ident ";" : cdecl
@@ -217,17 +217,45 @@ syntax (name := dIncomplete) (&"struct" <|> &"union") ident ";" : cdecl
 syntax cvariant := ident ("{" cfield* "}")? ";"
 /-- A tagged union's tag, `uint64_t tag : 2;`: its type and, as a bit field, its width. -/
 syntax ctagField := ctype &"tag" (" : " num)? ";"
-/-- `lean union`, a Lean inductive type, or `tagged union`, with C's layout. -/
-syntax (name := dTagged) (&"lean" <|> &"tagged") &"union" ident "{" (atomic(ctagField))? cvariant* "}" ";" : cdecl
-syntax (name := dTypedefTagged) &"typedef" (&"lean" <|> &"tagged") &"union" (ident)? "{" (atomic(ctagField))?
+/-- `tagged union`, with C's layout. -/
+syntax (name := dTagged) &"tagged" &"union" ident "{" (atomic(ctagField))? cvariant* "}" ";" : cdecl
+syntax (name := dTypedefTagged) &"typedef" &"tagged" &"union" (ident)? "{" (atomic(ctagField))?
   cvariant* "}" ident ";" : cdecl
 syntax (name := dConst) &"const" ctype ident " = " cexpr ";" : cdecl
 /-- `static uint32_t next_id = 1;`: a variable of the module, which only its functions use. -/
 syntax (name := dStatic) &"static" cvardecl ";" : cdecl
 syntax (name := dTypedef) &"typedef" ctype ident ";" : cdecl
-syntax (name := dTypedefStruct) !(&"typedef" &"lean" &"union") &"typedef" (&"packed" <|> &"lean")? (&"struct" <|> &"union") (ident)? "{" cfield* "}"
+syntax (name := dTypedefStruct) &"typedef" (&"packed")? (&"struct" <|> &"union") (ident)? "{" cfield* "}"
   ident ";" : cdecl
 syntax (name := dTypedefEnum) &"typedef" &"enum" (ident)? "{" cenumItem,* "}" ident ";" : cdecl
+
+/-! Lean interop's declarations, `lean struct` and `lean union`, exist where `CStyle.Ext.Lean` is
+open, declared in `CStyle.LeanRule` as the API pattern's are in `CStyle.ApiRule`, so that opening
+it adds no names. Each has the shape of the C declaration it varies, `lean` in place of `packed` or
+`tagged`, so that the translation reads both alike. Where it is not open, they are an error saying
+so; they are never C, where `lean struct T` is two type specifiers. -/
+
+namespace LeanRule
+/-- `lean struct T { ... };`, a Lean `structure` (see `transStruct`). -/
+scoped syntax (name := dLeanStruct) (priority := high) &"lean" &"struct" ident "{" cfield* "}" ";"
+  : cdecl
+scoped syntax (name := dLeanTypedefStruct) (priority := high) &"typedef" &"lean" &"struct"
+  (ident)? "{" cfield* "}" ident ";" : cdecl
+/-- `lean union T { A { ... }; B; };`, a Lean inductive type (see `transTagged`). -/
+scoped syntax (name := dLeanTagged) (priority := high) &"lean" &"union" ident "{"
+  (atomic(ctagField))? cvariant* "}" ";" : cdecl
+scoped syntax (name := dLeanTypedefTagged) (priority := high) &"typedef" &"lean" &"union" (ident)?
+  "{" (atomic(ctagField))? cvariant* "}" ident ";" : cdecl
+end LeanRule
+namespace Ext.Lean
+attribute [scoped cdecl_parser high] LeanRule.dLeanStruct
+attribute [scoped cdecl_parser high] LeanRule.dLeanTypedefStruct
+attribute [scoped cdecl_parser high] LeanRule.dLeanTagged
+attribute [scoped cdecl_parser high] LeanRule.dLeanTypedefTagged
+end Ext.Lean
+/-- `lean struct` or `lean union`, plain or in a `typedef`, where `CStyle.Ext.Lean` is not open. -/
+syntax (name := dLeanClosed) (&"typedef")? &"lean" (&"struct" <|> &"union") (ident)? "{"
+  (atomic(ctagField))? (atomic(cvariant) <|> cfield)* "}" (ident)? ";" : cdecl
 
 /-! ## Member access
 
@@ -1147,7 +1175,6 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
         let asCast ← transBinary op cast (← transExpr b)
         let asDifference ← `($x - $(← transBinary op (← transExpr ⟨l[3][1]⟩) (← transExpr b)))
         return ← `(c_first% $asCast $asDifference)
-      -- `f<m>(x)` where the API pattern is not open is C's comparisons, with `f` on the left.
       -- `f<m>(x)` where the API pattern is not open is C's comparisons `(f < m) > (x)`, an error
       -- about `f` when it has model parameters, which comes before any other in them.
       let lt? (x : Syntax) := x.getNumArgs == 3 && x[1].isAtom && x[1].getAtomVal == "<" &&
@@ -1201,11 +1228,21 @@ end
 
 -- Registered after the translation code: once `c!(` is a token, quotations in this file would
 -- start trying it too.
-/-- A C expression as a Lean term, e.g. `c!(add(1, 2))`. -/
-syntax "c!(" cexpr ")" : term
+namespace LeanRule
+/-- A C expression as a Lean term, e.g. `c!(add(1, 2))`, where `CStyle.Ext.Lean` is open. -/
+scoped syntax (name := cExpr) (priority := high) "c!(" cexpr ")" : term
+end LeanRule
+namespace Ext.Lean
+attribute [scoped term_parser high] LeanRule.cExpr
+end Ext.Lean
+/-- `c!(e)` where `CStyle.Ext.Lean` is not open. C never has `c!(`: `!` only starts an operand. -/
+syntax (name := cExprClosed) "c!(" cexpr ")" : term
 
-macro_rules
-  | `(c!($e)) => transExpr ⟨normalizeNames e⟩
+@[macro LeanRule.cExpr] meta def expandCExpr : Macro := fun stx =>
+  transExpr ⟨normalizeNames stx[1]⟩
+
+@[macro cExprClosed] meta def expandCExprClosed : Macro := fun stx =>
+  Macro.throwErrorAt stx[0] "`c!(...)` is Lean interop, which needs `open CStyle.Ext.Lean`"
 
 /-- `v := g v` for the variable at the root of the lvalue `lv`, where `g` rewrites the part of `v`
 that `lv` names (see `c_update%`). -/
@@ -2622,7 +2659,10 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
   | ``dExternVar =>
     Macro.throwErrorAt raw "`extern` variables are not supported: a module's variables are its own, \
       `static`"
-  | ``dStruct =>
+  | ``dLeanClosed =>
+    Macro.throwErrorAt raw[1] "`lean struct` and `lean union` are Lean interop, which needs \
+      `open CStyle.Ext.Lean`"
+  | ``dStruct | ``LeanRule.dLeanStruct =>
     let fields := raw[4].getArgs.map parseField
     -- Structs with C's layout need the layouts of their members, so CStyle.Struct elaborates them.
     -- One with pointers, or a heap array (`T xs[]`), is a Lean structure, for now.
@@ -2634,13 +2674,13 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     let decl := s!"enum {raw[1].getId} {cEnumBody raw[3].getSepArgs};"
     return (← transEnum ⟨raw[1]⟩ raw[3].getSepArgs) ++
       #[← spellingCmd ⟨raw[1]⟩ ["enum"], ← cTypeDeclOf ⟨raw[1]⟩ decl]
-  | ``dTagged =>
+  | ``dTagged | ``LeanRule.dLeanTagged =>
     -- A `tagged union` with C's layout needs its members' layouts: CStyle.Struct elaborates it.
     unless firstAtom? raw[0] == some "lean" do Macro.throwUnsupported
     if (optional? raw[4]).isSome then
       Macro.throwErrorAt raw[4] "a `lean union` has no tag member to declare"
     return (← transTagged ⟨raw[2]⟩ raw[5].getArgs).push (← spellingCmd ⟨raw[2]⟩ ["union"])
-  | ``dTypedefTagged =>
+  | ``dTypedefTagged | ``LeanRule.dLeanTypedefTagged =>
     unless firstAtom? raw[1] == some "lean" do Macro.throwUnsupported
     if (optional? raw[5]).isSome then
       Macro.throwErrorAt raw[5] "a `lean union` has no tag member to declare"
@@ -2666,7 +2706,7 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     let tag := (optional? raw[2]).map (s!"{·.getId} ") |>.getD ""
     let decl := s!"typedef enum {tag}{cEnumBody raw[4].getSepArgs} {name.getId};"
     return cmds ++ (← tagAlias raw[2] name "enum") ++ #[← cTypeDeclOf name decl]
-  | ``dTypedefStruct =>
+  | ``dTypedefStruct | ``LeanRule.dLeanTypedefStruct =>
     let fields := raw[5].getArgs.map parseField
     let isLean := firstAtom? raw[1] == some "lean"
     unless isLean || ownsHeap fields do

@@ -6,6 +6,9 @@ meta import CStyle
 
 /-! `typedef`: type names without `struct`. -/
 
+-- For `lean struct`, `lean union` and `c!(...)`.
+open CStyle.Ext.Lean
+
 typedef uint32_t u32;
 typedef int32_t i32;
 

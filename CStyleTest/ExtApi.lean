@@ -6,6 +6,9 @@ meta import CStyle
 /-! The API pattern exists where `CStyle.Ext.Api` is open: there `f<m>(x)` is a call passing a
 model argument; elsewhere `a < b > (c)` is two comparisons, as in C. -/
 
+-- For `c!(...)`, which is Lean interop's: the two extensions open independently.
+open CStyle.Ext.Lean
+
 -- Before the open: comparisons.
 bool cmp_before(uint32_t a, uint32_t b, bool c) {
   return a < b > (c);

@@ -6,6 +6,9 @@ meta import CStyle
 
 /-! Everyday C: integer type names, literal suffixes, character literals and brace initializers. -/
 
+-- For `lean struct`, `lean union` and `c!(...)`.
+open CStyle.Ext.Lean
+
 const int32_t WIDTH = 640;
 const int32_t NEG = -3;
 const int32_t LETTER = 'A';

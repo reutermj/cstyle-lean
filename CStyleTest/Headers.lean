@@ -7,7 +7,7 @@ public import CStyleTest.Models
 
 /-! `c_header%`: the C header of a module's exports, after the types they use. -/
 
-open CStyle.Ext.Api
+open CStyle.Ext.Api CStyle.Ext.Lean
 
 -- Each export in the order the module declares it; each type after the types its declaration
 -- needs, and only the types an export uses.
