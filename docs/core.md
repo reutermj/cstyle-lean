@@ -1,0 +1,244 @@
+# The core
+
+The core is the C a file is written in when it opens nothing: what `import CStyle` gives. It is
+meant to be a subset of C (C17, and C23 where CStyle already follows it, as for `bool`):
+
+- Valid C the core does not support is a compile error, never a different program. That is a
+  **restriction**.
+- Where C leaves a result to the implementation, or undefined, the core picks one, and only one a
+  C compiler or a C engineer would find reasonable. That is a **choice**.
+- Anything else the core accepts means what C means: **same**.
+
+Code the core accepts with another meaning than C's, or code C rejects that the core accepts, is a
+bug. The ones known are listed in [Known differences](#known-differences), and each is being
+fixed separately.
+
+Opinions beyond C are extensions, each enabled by an `open`:
+
+- `open CStyle.Ext.Api`: the four-part API pattern (model parameters and `f<m>(x)` calls,
+  `export`, `extern` with a body as a platform model, `implements`, `refines`, `#property`,
+  `#witness`, `#check_api`, `c_header%`, `c_glue%`). See [writing-an-api.md](writing-an-api.md).
+- `open CStyle.Ext.Lean`: Lean interop (`lean struct`, `lean union`, `c!(...)`, `c_path%`,
+  `c_update%`, `c_first%`).
+
+Without the `open`, an extension's forms are an error naming it, and its words are ordinary names.
+`CStyleTest/Conformance.lean` checks the core's answers against C's; `CStyleTest/PlainC.lean`
+checks that the extensions stay out of the way.
+
+The supported targets are x86-64 and ARM64, Linux and macOS: LP64, little-endian, IEEE 754 floats,
+two's complement. "As C" below means as Clang and GCC compile C for these targets.
+
+## Lexical
+
+| C | Core | Status |
+|---|---|---|
+| Identifiers | C's, plus words Lean reserves (`end`, `in`, `export`, ...) as names of variables, parameters and members | Same. As function, type and enumerator names, and as a callee, a Lean keyword is a parse error: restriction |
+| `property`, `refines`, `implements`, `initially`, `lean`, `tag`, `export` | Names (the extensions' words) | Same |
+| `// ...`, `/* ... */` | Not comments | Restriction: comments are Lean's, `--` and `/- -/` |
+| `x--`, `--x` | `--` starts a Lean comment | `x--` and `--x` before other code on its line are a parse error. **`--x;` alone on a line is silently a comment** (see [Known differences](#known-differences)); write `x -= 1` |
+| `a /-b` | `/-` starts a Lean block comment | Parse error (an unterminated comment): restriction |
+| `a<-b` | `<-` is a Lean token | Parse error: restriction; write `a < -b` |
+| Decimal and hex literals, `0x`/`0X` | As C | Same |
+| `0b101` | 5 | Same (C23) |
+| Octal literals, `010` | **Decimal, 10** | **Bug**: C reads 8 |
+| Suffixes `u`, `l`, `ll`, `ul`, `ull`, `f`, any case | `u` is `uint32_t`, `l`/`ll` `int64_t`, `ul`/`ull` `uint64_t`, `f` `float` | Same |
+| Unsuffixed integer and float literals | **The type their context expects** | **Bug** where C's literal type gives another result: `1 / 2` in a `double` is 0.5. See [Known differences](#known-differences) |
+| `1.5`, `1e3`, `2.5E-1`, `1.` | As C | Same. `.5`, hex floats `0x1p3`: restriction |
+| `'a'` | Its code, 97 | Same, except that C's `'a'` is an `int` and the core's takes its context's type |
+| Escapes `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\x41` | As C | Same |
+| Escapes `\0`, octal `\101`, `\a`, `\b`, `\f`, `\v`, `\?` | Not accepted (Lean's escapes) | Restriction |
+| `'é'` | Its code point, 233 | Choice: C leaves a multibyte character constant to the implementation; GCC gives 50089 with a warning |
+| Multi-character constants, `'ab'` | Not accepted | Restriction |
+| `"hi"` | A `char` (or `uint8_t`) array of the UTF-8 bytes and a zero | Same |
+| Adjacent string literals, `"a" "b"` | Not accepted | Restriction |
+| Preprocessor | None | Restriction: use `const` for constants |
+
+## Types
+
+| C | Core | Status |
+|---|---|---|
+| `uint8_t` ... `uint64_t`, `int8_t` ... `int64_t`, `size_t`, `ssize_t`, `uintptr_t` | `UInt8` ... `Int64`, `USize`, `ISize` | Same |
+| `char` | `int8_t` | Choice: `char` is signed, as on x86-64 and Apple ARM64; it is unsigned on Linux for ARM64. The generated C header says `int8_t` |
+| `short`, `int`, `long`, `long long`, with `signed` or `unsigned`; `unsigned` alone | 16, 32, 64, 64 bits | Choice: LP64, as the targets |
+| `bool`, `true`, `false` | `Bool` | Same (C23) |
+| `float`, `double` | IEEE single and double | Same, with NaN payloads not kept (see choices) |
+| `void` | `Unit` | Same |
+| `enum E` | `int32_t`, its enumerators `int32_t` constants | Choice. GCC and Clang give an enum with no negative enumerator the type `unsigned int`, so `enum E e = -1; e < 0` is false there and true here; MSVC agrees with the core |
+| `struct T`, `union T` | C's layout; see the README's "Structs" | Same |
+| `struct T __attribute__((packed))` | GCC's packed layout | Same. Any other attribute is an error |
+| `struct T;` | An incomplete struct, whose pointers are handles | Same; `T v;` and `malloc(sizeof(T))` are errors, as in C |
+| `T *` | A heap object or `NULL`; see [Pointers](#pointers) | Restriction where C's pointers do more |
+| `T a[N]` | A fixed array | Same. Arrays of arrays: restriction |
+| `const T` | A variable that cannot be assigned | Same. `T const`: restriction |
+| `volatile`, `restrict`, `register`, `_Atomic`, `_Complex`, `long double`, function pointers, variable-length arrays | Not accepted | Restriction |
+| Type names | A struct, union or enum with its keyword unless a `typedef` named it | Same |
+
+## Expressions
+
+Every operator has C's precedence and associativity: `a << 1 + 1` is `a << 2`, `a & b | c` is
+`(a & b) | c`, `a ? b : c ? d : e` nests to the right, `if (x) if (y) s; else t;` gives the `else`
+to the inner `if`. `(x) - y` is a subtraction when `x` is a variable and a cast of `-y` when `x`
+names a type, as in C.
+
+| C | Core | Status |
+|---|---|---|
+| `a < b > (c)` | Two comparisons, `(a < b) > (c)` | Same. With `CStyle.Ext.Api` open it is a model call |
+| `+`, `-`, `*` on unsigned | Wrap modulo 2^N | Same |
+| `/`, `%` on signed | Truncate toward zero; `%` has the dividend's sign | Same |
+| `&&`, `\|\|` | Evaluate the right side only when needed | Same |
+| `?:` | Evaluates one branch | Same |
+| `==`, `<`, ... , `!`, `&&`, `\|\|` | `bool` | Restriction: C's result is an `int`; the core's `bool` is not converted implicitly, so `(a < b) + 1` is an error |
+| An integer condition, `if (n)` | True when nonzero | Same. A bare literal, `while (1)`: restriction (`while (true)` works) |
+| Operands of different types, `u8 + u32`, `i32 < u32` | An error | Restriction: no implicit conversions, so a cast is needed. This keeps C's surprising signed/unsigned comparisons out |
+| Operands narrower than `int` (`uint8_t`, `int16_t`, `char`, ...) | **Computed at their own width** | **Bug** where C's promotion to `int` gives another result. See [Known differences](#known-differences) |
+| `-x` on unsigned, `~x` | As C at the operand's width | Same for `int` and wider |
+| `x++`, `++x`, `=`, `+=` and the other compound assignments | Statements | Same. As expressions (`y = x++`, `a = b = 0`, `while ((c = f()))`): restriction |
+| `x--`, `--x` | See [Lexical](#lexical) | |
+| `&v` | Only as an argument of a call | Restriction |
+| `*p`, `p->x`, `p[i]` | See [Pointers](#pointers) | |
+| `sizeof(T)` | `T`'s C size, a `size_t` | Same. `sizeof x`, `sizeof(expr)`: restriction |
+| `(T)x` | See [Conversions](#conversions) | |
+| `(struct T){ .x = 1 }`, `{ .x = 1 }` in context | The struct, unnamed members zero | Same |
+| Comma operator, unary `+`, `_Generic`, `alignof` | Not accepted | Restriction |
+| `==`, `!=` on structs | **Compared member by member** | **Bug**: C rejects comparing structs |
+| `f(&x, &x)`, `g(xs, xs)`: one object passed to two pointer or array parameters | **Two separate copies** | **Bug**: in C a write through one is seen through the other |
+
+## Conversions
+
+Only casts convert; nothing converts implicitly, except a literal to its context's type.
+
+| C | Core | Status |
+|---|---|---|
+| Widening an integer | Sign- or zero-extends by the source's signedness | Same |
+| Narrowing to an unsigned type | Keeps the low bits | Same |
+| Narrowing to a signed type, out of range: `(int8_t)200`, `(int32_t)3000000000u` | Keeps the low bits: -56, -1294967296 | Choice, as GCC and Clang |
+| A float to an integer | Truncates toward zero | Same |
+| A float out of the integer's range, or NaN | Saturates, NaN to 0 | Choice: undefined in C |
+| `(bool)x` | `x != 0` | Same |
+| `(T *)(uintptr_t)n`, `(uintptr_t)h` | A handle from its identity, and back | Choice: implementation-defined in C, and this is what it does on the targets |
+| A struct to and from its raw integer or bytes, `(uint32_t)s`, `(struct Frame)bytes` | **Its bytes, padding cleared** | **Bug**: C rejects casting a struct; it copies the bytes with `memcpy` |
+
+## Statements
+
+| C | Core | Status |
+|---|---|---|
+| Blocks, declarations in blocks, shadowing in an inner scope | As C | Same |
+| `if`/`else`, `while`, `do ... while`, `for`, `break`, `continue`, `return` | As C: `continue` in a `for` runs the increment, in a `do` tests the condition | Same |
+| `for (int i = 0, j = 5; ...; i++, j -= 1)` | As C | Same. `for (i = 0; ...)` with an existing `i`: restriction |
+| `switch`, `case`, `default` | As C, including several labels on one body and `default` anywhere; `break` leaves the `switch` | Same |
+| Falling through to the next case | An error | Restriction |
+| `case y:` with a variable, duplicate `case` labels | **Accepted** | **Bug**: C rejects both |
+| An expression statement, `f(x);`, `x;` | As C | Same |
+| The empty statement `;`, `goto`, labels | Not accepted | Restriction |
+| Reaching the end of a non-`void` function | An error | Restriction: undefined in C if the value is used |
+| A local read before it is assigned | Zero | Choice: undefined in C |
+
+## Declarations
+
+| C | Core | Status |
+|---|---|---|
+| `T f(...) { ... }`, `T f(...);` | A function, a prototype; functions calling each other need one | Same. A prototype called but never defined is an error at the end of the file |
+| `static`, `inline`, `static inline` | `private`, `@[inline]` | Same. A public function cannot call a `static` one under Lean's module system: restriction |
+| `extern T f(...);`, `extern T f(...) { ... }` | The prototype, the function | Same |
+| `inline static`, `extern inline`, `T static`, `_Noreturn`, `const` on a return type | Not accepted | Restriction |
+| `T f();` | No parameters | Same as C23 (C17 leaves them unspecified); a call passing arguments is an error |
+| A prototype parameter without a name, `T f(uint32_t);` | As C | Same |
+| Recursion | A `def` when CStyle proves it ends, else a `partial def` | Same |
+| `static T x = v;`, `static T a = 1, b = 2;` at the top level | Module variables, zero without an initializer | Same, for the module's own functions. Static locals: restriction |
+| A top-level variable without `static`, `extern T x;`, `static const T x` | An error | Restriction (`const T x = v;` is a constant) |
+| `const T X = v;` at the top level | A constant | Same |
+| `struct`, `union`, `enum`, `typedef`, `typedef struct { ... } T;` | As C | Same. Anonymous and in-place structs and unions, a struct tag shared with another name: restriction |
+| `__attribute__((packed))` | GCC's packed layout | Same |
+| Bit fields | Allocated from the lowest bit up; a plain `int` bit field is signed | Choice, as GCC and Clang |
+| `T a[N] = { 1, 2 }`, `struct T s = { .y = 5 }`, nested initializers | Unnamed elements and members zero | Same. A brace-initialized array member, `{ .v = {1, 2} }`: restriction |
+| `char s[2] = "hi";` | No terminating zero, as C allows | Same |
+| More initializers than array elements; a string longer than its array plus its zero | **Extra elements dropped** | **Bug**: C rejects both (too many struct initializers is an error already) |
+| Array assignment, `a = b` | **Copies** | **Bug**: C rejects assigning arrays |
+| `bool b = 5;` | An error | Restriction: C23 converts to `true` |
+
+## Pointers
+
+The design is in [pointers.md](pointers.md) and the README's "Pointers". Memory is Lean's: a `T *`
+is a heap object or `NULL`, freed when its last reference goes. In summary:
+
+- **Restrictions.** No pointer arithmetic; pointers compare only with `NULL`, except handles; no
+  `free` or `realloc`; `&` only on a call's argument; `T **` only as a parameter; assigning a
+  pointer moves it, and using the moved-from variable is an error.
+- **Same.** `malloc`/`calloc` of a `T` or of `n` of them, `p->x`, `*p`, `p[i]`, `p == NULL`, writes
+  through a `T *p` or `T a[]` parameter seen by the caller, out-parameters `T **out`.
+- **Choices.** `malloc` returns zeroed memory (reading uninitialized memory is undefined in C) and
+  never `NULL` (allocation failure aborts). A handle is an integer identity with `NULL` as 0.
+- **Known differences**, outside the core's rule today: a `const T *` view is a snapshot, so a
+  write to the object after the view was taken is not seen through it; a read through `NULL` gives
+  zero and a write does nothing; one object passed to two pointer parameters of a call is two
+  copies (above).
+
+## Choices
+
+Implementation-defined in C:
+
+| C leaves | The core |
+|---|---|
+| Sizes of `char`, `short`, `int`, `long`, `long long`, pointers | 8, 16, 32, 64, 64, 64 bits (LP64) |
+| Signedness of `char` and of a plain `int` bit field | Signed |
+| An out-of-range conversion to a signed type | Keeps the low bits |
+| `>>` of a negative value | Arithmetic: `-8 >> 1` is -4 |
+| An enum's underlying type | `int32_t` (GCC and Clang: `unsigned int` when no enumerator is negative) |
+| Struct layout and bit-field allocation | System V, as Clang and GCC |
+| Variable-length arrays | Not supported (optional in C11 and later); `T a[n]` with a variable `n` is an error |
+| A multibyte character constant, `'é'` | Its Unicode code point |
+| Reading a union member other than the one last written | Reinterprets the bytes (C's type punning) |
+| Integer to pointer, `(T *)(uintptr_t)n` | A handle with identity `n` |
+| NaN payloads | Every NaN is the canonical one |
+
+Undefined in C, defined here. Each is cheap to reason about, and is what a C engineer would expect
+from wrapping hardware:
+
+| C leaves undefined | The core |
+|---|---|
+| Signed overflow, `INT_MIN / -1` | Wraps |
+| Division or remainder by zero | 0 |
+| A shift by a negative amount, or by the width or more | Taken modulo the width |
+| A float to an integer out of range, or NaN | Saturates; NaN is 0 |
+| Reading a local before assigning it | 0 |
+| Reading through `NULL` | 0; a write does nothing |
+
+### Undecided: indexes out of bounds
+
+Today an array read out of bounds logs a panic and gives 0, a write out of bounds does nothing, and
+a negative signed index reads index 0. C leaves all of them undefined. Whether the core keeps this,
+traps, or requires a proof that the index is in bounds is not decided; until it is, this is the
+behaviour, recorded here rather than relied on.
+
+## Known differences
+
+Accepted with a meaning C does not give it, or accepted where C rejects it. Each is a bug, being
+fixed separately; `Conformance.lean` gains a test as each is fixed.
+
+| Code | Core | C |
+|---|---|---|
+| `return 010;` | 10 | 8: octal |
+| `--x;` alone on a line | Nothing: a Lean comment | Decrements `x` |
+| `uint8_t a = 200, b = 56; if (a + b) ...` | Not taken: `a + b` wraps to 0 | Taken: `a + b` is the `int` 256 |
+| `uint8_t x = 0; ~x == 255` | `true` | `false`: `~x` is the `int` -1 |
+| `double d = 1 / 2;` | 0.5: the literals are `double`s | 0.0: integer division |
+| `uint64_t x = 0xFFFFFFFF + 1;` | 4294967296 | 0: `0xFFFFFFFF` is an `unsigned int` |
+| `uint8_t x = 0; x == 256` | `true`: 256 is a `uint8_t`, 0 | `false` |
+| `f(&x, &x)` where `f` writes `*b` and reads `*a` | `*a` is the old value | `*a` is the new value |
+| `struct P p, q; p == q` | Compares members | Error |
+| `int a[2], b[2]; a = b;` | Copies | Error |
+| `uint32_t a[2] = {1, 2, 3};`, `char s[1] = "hi";` | Extra elements dropped | Error |
+| `case y:` with a variable `y`; `case 1:` twice | Accepted | Error |
+| `struct H h; (uint32_t)h` | `h`'s bytes as an integer | Error: a struct cannot be cast |
+
+The literal and promotion rows are two sides of one difference: C computes in `int` and gives
+literals their own type, and the core computes in the operands' type and gives literals the
+context's. Code mixing only `int32_t`, `int64_t`, `uint32_t`, `uint64_t`, `size_t` and `double`
+variables, with a literal only where its value fits and no integer division inside a floating
+expression, is unaffected.
+
+## Not in the core
+
+Model parameters, `export`, `implements`, `refines`, `#property` and the rest of the API pattern
+need `open CStyle.Ext.Api`; `lean struct`, `lean union` and `c!(...)` need `open CStyle.Ext.Lean`.
+Without them, their forms are errors naming the `open`, and their words are names.
