@@ -63,6 +63,10 @@ theorem runCalls_refines {impl : σ → α → β × σ} {spec : μ → α → �
 
 open Lean Elab Command
 
+-- `s[i]` on `Syntax` leaves the goal `True`; close it before `get_elem_tactic`'s slower rules
+-- (see `CStyle/Syntax.lean`).
+local macro_rules | `(tactic| get_elem_tactic_extensible) => `(tactic| exact True.intro)
+
 /-- `c_param_type% f k`: the type of `f`'s explicit parameter `k`. -/
 syntax (name := cParamType) "c_param_type%" ident num : term
 
