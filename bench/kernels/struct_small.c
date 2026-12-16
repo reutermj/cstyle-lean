@@ -14,7 +14,7 @@ static uint64_t run(uint64_t n) {
   struct Point p = {0, 0};
   struct Point d = {3, -2};
   uint64_t acc = 0;
-  for (uint64_t i = 0; i < n; i++) {
+  for (uint64_t i = 0; i < n; i += 1) {
     p = add(p, d);
     p.x &= 0xffff;
     p.y &= 0xffff;

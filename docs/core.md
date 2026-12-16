@@ -38,7 +38,7 @@ follows.
 | Identifiers | C's, plus words Lean reserves (`end`, `in`, `export`, ...) as names of variables, parameters and members | Same. As function, type and enumerator names, and as a callee, a Lean keyword is a parse error: restriction |
 | `property`, `refines`, `implements`, `initially`, `lean`, `tag`, `export` | Names (the extensions' words) | Same |
 | `// ...`, `/* ... */` | Not comments | Restriction: comments are Lean's, `--` and `/- -/` |
-| `x--`, `--x` | `--` starts a Lean comment | `x--` and `--x` before other code on its line are a parse error. **`--x;` alone on a line is silently a comment** (see [Known differences](#known-differences)); write `x -= 1` |
+| `x--`, `--x` | `--` starts a Lean comment | An error that says to write `x -= 1`: restriction. So is `--x;` alone on a line, which Lean reads as a comment: in a function's body, a comment that reads as a decrement (`--` and, with no space, a variable and `;`, `)` or `,`) is an error. `-- text` is an ordinary comment |
 | `a /-b` | `/-` starts a Lean block comment | Parse error (an unterminated comment): restriction |
 | `a<-b` | `<-` is a Lean token | Parse error: restriction; write `a < -b` |
 | Decimal and hex literals, `0x`/`0X` | As C | Same |
@@ -97,7 +97,8 @@ names a type, as in C.
 | Operands of different types, `u8 + u32`, `i64 + i32`, `f == 0.1` for a `float f` | Converted to a common type by C's usual arithmetic conversions: `uint32_t`, `int64_t`, `double` | Same where the conversion keeps the operand's value. Where C would change it, `i32 < u32` (`-1` becomes 4294967295) or `i64 + d`, an error: restriction, which keeps C's surprising signed/unsigned comparisons out. A constant converts as C converts it: `u32 < -1` compares with 4294967295, as C does |
 | `-x` on unsigned, `~x` | As C, after promotion | Same |
 | An arithmetic result stored (an initializer, an assignment, an argument, `return`) to another type | Converted as C converts it, from `int` to a type narrower than it (`uint8_t c = a + b`), from `double` to `float`, where the value is kept (`int64_t n = i + 1`), and for a constant (`double d = 1 / 2` is 0.0) | Same. Any other, `uint32_t u = i + 1` for an `int32_t i`, an error naming the cast: restriction |
-| `x++`, `++x`, `=`, `+=` and the other compound assignments | Statements | Same. As expressions (`y = x++`, `a = b = 0`, `while ((c = f()))`): restriction |
+| `=`, `+=` and the other compound assignments | Statements | Same. As expressions (`a = b = 0`, `while ((c = f()))`): restriction |
+| `x++`, `++x` | An error | Restriction, since `--` cannot be supported (see [Lexical](#lexical)); write `x += 1` |
 | `x--`, `--x` | See [Lexical](#lexical) | |
 | `&v` | Only as an argument of a call | Restriction |
 | `*p`, `p->x`, `p[i]` | See [Pointers](#pointers) | |
@@ -134,7 +135,7 @@ context expects. A variable does not convert where it is stored, `uint32_t u = i
 | Blocks, declarations in blocks, shadowing in an inner scope | As C | Same |
 | A variable declared twice in one scope, or a parameter declared again at the top of the body | **Accepted**: the second hides the first | **Bug**: C rejects both |
 | `if`/`else`, `while`, `do ... while`, `for`, `break`, `continue`, `return` | As C: `continue` in a `for` runs the increment, in a `do` tests the condition | Same |
-| `for (int i = 0, j = 5; ...; i++, j -= 1)` | As C | Same. `for (i = 0; ...)` with an existing `i`: restriction |
+| `for (int i = 0, j = 5; ...; i += 1, j -= 1)` | As C | Same. `for (i = 0; ...)` with an existing `i`: restriction |
 | `switch`, `case`, `default` | As C, including several labels on one body and `default` anywhere; `break` leaves the `switch` | Same |
 | Falling through to the next case | An error | Restriction |
 | `case y:` with a variable, duplicate `case` labels | **Accepted** | **Bug**: C rejects both |
@@ -296,7 +297,6 @@ fixed separately; `Conformance.lean` gains a test as each is fixed.
 | Code | Core | C |
 |---|---|---|
 | `return 010;` | 10 | 8: octal |
-| `--x;` alone on a line | Nothing: a Lean comment | Decrements `x` |
 | `'\xff'`, `"\xff"` | 255; two bytes, `c3 bf` | -1 where `char` is signed; one byte, `ff` |
 | `f(&x, &x)` where `f` writes `*b` and reads `*a` | `*a` is the old value | `*a` is the new value |
 | `static int32_t g;` and `r(&g)`, where `r` does `g = 5; return *p;` | 0: `p` and `g` are two copies | 5: one variable |

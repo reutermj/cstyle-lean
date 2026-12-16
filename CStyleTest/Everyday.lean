@@ -270,7 +270,7 @@ static int8_t padded() {
 
 static int count(char c, char s[]) {
   int n = 0;
-  for (size_t i = 0; i < strlen(s); i++) {
+  for (size_t i = 0; i < strlen(s); i += 1) {
     if (s[i] == c) n += 1;
   }
   return n;

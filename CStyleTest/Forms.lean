@@ -9,16 +9,16 @@ mutable variable of a name per function, so the later ones are renamed within th
 
 uint32_t siblings() {
   uint32_t s = 0;
-  for (uint32_t i = 0; i < 3; i++) s += i;
-  for (uint32_t i = 0; i < 4; i++) s += i;
+  for (uint32_t i = 0; i < 3; i += 1) s += i;
+  for (uint32_t i = 0; i < 4; i += 1) s += i;
   return s;
 }
 
 uint32_t nested_reuse(uint32_t n) {
   uint32_t s = 0;
-  for (uint32_t i = 0; i < n; i++) s += i;
-  for (uint32_t r = 0; r < 2; r++) {
-    for (uint32_t i = 0; i < n; i++) { uint32_t t = i * 2; s += t; }
+  for (uint32_t i = 0; i < n; i += 1) s += i;
+  for (uint32_t r = 0; r < 2; r += 1) {
+    for (uint32_t i = 0; i < n; i += 1) { uint32_t t = i * 2; s += t; }
     uint32_t t = 1;
     s += t;
   }
@@ -91,7 +91,7 @@ typedef struct { uint32_t from; uint32_t end; } Span;
 uint32_t keywords(uint32_t in, uint32_t end) {
   uint32_t open = in;
   uint32_t at = 0;
-  for (uint32_t from = open; from < end; from++) at += from;
+  for (uint32_t from = open; from < end; from += 1) at += from;
   Span s = { .from = in, .end = end };
   return at + s.end - s.from;
 }

@@ -151,12 +151,11 @@ uint32_t compound(uint32_t x) {
   x &= 0xFF;
   x >>= 1;
   x -= 1;
-  x++;
-  ++x;
+  x += 1;
   return x;
 }
--- 1 << 3 = 8; 9; 11; 1; 7; 3; 3; 1; 0; 1; 2
-#guard compound 1 == 2
+-- 1 << 3 = 8; 9; 11; 1; 7; 3; 3; 1; 0; 1
+#guard compound 1 == 1
 
 /-! ## Integer promotions
 
@@ -430,7 +429,7 @@ int32_t dangling_else(int32_t x) {
 -- `break` in a `switch` leaves the `switch`, not the loop around it.
 int32_t break_in_switch(void) {
   int32_t n = 0;
-  for (int32_t i = 0; i < 3; i++) {
+  for (int32_t i = 0; i < 3; i += 1) {
     switch (i) {
       case 1:
         break;
@@ -446,7 +445,7 @@ int32_t break_in_switch(void) {
 -- `continue` in a `for` runs the increment; in a `do`, it tests the condition.
 int32_t continue_for(void) {
   int32_t s = 0;
-  for (int32_t i = 0; i < 4; i++) {
+  for (int32_t i = 0; i < 4; i += 1) {
     if (i == 1) continue;
     s += i;
   }
@@ -456,7 +455,7 @@ int32_t continue_do(void) {
   int32_t n = 0;
   int32_t i = 0;
   do {
-    i++;
+    i += 1;
     if (i < 3) continue;
     n += i;
   } while (i < 5);
@@ -493,7 +492,7 @@ int32_t shadowing(void) {
 
 int32_t two_counters(void) {
   int32_t n = 0;
-  for (int32_t i = 0, j = 5; i < j; i++, j -= 1) n++;
+  for (int32_t i = 0, j = 5; i < j; i += 1, j -= 1) n += 1;
   return n;
 }
 #guard two_counters == 3
@@ -501,7 +500,7 @@ int32_t two_counters(void) {
 int32_t while_break(void) {
   int32_t i = 0;
   while (true) {
-    i++;
+    i += 1;
     if (i == 3) break;
   }
   return i;
@@ -712,6 +711,80 @@ int32_t falls_through(int32_t x) {
   }
   return x;
 }
+
+-- `--` starts a Lean comment, so the core has neither `--` nor `++`.
+/-- error: `++` is not supported: write `x += 1` -/
+#guard_msgs in
+int32_t post_increment(int32_t x) {
+  x++;
+  return x;
+}
+
+/-- error: `++` is not supported: write `i += 1` -/
+#guard_msgs in
+int32_t pre_increment_step(int32_t n) {
+  int32_t s = 0;
+  for (int32_t i = 0; i < n; ++i) s += i;
+  return s;
+}
+
+-- Without the error, Lean would skip the decrement as a comment and return `x` unchanged.
+/-- error: `--` starts a Lean comment, so this is not a decrement: write `x -= 1` -/
+#guard_msgs in
+int32_t pre_decrement(int32_t x) {
+  --x;
+  return x;
+}
+
+/-- error: `--` starts a Lean comment, so this is not a decrement: write `p->x -= 1` -/
+#guard_msgs in
+int32_t pre_decrement_member(struct point *p) {
+  --p->x;
+  return p->x;
+}
+
+-- A space after `--` makes an ordinary comment.
+int32_t spaced_comment(int32_t x) {
+  -- x stays as it is
+  --TODO: none
+  return x;
+}
+#guard spaced_comment 1 == 1
+
+/-- The error parsing the C declaration `src`, or `"parsed"`. -/
+meta def parseError (src : String) : Lean.Elab.Command.CommandElabM String := do
+  match Lean.Parser.runParserCategory (← Lean.getEnv) `command src with
+  | .ok _ => return "parsed"
+  | .error e => return e
+
+-- `x--;` and `for (...; i--)` fail to parse, the rest of the line being a comment, with the same
+-- error.
+/--
+info: "<input>:2:3: `--` starts a Lean comment, so this is not a decrement: write `x -= 1`"
+-/
+#guard_msgs in
+#eval parseError "int32_t post_decrement(int32_t x) {
+  x--;
+  return x;
+}"
+
+/--
+info: "<input>:2:30: `--` starts a Lean comment, so this is not a decrement: write `i -= 1`"
+-/
+#guard_msgs in
+#eval parseError "int32_t down(int32_t n) {
+  for (int32_t i = n; i > 0; i--) n += 1;
+  return n;
+}"
+
+/--
+info: "<input>:2:29: `--` starts a Lean comment, so this is not a decrement: write `i -= 1`"
+-/
+#guard_msgs in
+#eval parseError "int32_t down(int32_t n) {
+  for (int32_t i = n; i > 0; --i) n += 1;
+  return n;
+}"
 
 /-- error: `extern` variables are not supported: a module's variables are its own, `static` -/
 #guard_msgs in

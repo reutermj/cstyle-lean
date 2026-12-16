@@ -13,7 +13,7 @@ uint32_t add(uint32_t a, uint32_t b) {
 
 uint64_t factorial(uint32_t n) {
   uint64_t result = 1;
-  for (uint32_t i = 2; i <= n; i++) {
+  for (uint32_t i = 2; i <= n; i += 1) {
     result *= (uint64_t)i;
   }
   return result;
@@ -21,7 +21,7 @@ uint64_t factorial(uint32_t n) {
 
 uint32_t sum_odd(uint32_t n) {
   uint32_t total = 0;
-  for (uint32_t i = 0; i < n; i++) {
+  for (uint32_t i = 0; i < n; i += 1) {
     if (i % 2 == 0) continue;
     total += i;
   }
@@ -36,7 +36,7 @@ int32_t collatz_steps(int32_t n) {
     } else {
       n = n >> 1;
     }
-    steps++;
+    steps += 1;
   }
   return steps;
 }
@@ -44,7 +44,7 @@ int32_t collatz_steps(int32_t n) {
 uint32_t digits(uint32_t n) {
   uint32_t count = 0;
   do {
-    count++;
+    count += 1;
     n /= 10;
   } while (n != 0);
   return count;
@@ -98,7 +98,7 @@ struct Polygon triangle() {
 
 -- `poly.points[i].x += 1` is one 4-byte write into the polygon's storage.
 struct Polygon shift_all(struct Polygon poly) {
-  for (uint32_t i = 0; i < poly.count; i++) {
+  for (uint32_t i = 0; i < poly.count; i += 1) {
     poly.points[i].x += 1;
   }
   return poly;
@@ -106,13 +106,13 @@ struct Polygon shift_all(struct Polygon poly) {
 
 uint32_t sum(uint32_t xs[], uint32_t n) {
   uint32_t total = 0;
-  for (uint32_t i = 0; i < n; i++) total += xs[i];
+  for (uint32_t i = 0; i < n; i += 1) total += xs[i];
   return total;
 }
 
 uint32_t squares_sum() {
   uint32_t squares[8];
-  for (uint32_t i = 0; i < 8; i++) squares[i] = i * i;
+  for (uint32_t i = 0; i < 8; i += 1) squares[i] = i * i;
   return sum(squares, 8);
 }
 
@@ -191,7 +191,7 @@ struct Packet make_packet(void) {
   struct Packet p;
   p.kind = 7;
   p.scale = 0.5;
-  for (uint32_t i = 0; i < 3; i++) p.samples[i] = (uint16_t)(i + 1) * 100;
+  for (uint32_t i = 0; i < 3; i += 1) p.samples[i] = (uint16_t)(i + 1) * 100;
   p.origin = translate(origin(), 5, 6);
   p.origin.y -= 1;
   p.weight = 2.25;
@@ -205,8 +205,8 @@ lean struct Scene {
 };
 
 struct Scene step(struct Scene scene) {
-  scene.frame++;
-  for (uint32_t i = 0; i < 2; i++) {
+  scene.frame += 1;
+  for (uint32_t i = 0; i < 2; i += 1) {
     scene.points[i].y = (int32_t)scene.frame;
   }
   return scene;

@@ -11,7 +11,7 @@ struct Header {
 static uint64_t run(uint64_t n) {
   struct Header h = { 1, 2, 0, 100, 0 };
   uint64_t acc = 0;
-  for (uint64_t i = 0; i < n; i++) {
+  for (uint64_t i = 0; i < n; i += 1) {
     h.seq += 1;
     h.length = (h.length + h.seq) & 0xffff;
     h.urgent = (h.seq & 1);

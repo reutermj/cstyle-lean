@@ -21,7 +21,7 @@ typedef struct {
 -- Hands out the next ticket in `*ticket`, or reports that all 100 are taken.
 export tk_status tk_take<tk_dispenser *d>(uint32_t *ticket) {
   if (d->taken >= 100) return TK_EMPTY;
-  d->taken++;
+  d->taken += 1;
   *ticket = d->taken;
   return TK_OK;
 }

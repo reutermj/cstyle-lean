@@ -27,13 +27,13 @@ static uint64_t chain_sum(const Entry *e) {
 
 static uint64_t run(uint64_t n) {
   uint64_t acc = 0;
-  for (uint64_t r = 0; r < n; r++) {
+  for (uint64_t r = 0; r < n; r += 1) {
     Entry *buckets[256];
-    for (uint32_t b = 0; b < 256; b++) {
+    for (uint32_t b = 0; b < 256; b += 1) {
       buckets[b] = NULL;
     }
     uint64_t x = r;
-    for (uint32_t i = 0; i < 2000; i++) {
+    for (uint32_t i = 0; i < 2000; i += 1) {
       x = x * 6364136223846793005 + 1442695040888963407;
       uint64_t k = x >> 54;
       uint32_t h = (uint32_t)((k * 2654435761) & 255);
@@ -45,7 +45,7 @@ static uint64_t run(uint64_t n) {
         buckets[h] = e;
       }
     }
-    for (uint32_t c = 0; c < 256; c++) {
+    for (uint32_t c = 0; c < 256; c += 1) {
       acc += chain_sum(buckets[c]);
       Entry *e = buckets[c];
       while (e != NULL) {

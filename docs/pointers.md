@@ -225,9 +225,9 @@ Each waits for a program that needs it:
   need `ST.Ref`, which puts functions in a monad.
 - **Cycles:** doubly linked lists, and graphs with back edges. If needed, the likely answer is
   typed pools: a fixed array of nodes with integer handles.
-- **Writing through a cursor:** `for (p = head; p != NULL; p = p->next) p->value++;` writes
+- **Writing through a cursor:** `for (p = head; p != NULL; p = p->next) p->value += 1;` writes
   through `p` into nodes that `head` owns. The way to write it is recursion with a reference,
-  `void bump(Node *n) { if (n != NULL) { n->value++; bump(n->next); } }`, which needs recursion
+  `void bump(Node *n) { if (n != NULL) { n->value += 1; bump(n->next); } }`, which needs recursion
   in CStyle.
 - **Pointer arithmetic,** pointer comparison other than with `NULL` (except between handles), pointers to stack variables
   outside call arguments, `realloc` and `free`.

@@ -1,7 +1,7 @@
 //@ n=300
 //@ desc=LZ77 compression of 64 KB: hash of 3-byte prefixes, match at the last position, literal or match tokens
 static uint32_t compress(const uint8_t src[], uint32_t len, uint8_t out[], uint32_t heads[]) {
-  for (uint32_t i = 0; i < 4096; i++) {
+  for (uint32_t i = 0; i < 4096; i += 1) {
     heads[i] = 0xffffffffu;
   }
   uint32_t ip = 0;
@@ -45,9 +45,9 @@ static uint64_t run(uint64_t n) {
   uint8_t *out = malloc(sizeof(uint8_t) * 131080);
   uint32_t *heads = malloc(sizeof(uint32_t) * 4096);
   uint64_t acc = 0;
-  for (uint64_t r = 0; r < n; r++) {
+  for (uint64_t r = 0; r < n; r += 1) {
     uint32_t x = (uint32_t)r + 1u;
-    for (uint32_t i = 0; i < 65536; i++) {
+    for (uint32_t i = 0; i < 65536; i += 1) {
       x = x * 1103515245u + 12345u;
       uint32_t back = (x >> 16) % 64u;
       if (i > 64 && (x >> 8) % 4u != 0) {

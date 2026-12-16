@@ -36,7 +36,7 @@ static double area(union shape s) {
 
 static uint64_t run(uint64_t n) {
   double acc = 0.0;
-  for (uint64_t i = 0; i < n; i++) {
+  for (uint64_t i = 0; i < n; i += 1) {
     double v = (double)(i & 15);
     double a = 0.0;
     if ((i & 3) == 0) {

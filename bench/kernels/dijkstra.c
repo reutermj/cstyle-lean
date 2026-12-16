@@ -51,9 +51,9 @@ static uint64_t run(uint64_t n) {
   uint32_t *keys = malloc(sizeof(uint32_t) * cells * 4);
   uint32_t *vals = malloc(sizeof(uint32_t) * cells * 4);
   uint64_t acc = 0;
-  for (uint64_t r = 0; r < n; r++) {
+  for (uint64_t r = 0; r < n; r += 1) {
     uint32_t x = (uint32_t)r + 3u;
-    for (uint32_t c = 0; c < cells; c++) {
+    for (uint32_t c = 0; c < cells; c += 1) {
       x = x * 1103515245u + 12345u;
       cost[c] = 1u + (x >> 16) % 9u;
       dist[c] = 0xffffffffu;
@@ -67,7 +67,7 @@ static uint64_t run(uint64_t n) {
       if (d0 > dist[u]) continue;
       uint32_t ux = u % side;
       uint32_t uy = u / side;
-      for (uint32_t k = 0; k < 4; k++) {
+      for (uint32_t k = 0; k < 4; k += 1) {
         uint32_t v = u;
         bool ok = false;
         if (k == 0 && ux > 0) { v = u - 1; ok = true; }
