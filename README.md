@@ -62,6 +62,31 @@ git_override(
 
 and depend on `@cstyle_lean//:CStyle`.
 
+### Precompiled
+
+CStyle is precompiled: its modules are compiled to shared libraries that Lean loads while it
+compiles your files, so its macros and elaborators run as native code instead of in Lean's
+interpreter. Lake, Bazel and the editor load them without any setup. Lean does 20 to 60% less
+work compiling C-style code (a file of 40 functions, 35%; an API spec with its refinement proofs,
+24%); on files that are mostly struct declarations, about 4%.
+
+The first build compiles CStyle's generated C, about 28 MB of it, with the C compiler at `-O3`,
+which takes longer than compiling its Lean: on a 32-core machine, building the library alone went
+from 20 seconds to 2 minutes with Lake and GCC, and from 22 to 64 seconds with Bazel and its
+Clang. Later builds reuse it.
+
+To turn it off, with Lake, in the `[[require]]`:
+
+```toml
+options = {precompile = "false"}
+```
+
+(in this repository, `lake -R -Kprecompile=false build`), and with Bazel:
+
+```sh
+bazel build --@cstyle_lean//:precompile=false ...
+```
+
 ## What is supported
 
 | C | Lean it becomes |
