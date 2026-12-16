@@ -1074,6 +1074,62 @@ void may_be_equal(int32_t xs[], uint32_t i, uint32_t j) {
   swap(&xs[i + 1], &xs[1 + i]);
 }
 
+-- The members of a union share its storage: two of them are one object.
+union word {
+  uint32_t u;
+  int32_t i;
+  uint32_t parts[2];
+  struct point p;
+};
+
+int32_t write_u_read_i(uint32_t *u, int32_t *i) {
+  *u = 7;
+  return *i;
+}
+
+int32_t write_parts_read_i(int32_t *i, uint32_t parts[]) {
+  parts[0] = 7;
+  return *i;
+}
+
+int32_t read_u_and_i(uint32_t *u, int32_t *i) {
+  return (int32_t)*u + *i;
+}
+
+struct tagged_word {
+  uint32_t tag;
+  union word w;
+};
+
+/--
+error: `&w.i` and `&w.u`, both passed to `write_u_read_i`, which writes through one of them, are members of one union, which share its storage: a write through one would not be seen through the other
+---
+error: `w.parts` and `&w.i`, both passed to `write_parts_read_i`, which writes through one of them, are members of one union, which share its storage: a write through one would not be seen through the other
+---
+error: `&t.w.i` and `&t.w.u`, both passed to `write_u_read_i`, which writes through one of them, are members of one union, which share its storage: a write through one would not be seen through the other
+---
+error: `&p->i` and `&p->u`, both passed to `write_u_read_i`, which writes through one of them, are members of one union, which share its storage: a write through one would not be seen through the other
+-/
+#guard_msgs in
+int32_t union_members(union word *p) {
+  union word w = {};
+  struct tagged_word t = {};
+  return write_u_read_i(&w.u, &w.i) + write_parts_read_i(&w.i, w.parts) +
+    write_u_read_i(&t.w.u, &t.w.i) + write_u_read_i(&p->u, &p->i);
+}
+
+int32_t union_members_apart(void) {
+  union word w = {};
+  union word ws[2] = {};
+  int32_t r = read_u_and_i(&w.u, &w.i);
+  bump_both(&w.p.x, &w.p.y);
+  r += write_u_read_i(&ws[0].u, &ws[1].i);
+  return r + w.p.x + w.p.y;
+}
+-- Reading two members is reading one object; the members of a struct in a union are apart, as
+-- are members of two elements.
+#guard union_members_apart == 0 + 1 + 10
+
 -- A function takes the static variables it uses as arguments too, those its callees use included.
 static int32_t tally = 0;
 
