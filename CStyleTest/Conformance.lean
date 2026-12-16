@@ -580,6 +580,139 @@ uint32_t word_types(void) {
 }
 #guard word_types == 255 + 65535 + 7 + 1 + 1
 
+/-! A value stored (an initializer, an assignment, an argument, a `return`, a member, an element)
+to a type that holds every value of its own converts, as in C: an unsigned type to a wider one, a
+signed type to a wider signed one, an integer to a `float` or `double` that holds it exactly, a
+`float` to a `double`. Each value here is GCC's. -/
+
+uint8_t byte_of(uint8_t x) {
+  return x;
+}
+int32_t int_of(int32_t x) {
+  return x;
+}
+double double_of(double x) {
+  return x;
+}
+uint8_t byte_out(int32_t *p) {
+  *p = 1;
+  return 250;
+}
+int64_t stored_variable(uint8_t m, int8_t c, uint32_t u) {
+  int32_t r = m;
+  int64_t x = 0;
+  x = u;
+  int16_t s = c;
+  int64_t w = c;
+  return r + x + s + w;
+}
+#guard stored_variable 200 (-3) 4000000000 == 200 + 4000000000 - 3 - 3
+
+int64_t returned_widened(uint32_t u) {
+  return u;
+}
+int32_t returned_byte(uint8_t *p) {
+  return *p;
+}
+#guard returned_widened 4000000000 == 4000000000 && returned_byte 250 == 250
+
+int64_t passed_widened(uint8_t m, uint16_t h, uint32_t u) {
+  return int_of(m) + int_of(h) + (int64_t)double_of(u);
+}
+#guard passed_widened 200 60000 4000000000 == 200 + 60000 + 4000000000
+
+int32_t call_results(void) {
+  int32_t n = 0;
+  int32_t got = byte_out(&n);
+  int32_t b = byte_of(200);
+  int64_t sum = byte_of(1) + 0;
+  return got + n + b + (int32_t)sum;
+}
+#guard call_results == 250 + 1 + 200 + 1
+
+double floats_widened(uint8_t m, int32_t i, uint32_t u, float f) {
+  double d = f;
+  float g = m;
+  double e = i;
+  double v = u;
+  return d + g + e + v;
+}
+#guard floats_widened 200 (-7) 4000000000 1.5 == 1.5 + 200 - 7 + 4000000000
+
+struct widened {
+  int64_t w;
+  double d;
+  int32_t a[2];
+  uint32_t low : 3;
+  int32_t sbits : 5;
+  uint16_t h;
+};
+int64_t members_widened(uint8_t m, int8_t c, uint32_t u) {
+  struct widened s = { .w = u, .d = c };
+  struct widened t = { m, m };
+  int32_t xs[3] = { m, c };
+  s.a[1] = m;
+  t.w = s.a[1];
+  return s.w + (int64_t)s.d + t.w + (int64_t)t.d + xs[0] + xs[1] + s.a[1];
+}
+#guard members_widened 200 (-3) 4000000000 == 4000000000 - 3 + 200 + 200 + 200 - 3 + 200
+
+-- A bit field holds the values of its width: a 3-bit `uint32_t` converts as an `int` would.
+int64_t bit_fields_widened(void) {
+  struct widened s = { 0 };
+  s.low = 5;
+  s.sbits = -2;
+  int32_t lo = s.low;
+  int64_t sb = s.sbits;
+  s.h = s.low;
+  return lo + sb + s.h;
+}
+#guard bit_fields_widened == 5 - 2 + 5
+
+void store_through(int64_t *p, uint8_t *q, struct widened *s) {
+  *p = *q;
+  s->w = *q;
+  s->a[1] = *q;
+  s->h = s->low;
+}
+int64_t through_pointers(void) {
+  int64_t y = 0;
+  uint8_t m = 250;
+  struct widened s = { 0 };
+  s.low = 6;
+  store_through(&y, &m, &s);
+  return y + s.w + s.a[1] + s.h;
+}
+#guard through_pointers == 250 * 3 + 6
+
+-- A cast's result and a suffixed literal convert as a variable of their type does; `?:` gives
+-- its arms' common type, which converts as an operator's result does.
+int64_t others_widened(int8_t c, uint8_t m, bool ok) {
+  int64_t a = (uint32_t)c;
+  int64_t b = 7u;
+  int64_t d = ok ? m : 4000000000u;
+  uint8_t e = (int32_t)300;
+  return a + b + d + e;
+}
+#guard others_widened (-1) 200 true == 4294967295 + 7 + 200 + 44
+
+const uint8_t WIDE_BYTE = 200;
+const int32_t WIDE_INT = WIDE_BYTE;
+static int64_t wide_static = 0;
+int64_t static_widened(uint32_t u) {
+  wide_static = u;
+  return wide_static + WIDE_INT;
+}
+#guard static_widened 0 4000000000 == (4000000000 + 200, 4000000000)
+
+enum wide_e { WIDE_A, WIDE_B = 7 };
+int64_t enum_variable_widened(enum wide_e e) {
+  int64_t n = e;
+  uint32_t u = e;
+  return n + u;
+}
+#guard enum_variable_widened WIDE_B == 14
+
 /-! ## Statements -/
 
 int32_t dangling_else(int32_t x) {
@@ -1296,12 +1429,88 @@ int8_t long_hex_escape_sized(void) {
   return s[0];
 }
 
--- A variable of enum type converts no more than any variable does, though C converts it.
-/-- error: `g` is an enum variable, a `uint32_t`, and a variable does not convert where it is stored: cast it, `(int32_t)g` -/
+-- A variable of enum type converts by its enum's type, as any variable does: an `int32_t` does not
+-- hold every `unsigned int`.
+/-- error: C converts this `uint32_t` to `int32_t`, which changes some of its values: cast it, `(int32_t)g` -/
 #guard_msgs in
 int32_t enum_variable_to_int(enum grows g) {
   int32_t n = g;
   return n;
+}
+
+-- Stored where C would change some of its values, a value needs a cast: an `int32_t` to a
+-- `uint32_t`, a wider integer to a narrower one, an `int32_t` to a `float`, a `double` to a `float`.
+/-- error: C converts this `int32_t` to `uint32_t`, which changes some of its values: cast it, `(uint32_t)i` -/
+#guard_msgs in
+uint32_t store_signed(int32_t i) {
+  uint32_t u = i;
+  return u;
+}
+
+/-- error: C converts this `int64_t` to `int32_t`, which changes some of its values: cast it, `(int32_t)n` -/
+#guard_msgs in
+int32_t pass_narrower(int64_t n) {
+  return int_of(n);
+}
+
+/-- error: C converts this `int32_t` to `float`, which changes some of its values: cast it, `(float)(...)` -/
+#guard_msgs in
+float return_inexact(int32_t *p) {
+  return *p;
+}
+
+/-- error: C converts this `double` to `float`, which changes some of its values: cast it, `(float)(...)` -/
+#guard_msgs in
+void assign_narrower(struct widened *s, float f) {
+  f = s->d;
+}
+
+/-- error: C converts this `uint8_t` to a 3-bit `uint32_t` bit field, which changes some of its values: cast it, `(uint32_t)m` -/
+#guard_msgs in
+void store_to_bit_field(struct widened *s, uint8_t m) {
+  s->low = m;
+}
+
+-- A pointer does not convert, and neither does a variable passed by `&`: the callee would write an
+-- `int32_t` where the variable holds a `uint8_t`.
+/--
+error: Type mismatch
+  q
+has type
+  Option uint8_t
+but is expected to have type
+  Option int32_t
+-/
+#guard_msgs in
+int32_t pointer_to_wider(uint8_t *q) {
+  int32_t *p = q;
+  return *p;
+}
+
+void set_int(int32_t *p) {
+  *p = 4;
+}
+
+/--
+error: Type mismatch
+  part✝
+has type
+  uint8_t
+but is expected to have type
+  int32_t
+---
+error: Type mismatch
+  r✝.snd
+has type
+  int32_t
+but is expected to have type
+  uint8_t
+-/
+#guard_msgs in
+int32_t address_of_narrower(void) {
+  uint8_t m = 1;
+  set_int(&m);
+  return m;
 }
 
 /-- error: falling through to the next case is not supported; end the case with `break` -/
