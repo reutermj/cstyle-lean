@@ -68,7 +68,7 @@ and depend on `@cstyle_lean//:CStyle`.
 |---|---|
 | `uint8_t` … `uint64_t`, `int8_t` … `int64_t`, `size_t`, `ssize_t`, `float`, `double`, `bool`, `void` | `UInt8` … `Int64`, `USize`, `ISize`, `Float32`, `Float`, `Bool`, `Unit`. Except `bool`, the C names are abbreviations, so they show up as `uint32_t` in signatures and proof goals. |
 | `char`, `short`, `int`, `long`, `long long`, with `signed` or `unsigned` | The fixed-width type of their size on x86-64 and ARM64 Linux and macOS: `int` is `int32_t`, `long` and `long long` are `int64_t`, `unsigned short` is `uint16_t`. `char` is `int8_t`. |
-| Literals: `42`, `0xff`, `1.5`, `'a'`, suffixes `1u`, `10UL`, `1LL`, `1.5f` | A literal without a suffix takes its type from where it is used. With one it has the suffix's type: `u` is `uint32_t`, `l` and `ll` are `int64_t`, `ul` and `ull` are `uint64_t`, `f` is `float`. `'a'` is the number 97. |
+| Literals: `42`, `0xff`, `1.5`, `'a'`, suffixes `1u`, `10UL`, `1LL`, `1.5f` | A literal without a suffix has C's type in an expression: `int`, then `long`, by its value (a hex one also `unsigned int` and `unsigned long`), and `1.5` is a `double`, so `1 / 2` is 0. Standing alone, as an initializer, an argument or a returned value, it converts to the type expected. With a suffix it has the suffix's type: `u` is `uint32_t`, `l` and `ll` are `int64_t`, `ul` and `ull` are `uint64_t`, `f` is `float`. `'a'` is the number 97. |
 | Functions | `def`, with the body in `Id.run do`. `static` makes the function `private`; `inline` adds `@[inline]`. A function calling itself is a `def` when CStyle can prove its recursion ends (`c_decreasing`: down a list or tree through `p->next` after `p` was found not `NULL`, or on a smaller integer, as `fib(n - 1)` after `n < 2` was ruled out), which proofs unfold; otherwise a `partial def`, which they cannot. Functions calling each other, declared with a prototype `bool f(uint32_t n);` first, are `partial def`s declared together in a `mutual` block once all of them are defined. A prototype that nothing calls may stay undefined, as in C; one that a function calls must be defined in the same file, or the end of the file is an error naming it and the functions waiting for it. |
 | `extern T f(...);`, `extern T f(...) { ... }` | As in C, the prototype or the function without `extern`. An `extern` variable is an error. |
 | Model parameters, `f<M *m>(...)`, and `export`, `extern` | With `open CStyle.Ext.Api`: a function taking the model first, with its C prototype recorded; see [Model parameters](#model-parameters). |
@@ -92,7 +92,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | Arrays: `T a[N];`, `T a[N] = {…};`, parameters `T a[]` | `Array T`. Reading out of bounds logs a panic and yields `0`; writing out of bounds does nothing. |
 | String literals: `"hello"`, `char s[] = "hi";`, `char name[8] = "bob";`, `strlen(s)` | A `char` array of the UTF-8 bytes and a terminating zero, of the element type the context expects (`uint8_t` too). A declared size pads with zeros. A `T a[]` parameter takes a literal. `strlen` counts the elements before the first zero. |
 | `(T)x` casts | Truncation and extension follow C's rules for integers. Converting a float to an integer saturates. |
-| Expressions | C's operators and precedence. A condition can be an integer, which is true when nonzero. |
+| Expressions | C's operators and precedence, and C's types: an operand narrower than `int` is promoted to `int`, and operands of different types convert to a common type, so `uint8_t a = 200, b = 56; a + b` is 256. A condition can be an integer, which is true when nonzero. |
 
 ## Structs
 
@@ -740,9 +740,13 @@ C's meaning, what it rejects, the choices it makes where C leaves one, and the k
   Arrays are passed by reference, as in C; one passed on to another call counts as written.
 - **Pure functions.** There is no I/O and no global mutable state: a
   [static variable](#static-variables) is a parameter the module's functions pass along unseen.
-- **No implicit conversions.** Mixing `uint32_t` and `uint64_t` needs a cast.
-- **Defined overflow.** Every integer operation wraps, including signed ones, and division by
-  zero gives 0.
+- **Implicit conversions only where they keep the value.** Operands convert to their common type
+  as in C, and a result to the type it is stored to, but where C's conversion would change a
+  value, `int32_t` compared with `uint32_t` or an `int32_t` result stored to a `uint32_t`, a cast
+  is needed. A variable stored to another type needs one too. See
+  [docs/core.md](docs/core.md#expressions).
+- **Defined overflow.** Every integer operation wraps, including signed ones, division by zero
+  gives 0, and remainder by zero gives the dividend.
 - **Comments are Lean's** `--` and `/- -/`. As a result `x--` cannot be written; use `x -= 1`.
 - **`(x) - y`** is a subtraction when `x` is a variable and a cast of `-y` when `x` names a type,
   as in C; elaboration decides, since the parser cannot.
