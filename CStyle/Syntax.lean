@@ -466,8 +466,9 @@ the compiler represents as the unsigned type: a constant, where `(n : Int32)` wo
 syntax (name := cIntLit) "c_ilit%" ("-")? num : term
 
 @[term_elab cIntLit] meta def elabCIntLit : Lean.Elab.Term.TermElab := fun stx expected? => do
-  let neg := stx[1].getNumArgs > 0
   let n := stx[2].isNatLit?.getD 0
+  -- `-0` is the `int` 0, which converts to `0.0`, not `-0.0`.
+  let neg := stx[1].getNumArgs > 0 && n != 0
   -- A hex or binary literal that only an unsigned type holds is unsigned in C, and negating it
   -- gives an unsigned value: `-0x80000000` is 2147483648.
   let text := if stx[2][0].isAtom then stx[2][0].getAtomVal else ""
@@ -920,6 +921,9 @@ open Lean Elab Term Meta in
     if let some leaf := litLeaf? args[0]! then
       if let some t := target? then
         if (litTy leaf).toOption.all (fun lt => lt.float || lt.signed) then
+          -- An integer 0 negated is 0, which a floating type holds as `0.0`, not `-0.0`.
+          if !(litTy leaf).toOption.any (·.float) && litValue? leaf == some 0 then
+            return ← elabTermEnsuringType leaf t.ty
           return ← elabTermEnsuringType (← `(-$(⟨leaf⟩))) t.ty
   if let some t := target? then
     if !t.float && t.bits < 32 then

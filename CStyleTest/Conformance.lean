@@ -414,6 +414,39 @@ uint64_t negated_signed_paren(void) {
 #guard negated_unsigned_byte == 1
 #guard negated_signed_paren == 18446744073709551611
 
+-- `-0` is the `int` 0, which converts to `0.0`: dividing by it gives +infinity. `-0.0` is
+-- negative zero.
+double negated_int_zero(void) {
+  double d = -0;
+  return 1.0 / d;
+}
+double negated_int_zero_paren(void) {
+  double d = -(0);
+  return 1.0 / d;
+}
+double negated_int_zero_twice(void) {
+  double d = -(-0);
+  return 1.0 / d;
+}
+double negated_int_zero_arm(double u) {
+  double d = (u > 1.0) ? (-0) : u;
+  return 1.0 / d;
+}
+float negated_int_zero_float(void) {
+  float f = -0;
+  return 1.0f / f;
+}
+double negated_double_zero(void) {
+  double d = -0.0;
+  return 1.0 / d;
+}
+#guard negated_int_zero == Float.inf
+#guard negated_int_zero_paren == Float.inf
+#guard negated_int_zero_twice == Float.inf
+#guard negated_int_zero_arm 2.0 == Float.inf
+#guard negated_int_zero_float == Float32.inf
+#guard negated_double_zero == -Float.inf
+
 -- 256 is an `int`, which no `uint8_t` equals.
 bool literal_int(void) {
   uint8_t x = 0;
