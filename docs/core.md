@@ -101,7 +101,7 @@ names a type, as in C.
 | `=`, `+=` and the other compound assignments | Statements | Same. As expressions (`a = b = 0`, `while ((c = f()))`): restriction |
 | `x++`, `++x` | An error | Restriction, since `--` cannot be supported (see [Lexical](#lexical)); write `x += 1` |
 | `x--`, `--x` | See [Lexical](#lexical) | |
-| `&v` | Only as an argument of a call | Restriction |
+| `&v` | Only as an argument of a call, `f(&x)`, `f((&x))` or `f(&(x))`, also of a call that is another call's argument, `f(&x, g(&y))` | Restriction |
 | `*p`, `p->x`, `p[i]` | See [Pointers](#pointers) | |
 | `sizeof(T)` | `T`'s C size, a `size_t` | Same. `sizeof x`, `sizeof(expr)`: restriction |
 | `(T)x` | See [Conversions](#conversions) | |
@@ -109,6 +109,7 @@ names a type, as in C.
 | Comma operator, unary `+`, `_Generic`, `alignof` | Not accepted | Restriction |
 | `==`, `!=` on structs | **Compared member by member** | **Bug**: C rejects comparing structs |
 | `f(&x, &x)`, `g(xs, xs)`, `f(&s, &s.x)`, `f(&s, s.v)`, `f(&u.a, &u.b)` for a union `u`: one object reached by two pointer or array arguments | One object | Same where `f` writes through neither. Where it writes through either, an error: restriction, since each is passed as its own value. Elements at two different literal indices, `&xs[0]` and `&xs[1]`, or at one variable plus two different literals, `&xs[i]` and `&xs[i + 1]`, are two objects; at other indexes, `&xs[i]` and `&xs[j]`, they may be one, an error |
+| `f(&x) + g(&x)`, `h(f(&x), g(&x))`: two calls in one expression passed one object, where either writes through it | The calls in an order C leaves open | An error: restriction. The same object passed to a call and to a call in its arguments, `f(&x, g(&x))`, is not one, since C makes the inner call first |
 
 ## Conversions
 
@@ -222,7 +223,7 @@ Unspecified in C, fixed here:
 
 | C leaves unspecified | The core |
 |---|---|
-| The order of a call's arguments | Every argument is computed before the call, so `f(&x, x)` passes `x`'s value before `f` writes it, as in C; the order among them cannot be seen, since an argument cannot write |
+| The order of a call's arguments | Every argument is computed before the call, so `f(&x, x)` passes `x`'s value before `f` writes it, as in C. An argument's own calls that write through a pointer are made before the other arguments read the variable, as in the rest of an expression (below): `f(x, g(&x))` passes `x`'s value after `g` |
 | Whether a call is made before or after the rest of the expression it is in reads a variable the call writes through a pointer, `x * 1000 + f(&x, 1)` or `x += f(&x, 1)` | The call first, then the rest reads the variable's new value. GCC and Clang read it first in `x * 1000 + f(&x, 1)`; for `x = x + f(&x, 1)`, GCC calls first and Clang reads first |
 
 ### Undecided: indexes out of bounds
