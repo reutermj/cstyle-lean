@@ -2532,7 +2532,12 @@ meta partial def pathBase (base : Term) (steps : List Step) : TermElabM (Term ×
 
 @[term_elab cUpdate] meta def elabCUpdate : TermElab := fun stx _ => do
   let (base, steps) ← pathBase ⟨stx[1]⟩ (stx[2].getArgs.map parseStep).toList
-  elabPathUpdate (← elabTerm base none) steps ⟨stx[4]⟩
+  let e ← elabPathUpdate (← elabTerm base none) steps ⟨stx[4]⟩
+  -- The value bound before the assignment (`let rhs := ...`) waits for the type its use here
+  -- gives it. Resumed now rather than at the end of the function: until then each later
+  -- statement's binding would close over it, which grows with every statement.
+  synthesizeSyntheticMVars (postpone := .yes)
+  return e
 
 end CStyle
 
