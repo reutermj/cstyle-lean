@@ -50,6 +50,7 @@ follows.
 | `'a'` | Its code, 97, an `int` | Same |
 | Escapes `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\x41` | As C | Same |
 | `\x80` to `\xff` | One byte: `'\xff'` is -1, the value of a signed `char`, and `"\xff"` is one byte, `ff` | Same where `char` is signed (see [GCC and Clang](#gcc-and-clang)) |
+| A `\x` escape followed by another hex digit, `"\x414"` | An error | Restriction: C reads every hex digit after `\x` (`"\x414"` is one escape, which Clang rejects and GCC truncates to `\x14`), where Lean reads two. Write the next character as an escape too, `"\x41\x34"` |
 | Escapes `\0`, octal `\101`, `\a`, `\b`, `\f`, `\v`, `\?` | Not accepted (Lean's escapes) | Restriction |
 | `'é'`, `'\u00e9'` | An error: the character does not fit a `char` | Restriction, as Clang: C leaves a character constant outside one byte to the implementation, and GCC gives 50089 with a warning |
 | Multi-character constants, `'ab'` | Not accepted | Restriction |

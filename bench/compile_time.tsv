@@ -101,7 +101,7 @@ CStyleTest/ClaimApi/Implementation.lean	8.712
 CStyleTest/ClaimApi/Proofs.lean	15.159
 CStyleTest/ClaimApi/Properties.lean	3.505
 CStyleTest/ClaimApi/Spec.lean	5.866
-CStyleTest/Conformance.lean	8.277
+CStyleTest/Conformance.lean	17.27
 CStyleTest/Everyday.lean	34.256
 CStyleTest/ExtApi.lean	3.144
 CStyleTest/ExtLean.lean	3.917

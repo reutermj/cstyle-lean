@@ -997,31 +997,42 @@ syntax (name := cCase) "c_case%" term:max term:max : term
   Lean.Elab.Term.elabTerm (← `(c_arith% "==" $s $(⟨label⟩))) expected?
 
 /-- The bytes a string literal stores, as in C: a `\x` escape is that one byte, and any other
-character its UTF-8 bytes. Lean's own decoding reads `\xff` as the character U+00FF, two bytes. -/
-meta partial def strLitBytes (stx : Syntax) : Option (List UInt8) := do
-  let raw ← stx.isLit? strLitKind
+character its UTF-8 bytes. Lean's own decoding reads `\xff` as the character U+00FF, two bytes.
+The error is a message for a literal C would read otherwise. -/
+meta partial def strLitBytes (stx : Syntax) : Except String (List UInt8) := do
+  let some raw := stx.isLit? strLitKind | throw "bad string literal"
   -- A raw string, `r"..."`, has no escapes.
-  if raw.startsWith "r" then return (← Syntax.decodeStrLit raw).toUTF8.toList
+  if raw.startsWith "r" then
+    let some s := Syntax.decodeStrLit raw | throw "bad string literal"
+    return s.toUTF8.toList
   let hex (c : Char) : Option Nat :=
     if c.isDigit then some (c.toNat - '0'.toNat)
     else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
     else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
     else none
   let utf8 (c : Char) := c.toString.toUTF8.toList
-  let rec go : List Char → Option (List UInt8)
-    | [] | ['"'] => some []
+  let bad : Except String (List UInt8) := throw "bad string literal"
+  let rec go : List Char → Except String (List UInt8)
+    | [] | ['"'] => return []
     | '\\' :: 'x' :: h₁ :: h₂ :: cs => do
-      return (16 * (← hex h₁) + (← hex h₂)).toUInt8 :: (← go cs)
+      let (some d₁, some d₂) := (hex h₁, hex h₂) | bad
+      -- C reads every hex digit that follows `\x` as part of the escape; Lean reads two.
+      if let c :: _ := cs then
+        if (hex c).isSome then
+          throw s!"C reads every hex digit after `\\x` as part of the escape, so `\\x{h₁}{h₂}{c}` is \
+            one escape, not `\\x{h₁}{h₂}` and `{c}`: write the next character as an escape too, \
+            `\\x{h₁}{h₂}\\x{(Nat.toDigits 16 c.toNat).asString}`"
+      return (16 * d₁ + d₂).toUInt8 :: (← go cs)
     | '\\' :: 'u' :: h₁ :: h₂ :: h₃ :: h₄ :: cs => do
-      let n := 16 * (16 * (16 * (← hex h₁) + (← hex h₂)) + (← hex h₃)) + (← hex h₄)
-      return utf8 (Char.ofNat n) ++ (← go cs)
+      let (some d₁, some d₂, some d₃, some d₄) := (hex h₁, hex h₂, hex h₃, hex h₄) | bad
+      return utf8 (Char.ofNat (16 * (16 * (16 * d₁ + d₂) + d₃) + d₄)) ++ (← go cs)
     | '\\' :: c :: cs =>
       if c.isWhitespace then go (cs.dropWhile Char.isWhitespace)  -- a string gap
       else do
-        let e ← match c with
+        let some e := (match c with
           | 'n' => some '\n' | 't' => some '\t' | 'r' => some '\r'
           | '\\' => some '\\' | '"' => some '"' | '\'' => some '\''
-          | _ => none
+          | _ => none) | bad
         return utf8 e ++ (← go cs)
     | c :: cs => return utf8 c ++ (← go cs)
   go (raw.toList.drop 1)
@@ -1042,7 +1053,9 @@ the context expects, `char` (`int8_t`) when it expects none. -/
 syntax (name := cStr) "c_str%" str : term
 
 @[term_elab cStr] meta def elabCStr : Lean.Elab.Term.TermElab := fun stx expected? => do
-  let some bytes := strLitBytes stx[1] | Lean.Elab.throwUnsupportedSyntax
+  let bytes ← match strLitBytes stx[1] with
+    | .ok bytes => pure bytes
+    | .error msg => throwErrorAt stx[1] msg
   Lean.Elab.Term.tryPostponeIfHasMVars? expected? |> discard
   let elem ← match expected? with
     | some e =>
@@ -2036,7 +2049,7 @@ structure Ctx where
 meta def stringArrayLength? (init : Option Syntax) : Option Nat := do
   let i ← init
   guard (i.isOfKind ``eStr)
-  return (← strLitBytes i[0]).length + 1
+  return (← (strLitBytes i[0]).toOption).length + 1
 
 /-- A step of the path to the object an argument reaches. -/
 inductive PathStep where
