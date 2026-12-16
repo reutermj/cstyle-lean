@@ -171,9 +171,10 @@ def call(i, t):
   def helper_call(vs, nested):
     """A call of the helper whose values read `vs`, one of them perhaps a call of the helper too,
     made before the others are computed: they read none of what it writes, whose order against
-    the call C leaves open."""
+    the call C leaves open. Returns the call and every object it, or the call in it, writes."""
     chosen = random.sample(targets, np)
     args = {f'p{k}': address(chosen[k]) for k in range(np)}
+    written = []
     if nested:
       inner, written = helper_call(vs, False)
       vs = [v for v in vs if v not in written]
@@ -181,11 +182,13 @@ def call(i, t):
     vals += [value(vs) for _ in range(nv - len(vals))]
     random.shuffle(vals)
     args.update({f'v{k}': vals[k] for k in range(nv)})
-    return f'f{i}_h({", ".join(args[pn] for _, pn in hparams)})', chosen
-  callexpr, _ = helper_call(vs, random.random() < .3)
+    return f'f{i}_h({", ".join(args[pn] for _, pn in hparams)})', chosen + written
+  callexpr, written = helper_call(vs, random.random() < .3)
+  # The other operand of `>` reads none of what the call writes either.
+  unwritten = [v for v in vs if v not in written]
   stmt = random.choice([f'{t} r = {callexpr};',
                         f'{t} r = 0; r = {callexpr};',
-                        f'{t} r = 0; if ({callexpr} > {value(vs)}) {{ r = 1; }}'])
+                        f'{t} r = 0; if ({callexpr} > {value(unwritten)}) {{ r = 1; }}'])
   body = (f'{t} x = px; {t} y = py; {t} z = pz; {t} a[3] = {{ px, py, 7 }}; '
           f'struct S{i} s = {{ py, pz }}; struct S{i} *h = malloc(sizeof(struct S{i})); '
           f'h->m = pz; h->n = px; {stmt} return ' +
