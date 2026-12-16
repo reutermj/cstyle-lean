@@ -77,6 +77,14 @@ u32 mixed(u32 x, u32 y, u32 z) { return (x) - y * z; }
 i32 typed(u32 y) { return (i32) - (i32)y * 2; }
 #guard typed 3 == -6
 
+-- `(s.b.x) & s.b.y` is a bitwise and of two members, here and as a call's argument.
+i32 masked(i32 v) { return v; }
+i32 member_and(Segment s) { return ((s.b.x) & s.b.y) + masked((s.a.x) & s.a.y); }
+#guard member_and c!((Segment){ .a = (Vec2){ .x = 6, .y = 3 }, .b = (Vec2){ .x = 12, .y = 10 } }) == 10
+-- Where `x` names a type, `(x) - y * z` stays a cast of `-y` times `z`.
+i32 typed_product(i32 y, i32 z) { return (i32) - y * z + (i32)((u32) - (u32)y * (u32)z); }
+#guard typed_product 3 4 == -24
+
 /-- Generated lemmas and extensionality work through typedefs, including nested ones. -/
 theorem shift_b (s : Segment) : (shift s).b = s.b := by simp [shift]
 

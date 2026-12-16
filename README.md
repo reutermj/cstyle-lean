@@ -778,8 +778,8 @@ C's meaning, what it rejects, the choices it makes where C leaves one, and the k
 - **Comments are Lean's** `--` and `/- -/`. As a result there is no `--`, and so no `++` either:
   write `x += 1` and `x -= 1`. Each is an error saying so, including `--x;` alone on a line, which
   Lean would otherwise skip as a comment.
-- **`(x) - y`** is a subtraction when `x` is a variable and a cast of `-y` when `x` names a type,
-  as in C; elaboration decides, since the parser cannot.
+- **`(x) - y`**, `(x) & y` and `(x) * y` are binary operators when `x` is a variable and casts of
+  `-y`, `&y` and `*y` when `x` names a type, as in C; elaboration decides, since the parser cannot.
 - **`a < b > (c)`**, where `CStyle.Ext.Api` is open, is a call passing the model argument `b`
   ([Model parameters](#model-parameters)); C's comparisons need parentheses, `(a < b) > (c)`.
   Elsewhere it is C's two comparisons.

@@ -82,8 +82,8 @@ follows.
 
 Every operator has C's precedence and associativity: `a << 1 + 1` is `a << 2`, `a & b | c` is
 `(a & b) | c`, `a ? b : c ? d : e` nests to the right, `if (x) if (y) s; else t;` gives the `else`
-to the inner `if`. `(x) - y` is a subtraction when `x` is a variable and a cast of `-y` when `x`
-names a type, as in C.
+to the inner `if`. `(x) - y`, `(x) & y` and `(x) * y` are binary operators when `x` is a variable
+and casts of `-y`, `&y` and `*y` when `x` names a type, as in C.
 
 | C | Core | Status |
 |---|---|---|
