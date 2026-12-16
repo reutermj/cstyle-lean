@@ -906,11 +906,13 @@ open Lean Elab Term Meta in
         else
           let t := a.promoted.common b.promoted
           -- A comparison of operands of one type, or with a literal that type holds, gives the
-          -- same answer in that type as promoted.
+          -- same answer in that type as promoted. Not where C converts the operand to the
+          -- literal's type and changes it: `-0xFFFFFFFF` is the `unsigned int` 1, which an
+          -- `int32_t` holds, but C compares `x` as an `unsigned int`.
           let same (v l : ArithOperand) : Bool := v.lit?.isNone && !v.ty.float &&
             match l.lit? with
             | none => l.ty.name == v.ty.name
-            | some leaf => (litValue? leaf).any v.ty.holds
+            | some leaf => (litValue? leaf).any v.ty.holds && v.range.fitsIn t
           let t := if comparisonOps.contains op && (same a b || same b a) then
               if a.lit?.isNone then a.ty else b.ty
             else t
