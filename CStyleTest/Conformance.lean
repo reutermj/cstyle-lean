@@ -760,6 +760,7 @@ void status_members(struct outer_s *p) {
 }
 void status_arrow(struct outer_s *p) {
   p->m = STATUS_BAD;
+  p->in.m = STATUS_BAD;
 }
 void status_out2(int32_t **out) {
   **out = STATUS_BAD;
@@ -773,13 +774,14 @@ int32_t enumerators_through(void) {
   status_arrow(&q);
   struct outer_s xs[2];
   xs[1].m = STATUS_BAD;
+  xs[1].in.m = STATUS_BAD;
   struct outer_s w;
   w.in.m = STATUS_BAD;
   w.a[0] = STATUS_BAD;
   int32_t r = (STATUS_BAD);
-  return x + o.m + o.a[1] + q.m + xs[1].m + w.in.m + w.a[0] + r;
+  return x + o.m + o.a[1] + q.m + q.in.m + xs[1].m + xs[1].in.m + w.in.m + w.a[0] + r;
 }
-#guard enumerators_through == 5 + 10 + 5 + 15 + 5
+#guard enumerators_through == 5 + 10 + 10 + 20 + 5
 
 static int32_t status_static = 0;
 static struct outer_s status_static_s;
