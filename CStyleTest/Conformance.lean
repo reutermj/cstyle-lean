@@ -1243,6 +1243,58 @@ int32_t address_in_parentheses(void) {
 }
 #guard address_in_parentheses == 234073
 
+/-! ## `const` views
+
+A `const T *` view sees the object it points to as C's does, where it is read: before a write to
+the object, in members the write left alone, or taken again after it. Reading it where a write
+since would be missed is an error, under "Valid C the core rejects". -/
+
+struct cell {
+  int32_t x;
+  int32_t y;
+  struct cell *next;
+};
+
+void set_cell_x(struct cell *c, int32_t v) {
+  c->x = v;
+}
+
+int32_t cell_x(const struct cell *c) {
+  return c->x;
+}
+
+int32_t view_around_writes(void) {
+  struct cell *p = malloc(sizeof(struct cell));
+  p->x = 1;
+  p->y = 2;
+  p->next = malloc(sizeof(struct cell));
+  const struct cell *v = p;
+  const struct cell *n = p->next;
+  int32_t before = v->x;
+  p->x = 5;
+  int32_t y = v->y + cell_x(p) + n->x;
+  v = p;
+  int32_t again = v->x;
+  set_cell_x(p, 6);
+  const struct cell *w = p;
+  return before * 1000 + y * 100 + again * 10 + w->x;
+}
+-- `v->x` is 1 before the write; the write leaves `p->y` and `n`'s object alone; `v` taken again
+-- sees 5, and `w`, taken after the call, 6.
+#guard view_around_writes == 1 * 1000 + 7 * 100 + 5 * 10 + 6
+
+int32_t view_of_old_member(void) {
+  struct cell *p = malloc(sizeof(struct cell));
+  p->next = malloc(sizeof(struct cell));
+  p->next->x = 3;
+  const struct cell *v = p->next;
+  p->next = malloc(sizeof(struct cell));
+  p->next->x = 4;
+  return v->x;
+}
+-- `v` points to the first `p->next`, which nothing writes after `p->next` points elsewhere.
+#guard view_of_old_member == 3
+
 /-! ## Choices the core makes where C leaves one
 
 Implementation-defined in C, made as Clang and GCC make them on the supported targets. -/
@@ -2024,4 +2076,99 @@ error: `via_callee` uses the static variable `tally`, so it cannot also be passe
 #guard_msgs in
 static int32_t static_and_pointer(void) {
   return set_tally_read_p(&tally) + via_callee(&tally);
+}
+
+-- A `const` view read after the object it points to was written, through the pointer it was taken
+-- from, a pointer that object moved to, a call, or a write at the end of a loop's body: C's view
+-- sees the write, and the core's, a copy, would not.
+/--
+error: `v->x` cannot be read here: `p->x = 5` at line 2092 changes what `v` points to, and `v`, taken before it, would still show the old value. Take the view again after it
+-/
+#guard_msgs in
+int32_t view_after_write(void) {
+  struct cell *p = malloc(sizeof(struct cell));
+  p->x = 1;
+  const struct cell *v = p;
+  p->x = 5;
+  return v->x;
+}
+
+int32_t write_a_read_b(struct cell *a, const struct cell *b) {
+  a->x = 2;
+  return b->x;
+}
+
+/--
+error: `v` cannot be read here: the call of `write_a_read_b` at line 2109 changes what `v` points to, and `v`, taken before it, would still show the old value. Take the view again after it
+-/
+#guard_msgs in
+int32_t view_beside_call(void) {
+  struct cell *p = malloc(sizeof(struct cell));
+  p->x = 1;
+  const struct cell *v = p;
+  return write_a_read_b(p, v);
+}
+
+/--
+error: `v->x` cannot be read here: the call of `set_cell_x` at line 2119 changes what `v` points to, and `v`, taken before it, would still show the old value. Take the view again after it
+-/
+#guard_msgs in
+int32_t view_after_call(void) {
+  struct cell *p = malloc(sizeof(struct cell));
+  const struct cell *v = p;
+  set_cell_x(p, 5);
+  return v->x;
+}
+
+/--
+error: `v->x` cannot be read here: `q->x = 5` at line 2131 changes what `v` points to, and `v`, taken before it, would still show the old value. Take the view again after it
+-/
+#guard_msgs in
+int32_t view_after_move(void) {
+  struct cell *p = malloc(sizeof(struct cell));
+  const struct cell *v = p;
+  struct cell *q = p;
+  q->x = 5;
+  return v->x;
+}
+
+/--
+error: `v->x` cannot be read here: `p->x = i + 1` at line 2145 changes what `v` points to, and `v`, taken before it, would still show the old value. Take the view again after it
+-/
+#guard_msgs in
+int32_t view_in_loop(void) {
+  struct cell *p = malloc(sizeof(struct cell));
+  const struct cell *v = p;
+  int32_t sum = 0;
+  for (int32_t i = 0; i < 3; i += 1) {
+    sum += v->x;
+    p->x = i + 1;
+  }
+  return sum;
+}
+
+-- Through a pointer in the object, and through a cursor, which may point to any object below.
+/--
+error: `v->next->x` cannot be read here: `p->next->x = 3` at line 2159 changes what `v` points to, and `v`, taken before it, would still show the old value. Take the view again after it
+-/
+#guard_msgs in
+int32_t view_of_next(void) {
+  struct cell *p = malloc(sizeof(struct cell));
+  p->next = malloc(sizeof(struct cell));
+  const struct cell *v = p;
+  p->next->x = 3;
+  return v->x + v->next->x;
+}
+
+/--
+error: `c->x` cannot be read here: `p->next->x = 7` at line 2172 changes what `c` points to, and `c`, taken before it, would still show the old value. Take the view again after it
+-/
+#guard_msgs in
+int32_t cursor_after_write(void) {
+  struct cell *p = malloc(sizeof(struct cell));
+  p->next = malloc(sizeof(struct cell));
+  const struct cell *c = p;
+  while (c->next != NULL) c = c->next;
+  p->next->x = 7;
+  return c->x;
 }

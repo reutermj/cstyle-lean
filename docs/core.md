@@ -183,14 +183,14 @@ is a heap object or `NULL`, freed when its last reference goes. In summary:
   `free` or `realloc`; `&` only on a call's argument; `T **` only as a parameter; assigning a
   pointer moves it, and using the moved-from variable is an error; two arguments of a call that
   reach one object, `f(&x, &x)` or a `static` variable `g` passed as `&g` to a function that also
-  uses `g`, where the function writes through either.
+  uses `g`, where the function writes through either; reading a `const T *` view after the
+  object it points to was written, through another pointer or by a call, where C's view would see
+  the write: take the view again after it.
 - **Same.** `malloc`/`calloc` of a `T` or of `n` of them, `p->x`, `*p`, `p[i]`, `p == NULL`, writes
   through a `T *p` or `T a[]` parameter seen by the caller, out-parameters `T **out`.
 - **Choices.** `malloc` returns zeroed memory (reading uninitialized memory is undefined in C) and
   never `NULL` (allocation failure aborts). A handle is an integer identity with `NULL` as 0.
 - **Choices** where C is undefined: a read through `NULL` gives zero and a write does nothing.
-- **Known differences**, bugs listed below: a `const T *` view is a snapshot, so a write to the
-  object after the view was taken is not seen through it.
 
 ## Choices
 
@@ -334,7 +334,6 @@ fixed separately; `Conformance.lean` gains a test as each is fixed.
 | Code | Core | C |
 |---|---|---|
 | `return 010;` | 10 | 8: octal |
-| `const struct P *v = p; p->x = 5;` then `v->x` | The old value: the view is a snapshot | 5 |
 | `struct P p, q; p == q` | Compares members | Error |
 | `int a[2], b[2]; a = b;` | Copies | Error |
 | `uint32_t a[2] = {1, 2, 3};`, `char s[1] = "hi";` | Extra elements dropped | Error |
