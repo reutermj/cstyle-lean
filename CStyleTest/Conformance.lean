@@ -728,7 +728,15 @@ int32_t pre_increment_step(int32_t n) {
   return s;
 }
 
--- Without the error, Lean would skip the decrement as a comment and return `x` unchanged.
+-- A space after `--` makes an ordinary comment.
+int32_t spaced_comment(int32_t x) {
+  -- x stays as it is, and x--; here is part of the comment
+  --TODO: none
+  return x;
+}
+#guard spaced_comment 1 == 1
+
+-- `--x;` parses, as nothing: without the error, the function would return `x` unchanged.
 /-- error: `--` starts a Lean comment, so this is not a decrement: write `x -= 1` -/
 #guard_msgs in
 int32_t pre_decrement(int32_t x) {
@@ -743,48 +751,62 @@ int32_t pre_decrement_member(struct point *p) {
   return p->x;
 }
 
--- A space after `--` makes an ordinary comment.
-int32_t spaced_comment(int32_t x) {
-  -- x stays as it is
-  --TODO: none
-  return x;
-}
-#guard spaced_comment 1 == 1
-
-/-- The error parsing the C declaration `src`, or `"parsed"`. -/
-meta def parseError (src : String) : Lean.Elab.Command.CommandElabM String := do
-  match Lean.Parser.runParserCategory (← Lean.getEnv) `command src with
-  | .ok _ => return "parsed"
-  | .error e => return e
-
--- `x--;` and `for (...; i--)` fail to parse, the rest of the line being a comment, with the same
--- error.
-/--
-info: "<input>:2:3: `--` starts a Lean comment, so this is not a decrement: write `x -= 1`"
--/
+-- `x--;` followed by `y = x;` parses as `x y = x;`, a declaration of `y` of type `x`.
+/-- error: `--` starts a Lean comment, so this is not a decrement: write `x -= 1` -/
 #guard_msgs in
-#eval parseError "int32_t post_decrement(int32_t x) {
+int32_t post_decrement_then_assign(int32_t x) {
+  int32_t y = 0;
   x--;
-  return x;
-}"
+  y = x;
+  return y;
+}
 
+/-- The error parsing each C declaration in `srcs`, or `parsed`. -/
+meta def parseErrors (srcs : List String) : Lean.Elab.Command.CommandElabM Unit := do
+  for src in srcs do
+    match Lean.Parser.runParserCategory (← Lean.getEnv) `command src with
+    | .ok _ => Lean.logInfo "parsed"
+    | .error e => Lean.logInfo e
+
+-- A decrement is an error wherever it is, at its `--`. Lean reads the rest of the line as a
+-- comment, so without the check `--x;` would compile to nothing, and the others would fail to
+-- parse further on, or as `{ x--; }`, parse as something else.
 /--
-info: "<input>:2:30: `--` starts a Lean comment, so this is not a decrement: write `i -= 1`"
+info: <input>:2:3: `--` starts a Lean comment, so this is not a decrement: write `x -= 1`
+---
+info: <input>:2:30: `--` starts a Lean comment, so this is not a decrement: write `i -= 1`
+---
+info: <input>:2:29: `--` starts a Lean comment, so this is not a decrement: write `i -= 1`
+---
+info: <input>:2:19: `--` starts a Lean comment, so this is not a decrement: write `x -= 1`
+---
+info: <input>:3:5: `--` starts a Lean comment, so this is not a decrement: write `x -= 1`
+---
+info: <input>:2:16: `--` starts a Lean comment, so this is not a decrement: write `x -= 1`
+---
+info: <input>:2:14: `--` starts a Lean comment, so this is not a decrement: write `x -= 1`
+---
+info: <input>:2:10: `--` starts a Lean comment, so this is not a decrement: write `x -= 1`
+---
+info: <input>:2:9: `--` starts a Lean comment, so this is not a decrement: write `x -= 1`
+---
+info: <input>:2:7: `--` starts a Lean comment, so this is not a decrement: write `x -= 1`
+---
+info: <input>:2:15: `--` starts a Lean comment, so this is not a decrement: write `x -= 1`
 -/
 #guard_msgs in
-#eval parseError "int32_t down(int32_t n) {
-  for (int32_t i = n; i > 0; i--) n += 1;
-  return n;
-}"
-
-/--
-info: "<input>:2:29: `--` starts a Lean comment, so this is not a decrement: write `i -= 1`"
--/
-#guard_msgs in
-#eval parseError "int32_t down(int32_t n) {
-  for (int32_t i = n; i > 0; --i) n += 1;
-  return n;
-}"
+#eval parseErrors [
+  "int32_t f(int32_t x) {\n  x--;\n  return x;\n}",
+  "int32_t f(int32_t n) {\n  for (int32_t i = n; i > 0; i--) n += 1;\n  return n;\n}",
+  "int32_t f(int32_t n) {\n  for (int32_t i = n; i > 0; --i) n += 1;\n  return n;\n}",
+  "int32_t f(int32_t x) {\n  while (x > 0) { x--; }\n  return x;\n}",
+  "int32_t f(int32_t x) {\n  while (x > 0) {\n    x--;\n  }\n  return x;\n}",
+  "int32_t f(int32_t x) {\n  if (x > 0) { x--; }\n  return x;\n}",
+  "int32_t f(int32_t x) {\n  if (x > 0) x--;\n  return x;\n}",
+  "int32_t f(int32_t x) {\n  while (x--) { }\n  return x;\n}",
+  "int32_t f(int32_t x) {\n  while (--x) { }\n  return x;\n}",
+  "int32_t f(int32_t x) {\n  y = x--;\n  return y;\n}",
+  "int32_t f(int32_t x) {\n  int32_t y = x--;\n  return y;\n}"]
 
 /-- error: `extern` variables are not supported: a module's variables are its own, `static` -/
 #guard_msgs in
