@@ -43,9 +43,9 @@ follows.
 | `a<-b` | `<-` is a Lean token | Parse error: restriction; write `a < -b` |
 | Decimal and hex literals, `0x`/`0X` | As C | Same |
 | `0b101` | 5 | Same (C23) |
-| Octal literals, `010` | **Decimal, 10** | **Bug**: C reads 8 |
+| Octal literals, `010` | 8, as C; `08` is an error, as in C | Same |
 | Suffixes `u`, `l`, `ll`, `ul`, `ull`, `f`, any case | `u` is `uint32_t`, `l`/`ll` `int64_t`, `ul`/`ull` `uint64_t`, `f` `float` | Same |
-| Unsuffixed integer and float literals | C's type: `int`, then `long`, by the value; a hex or binary literal also `unsigned int` and `unsigned long`; `1.5` is a `double`. So `1 / 2` is 0, and `0xFFFFFFFF + 1` is 0. A literal standing alone, `x = 300` or `f(1)`, converts to the type expected, as C converts it | Same. A decimal literal above `long`'s range in an expression is an error: restriction (write it in hex, or with `ull`) |
+| Unsuffixed integer and float literals | C's type: `int`, then `long`, by the value; a hex, binary or octal literal also `unsigned int` and `unsigned long`; `1.5` is a `double`. So `1 / 2` is 0, and `0xFFFFFFFF + 1` is 0. A literal standing alone, `x = 300` or `f(1)`, converts to the type expected, as C converts it | Same. A decimal literal above `long`'s range in an expression is an error: restriction (write it in hex, or with `ull`) |
 | `1.5`, `1e3`, `2.5E-1`, `1.` | As C | Same. `.5`, hex floats `0x1p3`: restriction |
 | `'a'` | Its code, 97, an `int` | Same |
 | Escapes `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\x41` | As C | Same |
@@ -333,7 +333,6 @@ fixed separately; `Conformance.lean` gains a test as each is fixed.
 
 | Code | Core | C |
 |---|---|---|
-| `return 010;` | 10 | 8: octal |
 | `const struct P *v = p; p->x = 5;` then `v->x` | The old value: the view is a snapshot | 5 |
 | `struct P p, q; p == q` | Compares members | Error |
 | `int a[2], b[2]; a = b;` | Copies | Error |

@@ -2041,6 +2041,8 @@ where
       | continue
     if (← liftTermElabM (incompleteType? (mkConst n))).isSome then
       throwErrorAt x "`{x.getId}` was declared incomplete, so pointers to it are handles: it cannot be given members"
+  -- Only a struct: the translator reports a bad literal in any other declaration.
+  let d ← if names.isEmpty then pure d else liftMacroM <| octalLits d
   if d.isOfKind ``dStruct then
     let packed ← liftMacroM <| packedAttr #[d[2], d[7]] #[d[0]]
     elabCStruct ⟨d[3]⟩ packed (d[5].getArgs.map parseField) (union := firstAtom? d[1] == some "union")

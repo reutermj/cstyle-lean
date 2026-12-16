@@ -541,6 +541,69 @@ int32_t utf8_string(void) {
 }
 #guard utf8_string == 0xc3 + 0xa9 + 0xc3 + 0xa9 + 0
 
+-- A leading `0` makes an integer literal octal.
+int32_t octal(void) {
+  return 010 + 0777 * 1000;
+}
+int32_t octal_negated(void) {
+  return -010 + 00 + 0;
+}
+uint64_t octal_suffixed(void) {
+  return 010u + 017ull * 100;
+}
+#guard octal == 8 + 511000
+#guard octal_negated == -8
+#guard octal_suffixed == 8 + 1500
+
+-- An octal literal's type is a hex literal's: `037777777777` is an `unsigned int`, so adding 1
+-- wraps, and `-020000000000` is 2147483648.
+uint64_t octal_unsigned(void) {
+  uint64_t x = 037777777777 + 1;
+  return x;
+}
+int64_t octal_negated_unsigned(void) {
+  return -020000000000;
+}
+#guard octal_unsigned == 0
+#guard octal_negated_unsigned == 2147483648
+
+-- As an index, a `case` label, an enumerator, a `const` and an array's length.
+enum octal_e { octal_ten = 012 };
+const int32_t OCTAL_EIGHT = 010;
+struct octal_s { uint8_t b[010]; };
+int32_t octal_uses(int32_t k) {
+  int32_t a[011] = { 0 };
+  a[010] = 3;
+  switch (k) {
+    case 010: return a[8] + octal_ten + OCTAL_EIGHT + (int32_t)sizeof(struct octal_s);
+    default: return 0;
+  }
+}
+#guard octal_uses 8 == 3 + 10 + 8 + 8
+#guard octal_uses 10 == 0
+
+-- As a bit field's width: 8 bits, which keep 300's low byte, 44.
+struct octal_bits { uint32_t b : 010; };
+uint32_t octal_bit_width(void) {
+  struct octal_bits s = { 0 };
+  s.b = 300 & 0xFF;
+  s.b += 300 - (300 & 0xFF);
+  return s.b;
+}
+#guard octal_bit_width == 44
+
+/-- error: `08` is octal in C, for its leading `0`, and `8` is not an octal digit: write `8` for the decimal number -/
+#guard_msgs in
+int32_t octal_bad_digit(void) {
+  return 08;
+}
+
+/-- error: `0129` is octal in C, for its leading `0`, and `9` is not an octal digit: write `129` for the decimal number -/
+#guard_msgs in
+uint32_t octal_bad_digit_suffixed(void) {
+  return 0129u;
+}
+
 /-! ## Conversions -/
 
 uint8_t narrow(uint32_t x) {
