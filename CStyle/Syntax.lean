@@ -505,11 +505,11 @@ narrower than `int`, which C computes in `int` and the store narrows. -/
 
 /-- `c_arith% "+" a b`: C's `a + b`, and so for every binary operator but `&&` and `||`;
 `c_arith% "-" a` and `c_arith% "~" a`: the unary operators. -/
-syntax (name := cArith) "c_arith%" str term:max (term:max)? : term
+syntax (name := cArith) "c_arith%" str term:max (term:max)? (" c_facts% " num)? : term
 
 /-- `c_cond% c a b`: C's `c ? a : b`, where `c` is a `Bool`. The arms convert to their common
 type, promoted, as a binary operator's operands do. -/
-syntax (name := cCond) "c_cond%" term:max term:max term:max : term
+syntax (name := cCond) "c_cond%" term:max term:max term:max (" c_facts% " num)? : term
 
 /-- An arithmetic type: its Lean type, and how C sees it. -/
 meta structure ArithTy where
@@ -611,9 +611,26 @@ meta def litValue? (leaf : Syntax) : Option Int :=
       | .error _ => some (-n)
   else leaf.isNatLit?.map fun n => (n : Int)
 
+/-- What the translator records on a `c_arith%` or `c_cond%` it builds, as `c_facts% n`: whether
+it is a constant (`isConstTerm`), whether every literal in it is an `int` (`intLiteralsOnly`), and
+whether it holds a floating literal (`hasFloatLeaf`). Each operator elaborated asks these of its
+operands, and walking them again at each operator of a long expression was quadratic. -/
+meta structure OpFacts where
+  const : Bool
+  ints : Bool
+  float : Bool
+
+/-- The facts recorded on `s`, if it is an operator the translator built. -/
+meta def opFacts? (s : Syntax) : Option OpFacts :=
+  if (s.isOfKind ``cArith || s.isOfKind ``cCond) && s[4].getNumArgs == 2 then
+    let n := s[4][1].isNatLit?.getD 0
+    some { const := n % 2 == 1, ints := n / 2 % 2 == 1, float := n / 4 % 2 == 1 }
+  else none
+
 /-- Whether `s` is a constant: literals, and operators and casts on them. -/
 meta partial def isConstTerm (s : Syntax) : Bool :=
   if (litLeaf? s).isSome then true
+  else if let some f := opFacts? s then f.const
   else match s.getKind with
     | ``Lean.Parser.Term.paren | ``Lean.Parser.Term.typeAscription => isConstTerm s[1]
     | ``cArith => isConstTerm s[2] && (s[3].getNumArgs == 0 || isConstTerm s[3][0])
@@ -676,15 +693,24 @@ meta def ArithOperand.promoted (o : ArithOperand) : ArithTy :=
 
 /-- Whether `s` holds a floating literal anywhere. -/
 meta partial def hasFloatLeaf (s : Syntax) : Bool :=
-  s.isOfKind ``cFloatLit || s.isOfKind scientificLitKind || s.getArgs.any hasFloatLeaf
+  if let some f := opFacts? s then f.float
+  else s.isOfKind ``cFloatLit || s.isOfKind scientificLitKind || s.getArgs.any hasFloatLeaf
 
 /-- Whether every literal in `s` is an `int` in C. -/
 meta partial def intLiteralsOnly (s : Syntax) : Bool :=
-  if s.isOfKind ``cIntLit || s.isOfKind numLitKind then
+  if let some f := opFacts? s then f.ints
+  else if s.isOfKind ``cIntLit || s.isOfKind numLitKind then
     match litTy s with
     | .ok t => t.name == ``Int32
     | .error _ => false
   else !(s.isOfKind ``cFloatLit || s.isOfKind scientificLitKind) && s.getArgs.all intLiteralsOnly
+
+/-- `op`, a `c_arith%` or `c_cond%` the translator built, with its facts recorded (see `OpFacts`). -/
+meta def withOpFacts (op : Term) : Term :=
+  let s := op.raw
+  let bit (b : Bool) := if b then 1 else 0
+  let n := bit (isConstTerm s) + 2 * bit (intLiteralsOnly s) + 4 * bit (hasFloatLeaf s)
+  ⟨s.setArg 4 (mkNullNode #[mkAtom "c_facts%", Syntax.mkNumLit (toString n)])⟩
 
 open Lean Elab Term Meta in
 /-- `e` converted to `t` (a cast where the types differ). -/
@@ -1501,7 +1527,7 @@ meta def binaryOp? (e : TSyntax `cexpr) : Option String :=
 meta def boolOps : List String := ["<", "<=", ">", ">=", "==", "!=", "&&", "||"]
 
 meta def transBinary (op : String) (a b : Term) : MacroM Term :=
-  `(c_arith% $(Syntax.mkStrLit op) $a $b)
+  return withOpFacts (← `(c_arith% $(Syntax.mkStrLit op) $a $b))
 
 meta def modifyName (field : Ident) : Ident :=
   mkIdentFrom field (.mkSimple s!"modify_{field.getId}")
@@ -1693,12 +1719,12 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     `((CCast.cast $(← transExpr ⟨raw[5]⟩) : $ty))
   | ``eNeg =>
     if raw[1].isOfKind ``eNum then `(c_ilit% - $(⟨raw[1][0]⟩):num)
-    else withRef raw `(c_arith% "-" $(← transExpr ⟨raw[1]⟩))
+    else withOpFacts <$> withRef raw `(c_arith% "-" $(← transExpr ⟨raw[1]⟩))
   | ``eNot => `(!$(← transCond ⟨raw[1]⟩))
-  | ``eCompl => withRef raw `(c_arith% "~" $(← transExpr ⟨raw[1]⟩))
+  | ``eCompl => withOpFacts <$> withRef raw `(c_arith% "~" $(← transExpr ⟨raw[1]⟩))
   | ``eCond =>
     let (c, a, b) := (← transCond ⟨raw[0]⟩, ← transExpr ⟨raw[2]⟩, ← transExpr ⟨raw[4]⟩)
-    withRef raw `(c_cond% ($c) $a $b)
+    withOpFacts <$> withRef raw `(c_cond% ($c) $a $b)
   | _ =>
     if let some op := binaryOp? e then
       let (a, b) := (⟨raw[0]⟩, ⟨raw[2]⟩)
