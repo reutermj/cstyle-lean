@@ -1627,6 +1627,25 @@ theorem elem_disj_ne {c : CValue α} {w : Nat} (hw : c.bits = w) {o e i : Nat} (
   · have : (i + 1) * c.bits ≤ e * c.bits := Nat.mul_le_mul_right _ h
     rw [Nat.add_mul, Nat.one_mul] at this; omega
 
+/-- Writing element `i` of an array at `o` leaves a value at `o'` outside the array unchanged. -/
+theorem read_writeElem_known {c : CValue α} {d : CValue β} (hc : c.Framed) (hd : d.Framed)
+    {st : σ} {cap wc wd : Nat} (hcap : capacity st = cap) (hwc : c.bits = wc) (hwd : d.bits = wd)
+    {o o' n i : Nat} (hi : i < n)
+    (hdisj : Nat.ble (o + n * wc) o' = true ∨ Nat.ble (o' + wd) o = true)
+    (hb : Nat.ble (o + n * wc) cap = true) (h' : Nat.ble (o' + wd) cap = true) (v : α) :
+    d.read (c.write st (o + i * c.bits) v) o' = d.read st o' := by
+  subst hwc hwd
+  exact read_writeElem_disjoint hc hd st o o' n i hi v
+    (hdisj.imp Nat.le_of_ble_eq_true Nat.le_of_ble_eq_true) (hcap ▸ Nat.le_of_ble_eq_true hb)
+    (hcap ▸ Nat.le_of_ble_eq_true h')
+
+/-- What `get` reads of `if h : p then t h else s` is what it reads of `s`, if it is for each `t h`. -/
+theorem get_dite_self {S β : Type} (get : S → β) (s : S) {p : Prop} [dec : Decidable p] (t : p → S)
+    (h : ∀ hp, get (t hp) = get s) : get (if hp : p then t hp else s) = get s := by
+  split
+  · exact h _
+  · rfl
+
 /-- Writing a value at `o` keeps the bits outside every member zero. -/
 theorem pad_write {c : CValue α} (hc : c.Framed) {st : σ} {cap o w : Nat} {P : Nat → Prop}
     (hcap : capacity st = cap) (hw : c.bits = w) (hb : Nat.ble (o + w) cap = true)

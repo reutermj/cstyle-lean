@@ -669,6 +669,59 @@ meta def orRfl (left : Bool) : Expr → MetaM Expr := fun ty => do
   return if left then mkApp3 (Lean.mkConst ``Or.inl) a b refl
     else mkApp3 (Lean.mkConst ``Or.inr) a b refl
 
+/-- `S.y_modifyElem_x : (s.modifyElem_x i f).y = s.y` for each array member `x` and other member
+`y`: n² of them in a struct of arrays, so built as terms like `addDisjointLemmas`. Each passes the
+write in `modifyElem_x`'s definition to `get_dite_self`. -/
+meta def addElemDisjointLemmas (self : Name) (gs : Array GMember) (cap : Nat) :
+    TermElabM Unit := do
+  let n (suffix : String) : Name := self ++ .mkSimple suffix
+  let lit (k : Nat) : Expr := mkNatLit k
+  let refl := mkApp2 (Lean.mkConst ``Eq.refl [1]) (Lean.mkConst ``Bool) (Lean.mkConst ``Bool.true)
+  withLocalDeclD `s (Lean.mkConst self) fun s => do
+    let st := mkApp (Lean.mkConst (n "storage")) s
+    let σ ← inferType st
+    let hcap ← mkAppM ``And.left #[mkApp (Lean.mkConst (n "wf")) s]
+    for gx in gs do
+      let some k := gx.m.count | continue
+      let x := gx.m.name
+      let ebits := Lean.mkConst (n s!"ebits_{x}")
+      let lhs := (← inferType ebits).appFn!.appArg!
+      let (elemTy, cElem) := (lhs.appFn!.appArg!, lhs.appArg!)
+      let hc ← mkAppOptM ``FramedCValue.framed #[elemTy, cElem, none]
+      withLocalDeclD `i (Lean.mkConst ``Nat) fun i => do
+      withLocalDeclD `f (← mkArrow elemTy elemTy) fun f => do
+        let modified := mkApp3 (Lean.mkConst (n s!"modifyElem_{x}")) s i f
+        let some body ← unfoldDefinition? modified | throwError "cannot unfold {modified}"
+        let body := body.headBeta
+        unless body.isAppOfArity ``dite 5 do throwError "`{modified}` is not a `dite`: {body}"
+        let (p, dec, t) := (body.getArg! 1, body.getArg! 2, body.getArg! 3)
+        for gy in gs do
+          if gy.m.name == x then continue
+          let framedY := Lean.mkConst (n s!"framed_{gy.m.name}")
+          let fy ← inferType framedY
+          let get := Lean.mkConst (n gy.m.name)
+          let β := (← inferType get).bindingBody!
+          let left := gx.m.offset + k * gx.m.bits ≤ gy.m.offset
+          let branch ← withLocalDeclD `hi p fun hi => do
+            -- `⟨c.write st (o + i * w) v, _⟩`: the value written is the last argument.
+            let v := ((mkApp t hi).headBeta.getArg! 0).appArg!
+            let proof ← appNamed ``read_writeElem_known [("α", ex elemTy), ("β", ex fy.appFn!.appArg!),
+              ("c", ex cElem), ("d", ex fy.appArg!), ("hc", ex hc), ("hd", ex framedY), ("σ", ex σ),
+              ("st", ex st), ("cap", ex (lit cap)), ("wc", ex (lit gx.m.bits)),
+              ("wd", ex (lit (memberBits gy.m))), ("hcap", ex hcap), ("hwc", ex ebits),
+              ("hwd", ex (Lean.mkConst (n s!"bits_{gy.m.name}"))), ("o", ex (lit gx.m.offset)),
+              ("o'", ex (lit gy.m.offset)), ("n", ex (lit k)), ("i", ex i), ("hi", ex hi),
+              ("hdisj", orRfl left), ("hb", ex refl), ("h'", ex refl), ("v", ex v)]
+            mkLambdaFVars #[hi] proof
+          let proof ← appNamed ``get_dite_self [("S", ex (Lean.mkConst self)), ("β", ex β),
+            ("get", ex get), ("s", ex s), ("p", ex p), ("dec", ex dec), ("t", ex t),
+            ("h", ex branch)]
+          let type ← mkForallFVars #[s, i, f] (← mkEq (mkApp get modified) (mkApp get s))
+          let name := n s!"{gy.m.name}_modifyElem_{x}"
+          addDecl (.thmDecl { name, levelParams := [], type,
+                              value := ← mkLambdaFVars #[s, i, f] proof })
+          addSimpTheorem simpExtension name (post := true) (inv := false) .global (eval_prio default)
+
 /-- The conjuncts of `wf` (a struct's `WF`, a `fun st => a ∧ b ∧ ...` of `parts` conjuncts)
 applied to `st`: `(a, b)` for each `a ∧ b`, and the last conjunct. -/
 meta def wfConjs (wf st : Expr) (parts : Nat) : Array (Expr × Expr) × Expr := Id.run do
@@ -1913,20 +1966,8 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
         · exact arrayValue_read_writeElem _ FramedCValue.framed LawfulCValue.roundTrip _ _ _ _ ‹_› f
             (arr_bnd s.wf.1 $ebits:ident rfl)
         · exact (modify_of_not_lt _ _ _ (by rw [$size:ident]; assumption)).symm))
-    if union then continue
-    for gy in gs do
-      if gy.m.name == x then continue
-      let y := gy.m.name
-      elemCmds := elemCmds.push (← `(
-        @[simp] public theorem $(sub s!"{y}_modifyElem_{x}") (s : $name) (i : Nat) (f : $elem → $elem) :
-            $(sub y) ($modifyElem s i f) = $(sub y) s := by
-          unfold $modifyElem:ident
-          split
-          · exact read_writeElem_disjoint FramedCValue.framed $(sub s!"framed_{y}"):ident _ _ _ _ _ ‹_› _
-              (by (try simp only [$ebits:ident, $(sub s!"bits_{y}"):ident]); decide)
-              (arr_bnd s.wf.1 $ebits:ident rfl) (bnd s.wf.1 $(sub s!"bits_{y}"):ident rfl)
-          · rfl))
   elabAll elemCmds
+  unless union do liftTermElabM <| addElemDisjointLemmas self gs cap
   let (beforeCast, afterCast) ← extDecls name gs wfZero small sizeLit bitsLit backingLean
     (if words then some (wordsTy, capLit) else none)
   if union then
