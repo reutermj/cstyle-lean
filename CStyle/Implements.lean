@@ -35,6 +35,10 @@ namespace CStyle
 
 open Lean Elab Command
 
+-- `s[i]` on `Syntax` leaves the goal `True`; close it before `get_elem_tactic`'s slower rules
+-- (see `CStyle/Syntax.lean`).
+local macro_rules | `(tactic| get_elem_tactic_extensible) => `(tactic| exact True.intro)
+
 /-- `cstyle_implements% d sig`: the function `d`, with the C prototype `sig`, implementing the
 export of its name. -/
 syntax (name := cImplements) "cstyle_implements%" cdecl str : command
