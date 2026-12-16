@@ -2279,6 +2279,11 @@ meta def aliasChecks (f : Ident) (args : Array Syntax) (byRef member : Syntax �
       checks := checks.push (← `(doElem| let _ : Unit := $(⟨check⟩)))
   return checks
 
+/-- Whether the argument `e` reads one of the variables `roots`. -/
+meta partial def readsAny (roots : Array Name) (e : Syntax) : Bool :=
+  if e.isOfKind ``eVar then (argPath? e).any (roots.contains ·.1)
+  else e.getArgs.any (readsAny roots)
+
 /-- A call passing `&lvalue`s or arrays: the call, then the arguments written back, and its value.
 `none` for other expressions. -/
 meta def hoistCall? (ctx : Ctx) (e : Syntax) :
@@ -2299,18 +2304,22 @@ meta def hoistCall? (ctx : Ctx) (e : Syntax) :
   unless args.any (fun a => isRef a || isMember a || a.isOfKind ``eStr) do return none
   if (← transAlloc? e).isSome then return none
   let r ← `(r)
+  let takes (a : Syntax) := a.isOfKind ``eAddr || isMember a
+  let roots := args.filterMap fun a => if takes a then (argPath? a).map (·.1) else none
   -- A part of a variable the callee writes through is taken out of it for the call, leaving zero,
   -- so that the callee holds its only reference and writes it in place, as C writes it where it
-  -- is; it is put back after.
+  -- is; it is put back after. C computes every argument before the call, so an argument reading a
+  -- variable that is taken from is computed before anything is.
+  let mut reads := #[]
   let mut pre := #[]
   let mut vals := #[]
   let mut taken := #[]
   for (a, k) in args.zipIdx do
     let kLit := Syntax.mkNumLit (toString k)
-    if a.isOfKind ``eAddr || isMember a then
+    if takes a then
       let lv : TSyntax `cexpr := if a.isOfKind ``eAddr then ⟨a[1]⟩ else ⟨unparen a⟩
       let part ← withFreshMacroScope `(part)
-      pre := pre.push (← `(doElem| let $(⟨part⟩):ident := $(← transExpr lv)))
+      reads := reads.push (← `(doElem| let $(⟨part⟩):ident := $(← transExpr lv)))
       let (root, cleared) ← transUpdateParts lv (fun _ => `(default))
       pre := pre.push (← `(doElem| $root:ident := c_iftake% $f $kLit $part $root $cleared))
       vals := vals.push (← `(c_arg% $f $kLit $part))
@@ -2318,7 +2327,13 @@ meta def hoistCall? (ctx : Ctx) (e : Syntax) :
     else
       let v ← transExpr ⟨a⟩
       let v ← if isRef a then pure v else storedAs a v
-      vals := vals.push (← `(c_arg% $f $kLit $v))
+      if !isRef a && readsAny roots a then
+        let arg ← withFreshMacroScope `(arg)
+        reads := reads.push (← `(doElem| let $(⟨arg⟩):ident := c_arg% $f $kLit $v))
+        vals := vals.push arg
+      else
+        vals := vals.push (← `(c_arg% $f $kLit $v))
+  pre := reads ++ pre
   let call ← if vals.isEmpty then pure (f : Term) else `($f $vals*)
   pre := pre ++ (← aliasChecks f args (fun a => a.isOfKind ``eAddr || isMember a || isRef a)
     fun a => isMember a && !a.isOfKind ``eAddr)

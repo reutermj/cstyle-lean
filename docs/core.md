@@ -218,6 +218,13 @@ from wrapping hardware:
 | Reading a local before assigning it | 0 |
 | Reading through `NULL` | 0; a write does nothing |
 
+Unspecified in C, fixed here:
+
+| C leaves unspecified | The core |
+|---|---|
+| The order of a call's arguments | Every argument is computed before the call, so `f(&x, x)` passes `x`'s value before `f` writes it, as in C; the order among them cannot be seen, since an argument cannot write |
+| Whether a call is made before or after the rest of the expression it is in reads a variable the call writes through a pointer, `x * 1000 + f(&x, 1)` or `x += f(&x, 1)` | The call first, then the rest reads the variable's new value. GCC and Clang read it first in `x * 1000 + f(&x, 1)`; for `x = x + f(&x, 1)`, GCC calls first and Clang reads first |
+
 ### Undecided: indexes out of bounds
 
 Today an array read out of bounds logs a panic and gives 0, a write out of bounds does nothing, and
