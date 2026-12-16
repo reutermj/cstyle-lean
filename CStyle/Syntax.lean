@@ -1,8 +1,8 @@
 module
 
 public meta import Lean.Elab.Command
-public meta import Lean.Elab.App
-public meta import Lean.Meta.Tactic.Simp.BuiltinSimprocs.Util
+public meta import Lean.Meta.Tactic.Simp.Simproc
+public meta import Lean.Meta.AppBuilder
 public import CStyle.Runtime
 
 /-!
@@ -990,40 +990,42 @@ meta partial def isEnumType (env : Environment) (ty : Expr) : Bool :=
     | _ => false
   | _ => false
 
+/-- `c_store% x`: the C variable or enumerator `x` where it is stored, as an initializer, an
+assignment, an argument, a `return` value, a member or a `const`'s value. -/
+syntax (name := cStore) "c_store%" ident : term
+
 open Lean Elab Term Meta in
-/-- An identifier where an arithmetic type other than its own is expected. An enumerator is an
-`int` constant in C, so stored alone, `int32_t n = A;` for an `unsigned int` enum, it converts as
-a literal does, to its value as a literal of the type expected. A variable of enum type does not
-convert, as no variable does, and the error names the cast. Anything else, and a local variable
-that has an enumerator's name, is elaborated as Lean elaborates an identifier. -/
-@[term_elab ident] meta def elabEnumeratorIdent : TermElab := fun stx expected? => do
-  -- Lean's own elaborator called here rather than reached by declining, which would save and
-  -- restore the state for every identifier.
-  let some expected := expected? | Lean.Elab.Term.elabIdent stx expected?
-  let n := stx.getId
+/-- `c_store% x` is `x`, elaborated as Lean elaborates it, but where an arithmetic type other than
+its own is expected. An enumerator is an `int` constant in C, so stored alone, `int32_t n = A;` for
+an `unsigned int` enum, it converts as a literal does, to its value as a literal of the type
+expected; a local variable of its name hides it, as Lean resolves it first. A variable of enum
+type does not convert, as no variable does, and the error names the cast. -/
+@[term_elab cStore] meta def elabCStore : TermElab := fun stx expected? => do
+  let x := stx[1]
+  let e ← elabTerm x expected?
+  let some expected := expected? | return e
   let env ← getEnv
-  -- A name that resolves to an enumerator is rare: the hash lookups come first, and the search
-  -- of the local context only for one.
-  if let [(c, v)] := (← resolveGlobalName n).filterMap fun (c, fields) =>
-      if fields.isEmpty then (enumeratorValue? env c).map (c, ·) else none then
-    if (← getLCtx).findFromUserName? n |>.isNone then
-      if let (some t, some info) := (← arithTy? expected, env.find? c) then
-        if let some ct ← arithTy? info.type then
-          if ct.name != t.name then
-            addConstInfo stx c
-            let lit ← if v < 0 then `(c_ilit% - $(Syntax.mkNumLit (toString (-v))):num)
-              else `(c_ilit% $(Syntax.mkNumLit (toString v)):num)
-            return ← elabTermEnsuringType lit expected
-  let e ← Lean.Elab.Term.elabIdent stx expected?
-  -- An enum variable where another arithmetic type is expected: Lean's type mismatch, said as C.
-  if let .fvar x := e then
-    let ty ← x.getType
-    if isEnumType env ty then
-      if let (some t, some vt) := (← arithTy? expected, ← arithTy? ty) then
-        if vt.name != t.name then
-          throwError "`{n}` is an enum variable, a `{vt.cName}`, and a variable does not \
-            convert where it is stored: cast it, `({t.cName}){n}`"
-  return e
+  match e with
+  | .const c _ =>
+    let some v := enumeratorValue? env c | return e
+    -- A struct member's type is known once the struct's is: `{ .c = BAD }`.
+    if (← whnfR (← instantiateMVars expected)).getAppFn.isMVar then tryPostpone; return e
+    let (some t, some ct) := (← arithTy? expected, ← arithTy? (← inferType e)) | return e
+    if ct.name == t.name then return e
+    let lit ← if v < 0 then `(c_ilit% - $(Syntax.mkNumLit (toString (-v))):num)
+      else `(c_ilit% $(Syntax.mkNumLit (toString v)):num)
+    elabTermEnsuringType lit expected
+  | .fvar fv =>
+    -- An enum variable where another arithmetic type is expected: Lean's type mismatch, said as
+    -- C would say it.
+    let ty ← fv.getType
+    unless isEnumType env ty do return e
+    if let (some t, some vt) := (← arithTy? expected, ← arithTy? ty) then
+      if vt.name != t.name then
+        throwError "`{x.getId}` is an enum variable, a `{vt.cName}`, and a variable does not \
+          convert where it is stored: cast it, `({t.cName}){x.getId}`"
+    return e
+  | _ => return e
 
 /-- `c_enumval% e`: the value of an enumerator, `e : int32_t`, computed when elaborating, as a
 literal (see `c_ilit%`): `RUNNING = IDLE + 1` would otherwise be computed at startup and read
@@ -1799,6 +1801,14 @@ meta partial def pathRoot? (e : Syntax) : Option Name :=
   | ``eDeref | ``eParen => pathRoot? e[1]
   | _ => none
 
+/-- `t`, the translation of the C expression `e`, as a value stored: `c_store% x` where `e` is a
+plain identifier (see `c_store%`), and `t` itself otherwise. -/
+meta def storedAs (e : Syntax) (t : Term) : MacroM Term :=
+  let e := unparen e
+  if e.isOfKind ``eVar && e[0].getId.isAtomic && e[0].getId != `NULL && t.raw.isIdent then
+    `(c_store% $(⟨e[0]⟩))
+  else pure t
+
 /-- Whether `e` is `NULL`. -/
 meta partial def isNull (e : Syntax) : Bool :=
   if e.isOfKind ``eParen then isNull e[1] else e.isOfKind ``eVar && e[0].getId == `NULL
@@ -1832,7 +1842,7 @@ meta partial def fieldInitValue (v : Syntax) : MacroM Term := do
     let names : Array Ident := v[1].getSepArgs.map (⟨·[1]⟩)
     let vals ← v[1].getSepArgs.mapM fun i => fieldInitValue i[3]
     `(c_dinit% [$[$names := $vals],*])
-  else transExpr ⟨v⟩
+  else storedAs v (← transExpr ⟨v⟩)
 
 /-- The factors of a product `a * b * c`. -/
 meta partial def productFactors (e : Syntax) : Array Syntax :=
@@ -1916,7 +1926,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   | ``eCall =>
     let f : Ident := ⟨raw[0]⟩
     if let some t ← transAlloc? raw then return t
-    let args ← raw[2].getSepArgs.mapM (transExpr ⟨·⟩)
+    let args ← raw[2].getSepArgs.mapM fun a => do storedAs a (← transExpr ⟨a⟩)
     `(c_call% $f $args*)
   | ``eModelCallClosed => Macro.throwErrorAt e needsApiOpen
   | ``ApiRule.eModelCall =>
@@ -1934,7 +1944,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     `(c_path% ($base) $steps*)
   | ``eBraceInit => fieldInitValue raw
   | ``eBraceList =>
-    let vals ← raw[1].getSepArgs.mapM (transExpr ⟨·⟩)
+    let vals ← raw[1].getSepArgs.mapM fun a => do storedAs a (← transExpr ⟨a⟩)
     `(c_pinit% [$vals,*])
   | ``eCompound => designatedInit (← transType ⟨raw[1]⟩) raw[4].getSepArgs
   | ``eCast =>
@@ -2107,7 +2117,9 @@ meta def transAssignTerm (lv : TSyntax `cexpr) (rhs : Term) (g : Term → Term �
     MacroM (Array (TSyntax `doElem)) := do
   -- A constant reads nothing. Bound first, it would take the type of where it is used, the
   -- member's, before `g` computes with it, where C computes with its own.
-  if isPlainVar lv || isConstTerm rhs then
+  -- A stored identifier other than the root of `lv` reads nothing the update changes.
+  let other := rhs.raw.isOfKind ``cStore && pathRoot? lv.raw != some rhs.raw[1].getId
+  if isPlainVar lv || isConstTerm rhs || other then
     return #[← transUpdate lv (g · rhs)]
   let v ← `(rhs)
   return #[← `(doElem| let $(⟨v⟩):ident := $rhs), ← transUpdate lv (g · v)]
@@ -2302,6 +2314,7 @@ meta def hoistCall? (ctx : Ctx) (e : Syntax) :
       taken := taken.push (k, lv)
     else
       let v ← transExpr ⟨a⟩
+      let v ← if isRef a then pure v else storedAs a v
       vals := vals.push (← `(c_arg% $f $kLit $v))
   let call ← if vals.isEmpty then pure (f : Term) else `($f $vals*)
   pre := pre ++ (← aliasChecks f args (fun a => a.isOfKind ``eAddr || isMember a || isRef a)
@@ -2396,8 +2409,8 @@ meta partial def checkNoIncDec (body : Syntax) (s : Syntax := body) : MacroM Uni
 
 meta def transAssign (ctx : Ctx) (lv rhs : TSyntax `cexpr) (g : Term → Term → MacroM Term) :
     MacroM (Array (TSyntax `doElem)) := do
-  let (pre, rhs) ← transValue ctx rhs
-  return pre ++ (← transAssignTerm lv rhs g)
+  let (pre, v) ← transValue ctx rhs
+  return pre ++ (← transAssignTerm lv (← storedAs rhs v) g)
 
 meta def transSimple (ctx : Ctx) (s : TSyntax `csimple) : MacroM (Array (TSyntax `doElem)) := do
   let raw := s.raw
@@ -2457,7 +2470,7 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
     let brace := init.filter fun i => i.getNumArgs == 3 && i[0].isToken "{"
     let designated := brace.filter fun b => b[1].getSepArgs.any (·.isOfKind ``cfieldInit)
     let elems ← if designated.isSome then pure none
-      else brace.mapM fun b => b[1].getSepArgs.mapM (transExpr ⟨·⟩)
+      else brace.mapM fun b => b[1].getSepArgs.mapM fun a => do storedAs a (← transExpr ⟨a⟩)
     let (declTy, value) ← match arr.isEmpty, init, elems, size with
       | false, _, some es, some n =>
         pure (← `(c_arrty% ($ty) (CIndex.toNat $n)),
@@ -2494,7 +2507,7 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
         else
           let (pre, v) ← transValue ctx i
           out := out ++ pre
-          pure (ty, v)
+          pure (ty, ← storedAs i v)
       | true, none, _, _ => pure (ty, ← `(default))
     out := out.push <| ← if isConst then `(doElem| let $x:ident : $declTy := $value)
       else `(doElem| let mut $x:ident : $declTy := $value)
@@ -2619,7 +2632,7 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
     match optional? raw[1] with
     | some e =>
       let (pre, v) ← transValue ctx e
-      return pre.push (← returnWith ctx v)
+      return pre.push (← returnWith ctx (← storedAs e v))
     | none => return #[← returnWith ctx (← `(()))]
   | ``sExpr =>
     match ← hoistCall? ctx raw[0] with
@@ -3324,7 +3337,7 @@ values are the `int` constants `a` and `b`. As in GCC and Clang, `E` is an `unsi
 (`uint32_t`) when no enumerator is negative, and an `int32_t` otherwise. Each enumerator is a
 constant of type `E`, so an enum and its own enumerators need no casts; in arithmetic it is an
 `int`, as in C, and stored alone to another type, `int32_t n = A;`, it converts as a literal does
-(`elabEnumeratorIdent`). `A.cEnumerator` records its value, and `E.cEnum` marks `E` an enum. -/
+(`c_store%`). `A.cEnumerator` records its value, and `E.cEnum` marks `E` an enum. -/
 syntax (name := cEnumCmd) "cstyle_enum%" ident "[" cstyleEnumItem,* "]" : command
 
 /-- An `enum`, with each enumerator a constant (see `cstyle_enum%`). -/
@@ -3765,7 +3778,7 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
         Syntax.mkStrLit kind, mkNullNode (if isConst then #[mkAtom "const"] else #[]), vd[1]]⟩
     return out
   | ``dConst =>
-    return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← transExpr ⟨raw[4]⟩))]
+    return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← storedAs raw[4] (← transExpr ⟨raw[4]⟩)))]
   | _ => Macro.throwErrorAt d "unsupported C declaration"
 
 -- Registered last: as a command alternative, `cdecl` would otherwise make the command quotations
@@ -3917,7 +3930,12 @@ simproc enumeratorEq ((_ : UInt32) = _) := fun e => do
     return (← Lean.Meta.withTransparency .all <| Lean.Meta.whnf
       (mkApp (mkConst ``UInt32.toNat) x)).rawNatLit?
   let (some va, some vb) := (← value a, ← value b) | return .continue
-  Lean.Meta.Simp.evalPropStep e (va == vb)
+  -- Proved by `decide`, which unfolds the enumerators.
+  let eq := va == vb
+  let d ← Lean.Meta.mkDecide e
+  let thm := if eq then ``eq_true_of_decide else ``eq_false_of_decide
+  let proof := mkApp3 (mkConst thm) e d.appArg! (← Lean.Meta.mkEqRefl (toExpr eq))
+  return .done { expr := mkConst (if eq then ``True else ``False), proof? := some proof }
 
 end
 

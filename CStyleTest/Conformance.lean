@@ -742,6 +742,30 @@ uint32_t flags(void) {
 }
 #guard flags == 5
 
+-- Only C code converts an enumerator: in Lean it is a value of its enum's type, as any constant
+-- is of its own.
+/--
+error: Type mismatch
+  STATUS_BAD
+has type
+  status_e
+but is expected to have type
+  Int32
+-/
+#guard_msgs in
+def lean_enumerator : Int32 := STATUS_BAD
+
+-- The struct members' types, and a positional initializer's and an assignment's.
+int32_t enumerator_members(void) {
+  struct mixed p = { STATUS_BAD, STATUS_BAD };
+  struct mixed q;
+  q.c = STATUS_BAD;
+  q.d = STATUS_BAD;
+  int32_t xs[2] = { STATUS_BAD, STATUS_OK };
+  return p.c + p.d + q.c + q.d + xs[0];
+}
+#guard enumerator_members == 25
+
 /-! ## Structs and arrays are values -/
 
 struct point {

@@ -48,16 +48,16 @@ lean_module(
     meta_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
-        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.BuiltinSimprocs.Util",
-        "@rules_lean//lean/stdlib:Lean.Elab.App",
+        "@rules_lean//lean/stdlib:Lean.Meta.AppBuilder",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Simproc",
     ],
     module = "CStyle.Syntax",
     public_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         ":Runtime",
-        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.BuiltinSimprocs.Util",
-        "@rules_lean//lean/stdlib:Lean.Elab.App",
+        "@rules_lean//lean/stdlib:Lean.Meta.AppBuilder",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Simproc",
     ],
     visibility = ["//:__subpackages__"],
 )
