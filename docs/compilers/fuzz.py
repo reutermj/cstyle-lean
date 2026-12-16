@@ -4,7 +4,9 @@
   docs/compilers/fuzz.py SEED COUNT [--keep DIR]
 
 Run from the repository root, after `lake build`. Writes COUNT random functions, each returning one
-expression or storing them to a narrow variable or a bit field, as a C file and a Lean file;
+expression, storing them to a narrow variable or a bit field, or calling a function that writes
+through the pointers it is passed (`&x`, array elements and members, while its other arguments read
+the same variables) and returning its result and every variable after, as a C file and a Lean file;
 compiles the C with GCC (-fwrapv, so signed overflow wraps as in the core) and elaborates the Lean
 with `lake env lean`; and compares each function's results on four inputs. A function the core
 rejects is counted, not compared: rejecting is allowed, a different answer is not.
@@ -113,9 +115,69 @@ def rand_int(t):
   return random.choice([lo, hi, random.randint(lo, hi), random.randint(0, 9), hi // 2 + 1])
 
 
+CALL_TYPES = ['int32_t', 'uint32_t', 'int64_t', 'uint64_t', 'uint8_t', 'int16_t']
+
+
+def call_expr(d, vs, t):
+  """An expression of the type `t` over the variables `vs`, which are of it: unsuffixed small
+  literals, so that the core accepts most, with `int_expr`'s sometimes."""
+  if random.random() < .2:
+    return int_expr(d, vs)
+  if d == 0 or random.random() < .2:
+    return random.choice(vs) if random.random() < .7 else str(random.randint(0, 9))
+  sub = lambda: call_expr(d - 1, vs, t)
+  r = random.random()
+  if r < .7:
+    return f'({sub()} {random.choice(["+", "-", "*", "&", "|", "^"])} {sub()})'
+  if r < .85:
+    return f'(({t}){sub()})'
+  return f'(({sub()} {random.choice(["<", ">", "=="])} {sub()}) ? {sub()} : {sub()})'
+
+
+def call(i, t):
+  """A call of a helper taking one or two pointers and one or two values, passed `&x`, array
+  elements and members whose values the other arguments read: (helpers, params, body)."""
+  # Each pointer is written through, from the values and what it points to.
+  np, nv = random.choice([1, 2]), random.choice([1, 2])
+  hp = [(f'{t} *', f'p{k}') for k in range(np)]
+  hv = [(t, f'v{k}') for k in range(nv)]
+  hparams = hp + hv
+  random.shuffle(hparams)
+  reads = [f'(*p{k})' for k in range(np)] + [f'v{k}' for k in range(nv)]
+  writes = ' '.join(f'*p{k} {random.choice(["=", "+=", "^=", "-="])} {call_expr(2, reads, t)};'
+                    for k in range(np))
+  helpers = (f'struct S{i} {{ {t} m; {t} n; }};\n'
+             f'{t} f{i}_v({t} v) {{ return v * 3 + 1; }}\n'
+             f'{t} f{i}_h({", ".join(f"{pt} {pn}" for pt, pn in hparams)}) {{ {writes} '
+             f'return {call_expr(2, reads, t)}; }}\n')
+  # The objects a pointer may reach, and the values the caller reads.
+  targets = ['x', 'y', 'a[0]', 'a[1]', 'a[2]', 's.m', 's.n', 'h->m', 'h->n']
+  vs = targets + ['z']
+  chosen = random.sample(targets, np)
+  def value():
+    e = call_expr(random.choice([0, 1, 2]), vs, t)
+    return f'f{i}_v({e})' if random.random() < .2 else e
+  args = {f'p{k}': f'&{chosen[k]}' for k in range(np)}
+  args.update({f'v{k}': value() for k in range(nv)})
+  callexpr = f'f{i}_h({", ".join(args[pn] for _, pn in hparams)})'
+  stmt = random.choice([f'{t} r = {callexpr};',
+                        f'{t} r = 0; r = {callexpr};',
+                        f'{t} r = 0; if ({callexpr} > {value()}) {{ r = 1; }}'])
+  body = (f'{t} x = px; {t} y = py; {t} z = pz; {t} a[3] = {{ px, py, 7 }}; '
+          f'struct S{i} s = {{ py, pz }}; struct S{i} *h = malloc(sizeof(struct S{i})); '
+          f'h->m = pz; h->n = px; {stmt} return ' +
+          ' + '.join(f'(uint64_t){v} * {m}ull' for v, m in
+                     zip(['r'] + targets + ['z'], [1000003, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31])) +
+          ';')
+  return helpers, [(t, 'px'), (t, 'py'), (t, 'pz')], body
+
+
 def function(i):
-  """A random function: (return type, name, [(param type, name)], body, [argument lists], kind)."""
-  kind = random.choice(['expr', 'expr', 'expr', 'bool', 'bits', 'float', 'store', 'bitstore'])
+  """A random function: (return type, name, [(param type, name)], body, [argument lists], kind,
+  helpers it calls)."""
+  kind = random.choice(['expr', 'expr', 'expr', 'bool', 'bits', 'float', 'store', 'bitstore',
+                        'call'])
+  helpers = ''
   fam = random.choice(FAMILIES)
   ts = [random.choice(fam) for _ in range(random.choice([1, 2, 2, 3]))]
   params = list(zip(ts, 'xyz'))
@@ -147,6 +209,9 @@ def function(i):
            int_expr(depth(), vs) if op not in ('+=', '-=', '*=', '=') or random.random() < .7 else
            random.choice(['1.0 / 2.0', f'{random.choice(vs)} * {random.choice(["(1.0 / 2.0)", "0.5"])}']))
     body = f'{rt} r = {int_expr(depth(), vs)}; r {op} {rhs}; return r;'
+  elif kind == 'call':
+    rt = 'uint64_t'
+    helpers, params, body = call(i, random.choice(CALL_TYPES))
   else:
     m, rt, _ = random.choice(FIELDS)
     op = random.choice(['+=', '-=', '*=', '&=', '|=', '^=', '<<=', '='])
@@ -160,7 +225,7 @@ def function(i):
   for _ in range(4):
     args.append([random.choice(FLOAT_ARGS) if t in ('double', 'float') else rand_int(t)
                  for t, _ in params])
-  return rt, f'f{i}', params, body, args, kind
+  return rt, f'f{i}', params, body, args, kind, helpers
 
 
 def c_arg(t, v):
@@ -188,16 +253,20 @@ def main():
   os.makedirs(out, exist_ok=True)
   fs = [function(i) for i in range(args.count)]
 
-  c = '#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <string.h>\n' + BITS_STRUCT
+  c = ('#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
+       '#include <string.h>\n' + BITS_STRUCT)
   lean = 'module\npublic import CStyle\nmeta import CStyle\nset_option linter.all false\n' + BITS_STRUCT
   line_of = {}
-  for rt, name, params, body, _, _ in fs:
-    sig = f'{rt} {name}({", ".join(f"{t} {v}" for t, v in params)}) {{ {body} }}\n'
+  for rt, name, params, body, _, _, helpers in fs:
+    sig = helpers + f'{rt} {name}({", ".join(f"{t} {v}" for t, v in params)}) {{ {body} }}\n'
     c += sig
+    first = lean.count('\n') + 1
     lean += sig
-    line_of[lean.count('\n')] = int(name[1:])
+    # An error in a helper rejects the function too.
+    for line in range(first, lean.count('\n') + 1):
+      line_of[line] = int(name[1:])
   c += 'int main(void) {\n  uint64_t bits;\n'
-  for i, (rt, name, params, _, argss, _) in enumerate(fs):
+  for i, (rt, name, params, _, argss, _, _) in enumerate(fs):
     c += f'  printf("R {i}");\n'
     for a in argss:
       call = f'{name}({", ".join(c_arg(t, v) for (t, _), v in zip(params, a))})'
@@ -209,7 +278,7 @@ def main():
         c += f'  printf(" %lld", (long long){call});\n'
     c += '  puts("");\n'
   c += '}\n'
-  for i, (rt, name, params, _, argss, _) in enumerate(fs):
+  for i, (rt, name, params, _, argss, _, _) in enumerate(fs):
     calls = []
     for a in argss:
       call = f'({name} {" ".join(lean_arg(t, v) for (t, _), v in zip(params, a))})'
@@ -245,7 +314,7 @@ def main():
       differ += 1
     elif core[i] != gcc[i]:
       differ += 1
-      print('DIFF', f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}',
+      print('DIFF', f[6] + f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}',
             f[4], 'gcc', gcc[i], 'core', core[i])
     else:
       same += 1

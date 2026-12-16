@@ -8,7 +8,8 @@ The programs behind the "GCC and Clang" table in [../core.md](../core.md#gcc-and
   compiled array, so Clang can report them for ARM64 without an ARM64 machine.
 - `run.sh`: builds both with GCC and Clang at `-O0` and `-O2`, and prints a table of the results.
 - `fuzz.py`: compares the core with GCC on random functions: integer and floating expressions,
-  `?:`, bit-field reads and stores, compound assignments and stores to narrow variables. Run
+  `?:`, bit-field reads and stores, compound assignments, stores to narrow variables, and calls
+  passing pointers to variables, array elements and members that the other arguments read. Run
   `docs/compilers/fuzz.py SEED COUNT` from the repository root after `lake build`; it prints each
   function whose answers differ, and how many the core rejects.
 
