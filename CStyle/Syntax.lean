@@ -24,6 +24,11 @@ namespace CStyle
 
 open Lean
 
+/- Indexing `Syntax` (`s[i]`) leaves the side goal `True`, but `get_elem_tactic` tries its
+`macro_rules` newest first, so `trivial` comes last, after `rw ... at *` and `omega` over the whole
+local context: in a long `do` block that costs about 0.1 s per index. Try `True.intro` first. -/
+local macro_rules | `(tactic| get_elem_tactic_extensible) => `(tactic| exact True.intro)
+
 declare_syntax_cat ctype (behavior := both)
 declare_syntax_cat cexpr (behavior := both)
 declare_syntax_cat csimple (behavior := both)
