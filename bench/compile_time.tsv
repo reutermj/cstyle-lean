@@ -125,7 +125,7 @@ CStyleTest/Loops.lean	3.449
 CStyleTest/Models.lean	6.240
 CStyleTest/OutParams.lean	4.700
 CStyleTest/PlainC.lean	3.317
-CStyleTest/Pointers.lean	3.837
+CStyleTest/Pointers.lean	6.110
 CStyleTest/Properties.lean	8.300
 CStyleTest/Refines.lean	5.793
 CStyleTest/RefinesClaim.lean	21.201

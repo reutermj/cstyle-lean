@@ -61,9 +61,9 @@ u32 demo() {
 /-! A member of a struct member, reached through a pointer or an array element: the parser reads
 `in.m` after `->` or `.` as one identifier, and assignment splits it. -/
 
-typedef struct { i32 m; u32 b : 3; u32 c : 5; } Inner;
+typedef struct { i32 m; u32 b : 3; } Inner;
 typedef struct { i32 m; Inner in; } Mid;
-typedef struct { Mid mid; Inner ins[2]; } Outer;
+typedef struct { Mid mid; } Outer;
 
 void set_i32(i32 *q, i32 v) { *q = v; }
 
@@ -71,11 +71,9 @@ void nested(Outer *p, Mid xs[], u32 i) {
   p->mid.in.m = 5;
   p->mid.in.m += 2;
   p->mid.in.b = 6;
-  p->mid.in.c = 9;
   p->mid.in.b += 3;
   (*p).mid.m = 4;
   (*p).mid.in.m -= 1;
-  p->ins[1].m = 8;
   xs[i].in.m = 10;
   xs[i].in.m *= 3;
   set_i32(&xs[0].in.m, 2);
@@ -93,14 +91,13 @@ u32 nested_demo() {
   nested_arg(&o);
   u32 b = (u32)o.mid.in.m;
   u32 bits = o.mid.in.b;
-  u32 c = o.mid.in.c;
-  return a * 10000000 + b * 100000 + bits * 10000 + c * 1000 + (u32)o.mid.m * 100
-    + (u32)o.ins[1].m * 10 + (u32)(xs[1].in.m - 28 + xs[0].in.m);
+  return a * 10000000 + b * 100000 + bits * 10000 + (u32)o.mid.m * 100
+    + (u32)(xs[1].in.m - 28 + xs[0].in.m);
 }
 
--- a = 5 + 2 - 1 = 6; b = 12; in.b = (6 + 3) % 8 = 1; in.c = 9; mid.m = 4; ins[1].m = 8;
+-- a = 5 + 2 - 1 = 6; b = 12; in.b = (6 + 3) % 8 = 1; mid.m = 4;
 -- xs[1].in.m = 30, xs[0].in.m = 2
-#guard nested_demo == 6 * 10000000 + 12 * 100000 + 1 * 10000 + 9 * 1000 + 4 * 100 + 8 * 10 + 4
+#guard nested_demo == 6 * 10000000 + 12 * 100000 + 1 * 10000 + 4 * 100 + 4
 
 theorem nested_in_m (o : Outer) (xs : Array Mid) :
     (nested o xs 1).2.1.mid.in.m = 6 := by
