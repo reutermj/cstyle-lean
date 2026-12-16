@@ -21,7 +21,8 @@ not compile. Counts differ a little between machines and Lean versions, so re-re
 on the machine that checks it, from the commit before your change. It is not part of
 `./bazel test` for the same reason.
 
-It runs `lake build` first, since modules compile against the built library.
+It runs `lake build` first, since files compile against the built library and load its native
+code, which Lake precompiles.
 """
 import argparse
 import glob
@@ -44,6 +45,8 @@ FLOOR = 0.05
 # The largest growth exponent between a linear case's two largest sizes: cost ~ size^exponent.
 # A linear case measures about 1.0; a quadratic one 2.0.
 LINEAR_EXPONENT = 1.25
+# The toolchain's `lean`, from Lake.
+LEAN = "lean"
 
 HEADER = """module
 public import CStyle
@@ -218,12 +221,22 @@ def perf_works():
   return r.returncode == 0 and any("instructions" in l and l[0].isdigit() for l in r.stderr.splitlines())
 
 
-def compile_one(path, olean, use_perf):
+def setup(path, dest):
+  """Writes Lake's setup for compiling one Lean file to `dest`: its imports, and the precompiled
+  CStyle library for `lean` to load, as `lake build` and the editor pass them. `lake env lean`
+  would run the library in the interpreter instead."""
+  with open(dest, "w") as f:
+    r = subprocess.run(["lake", "setup-file", path], cwd=ROOT, stdout=f, stderr=subprocess.PIPE, text=True)
+  if r.returncode:
+    sys.exit(f"error: lake setup-file {path} failed:\n{r.stderr}")
+
+
+def compile_one(path, setup_json, olean, use_perf):
   """Compiles one Lean file; returns (billions of instructions, or seconds without perf; error)."""
   # A module in the package also writes its .olean, as `lake build` does; Lean only accepts `-o`
   # for files under the package's root.
   out = ["-o", olean] if path.startswith(ROOT + os.sep) else []
-  cmd = ["lake", "env", "lean", "-j1"] + out + [path]
+  cmd = [LEAN, "-j1", "--setup", setup_json] + out + [path]
   if use_perf:
     cmd = ["perf", "stat", "-e", "instructions:u", "-x,"] + cmd
   start = time.monotonic()
@@ -275,6 +288,8 @@ def main():
           "machine and its load, and does not check it", file=sys.stderr)
   if a.only and a.record:
     sys.exit("error: --record re-records every case; leave out --only")
+  global LEAN
+  LEAN = subprocess.run(["lake", "env", "printenv", "LEAN"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "lean"
   if not a.no_build:
     print("lake build...", file=sys.stderr, flush=True)
     if subprocess.run(["lake", "build"], cwd=ROOT, stdout=subprocess.DEVNULL).returncode:
@@ -305,8 +320,13 @@ def main():
   # Longest first, so the slowest modules do not start last.
   base = read_baseline()
   order = sorted(jobs, key=lambda j: -base.get(j[0], 1e9))
+  # Lake takes a lock on the package, so the setups are written one at a time.
+  setups = {}
+  for name, path, _, _ in jobs:
+    setups[name] = os.path.join(tmp, f"{name.replace('/', '.')}.setup.json")
+    setup(path, setups[name])
   with ThreadPoolExecutor(a.jobs) as ex:
-    done = ex.map(lambda j: compile_one(j[1], os.path.join(tmp, f"{j[0].replace('/', '.')}.olean"), use_perf), order)
+    done = ex.map(lambda j: compile_one(j[1], setups[j[0]], os.path.join(tmp, f"{j[0].replace('/', '.')}.olean"), use_perf), order)
     results = dict(zip([j[0] for j in order], done))
   shutil.rmtree(tmp)
   elapsed = time.monotonic() - start
