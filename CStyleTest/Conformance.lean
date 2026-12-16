@@ -927,6 +927,88 @@ int32_t neighbours(uint32_t i) {
 -- passed by value, as in C, and an array member is the struct's own array.
 #guard neighbours 0 == 2314 + 9 + 5
 
+/-! Every argument is computed before the call, so one that reads a variable passed by pointer
+reads its value before the callee writes it. -/
+
+int32_t bump_return(int32_t *a, int32_t b) {
+  *a += 1;
+  return b;
+}
+
+int32_t plus_ten(int32_t v) {
+  return v + 10;
+}
+
+int32_t value_after(int32_t *a, int32_t b) {
+  return bump_return(a, *a + b);
+}
+
+struct inner_m {
+  int32_t m;
+};
+
+struct outer_m {
+  struct inner_m in;
+  int32_t k;
+};
+
+int32_t through_member(struct inner_m *p) {
+  int32_t r = bump_return(&p->m, p->m);
+  return r * 100 + p->m;
+}
+
+int32_t bump_struct(struct inner_m *a, struct inner_m b) {
+  a->m += 1;
+  return b.m;
+}
+
+int32_t two_out(int32_t *a, int32_t *b, int32_t c, int32_t d) {
+  *a += c;
+  *b += d;
+  return c * d;
+}
+
+int32_t arguments_first(void) {
+  int32_t x = 5;
+  int32_t r = bump_return(&x, x);
+  r = r * 100 + bump_return(&x, x * 2);
+  r = r * 100 + bump_return(&x, plus_ten(x));
+  r = r * 100 + bump_return(&x, x > 7 ? 1 : 2);
+  return r * 100 + x;
+}
+-- 5, then 6 * 2, then 7 + 10, then 8 > 7, and `x` bumped four times.
+#guard arguments_first == 512170109
+
+int64_t arguments_first_parts(void) {
+  struct inner_m s = { 5 };
+  struct outer_m o = { { 5 }, 1 };
+  int32_t xs[3] = { 4, 5, 6 };
+  int64_t r = (int64_t)bump_return(&s.m, s.m);
+  r = r * 100 + bump_return(&o.in.m, o.in.m + o.k);
+  r = r * 100 + bump_return(&xs[1], xs[1] + xs[0]);
+  r = r * 100 + bump_struct(&s, s);
+  return r * 1000 + s.m * 100 + o.in.m * 10 + xs[1];
+}
+-- `s.m` is 5, then 6 passed by value in `s`; `o.in.m` and `xs[1]` are bumped once each.
+#guard arguments_first_parts == 5060906766
+
+int64_t arguments_first_calls(void) {
+  int32_t x = 5;
+  int32_t y = 3;
+  struct inner_m s = { 5 };
+  int64_t r = (int64_t)value_after(&x, x);
+  r = r * 1000 + through_member(&s);
+  r = r * 100 + two_out(&x, &y, y, x);
+  int32_t z = 1;
+  if (bump_return(&z, z) == 1) {
+    r = r * 10 + z;
+  }
+  return r * 100 + x * 10 + y;
+}
+-- `value_after` passes 5 + 5 while `x` is 5, then `x` is 6; `two_out` gets 3 and 6, which leave
+-- `x` and `y` 9 and 9; the condition compares the 1 that `z` held.
+#guard arguments_first_calls == 1050618299
+
 /-! ## Choices the core makes where C leaves one
 
 Implementation-defined in C, made as Clang and GCC make them on the supported targets. -/
@@ -976,6 +1058,19 @@ size_t sizes(void) {
   return sizeof(long) + sizeof(int) + sizeof(short) + sizeof(size_t) + sizeof(bool);
 }
 #guard sizes == 8 + 4 + 2 + 8 + 1
+
+/-! Unspecified in C. -/
+
+int32_t call_first(void) {
+  int32_t x = 5;
+  int32_t r = x * 1000 + bump_return(&x, 1);
+  int32_t y = 5;
+  y += bump_return(&y, y);
+  return r * 100 + y;
+}
+-- A call writing through a pointer is made before the rest of its expression reads the variable:
+-- 6 * 1000 + 1, where GCC and Clang give 5 * 1000 + 1; `y` is 6 + 5, as GCC and Clang give.
+#guard call_first == 600111
 
 /-! Undefined in C, defined by the core. -/
 
