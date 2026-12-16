@@ -469,11 +469,11 @@ syntax (name := cIntLit) "c_ilit%" ("-")? num : term
   let n := stx[2].isNatLit?.getD 0
   -- `-0` is the `int` 0, which converts to `0.0`, not `-0.0`.
   let neg := stx[1].getNumArgs > 0 && n != 0
-  -- A hex or binary literal that only an unsigned type holds is unsigned in C, and negating it
+  -- A hex, binary or octal literal that only an unsigned type holds is unsigned in C, and negating it
   -- gives an unsigned value: `-0x80000000` is 2147483648.
   let text := if stx[2][0].isAtom then stx[2][0].getAtomVal else ""
   let hex := text.startsWith "0x" || text.startsWith "0X" || text.startsWith "0b" ||
-    text.startsWith "0B"
+    text.startsWith "0B" || text.startsWith "0o"
   let unsignedBits : Nat :=
     if !hex then 0 else if 2 ^ 31 ≤ n && n < 2 ^ 32 then 32
     else if 2 ^ 63 ≤ n && n < 2 ^ 64 then 64 else 0
@@ -586,8 +586,8 @@ meta partial def litLeaf? (s : Syntax) : Option Syntax :=
       s.isOfKind scientificLitKind then some s
   else none
 
-/-- An unsuffixed literal's type in C: `int`, then `long`, by its value; a hex or binary literal
-also `unsigned int` and `unsigned long`; `double` for a floating one. -/
+/-- An unsuffixed literal's type in C: `int`, then `long`, by its value; a hex, binary or octal
+literal also `unsigned int` and `unsigned long`; `double` for a floating one. -/
 meta def litTy (leaf : Syntax) : Except String ArithTy := do
   if leaf.isOfKind ``cFloatLit || leaf.isOfKind scientificLitKind then
     return { ty := mkConst ``double, name := ``Float, float := true, signed := true, bits := 64 }
@@ -1855,6 +1855,27 @@ meta partial def normalizeNames (s : Syntax) : Syntax :=
   else match s with
     | .node info k args => .node info k (args.map normalizeNames)
     | _ => s
+
+/-- The integer literal `n` as C reads it: a leading `0` makes it octal, so `010` becomes Lean's
+`0o10`, 8, where Lean would read 10. -/
+meta def octalLit (n : Syntax) : MacroM Syntax := do
+  let .node i k #[.atom ai v] := n | return n
+  unless k == numLitKind && v.length > 1 && v.startsWith "0" && v.all Char.isDigit do return n
+  if let some d := v.toList.find? (· > '7') then
+    Macro.throwErrorAt n s!"`{v}` is octal in C, for its leading `0`, and `{d}` is not an octal \
+      digit: write `{v.toList.dropWhile (· == '0') |> String.ofList}` for the decimal number"
+  return .node i k #[.atom ai ("0o" ++ String.ofList (v.toList.drop 1))]
+
+/-- Every integer literal in the declaration `s` as C reads it (`octalLit`): in an expression, and
+as a bit field's width. -/
+meta partial def octalLits (s : Syntax) : MacroM Syntax := do
+  let s ← if s.isOfKind ``eNum || s.isOfKind ``eSuffixed then s.setArg 0 <$> octalLit s[0]
+    else if s.isOfKind ``cfield && s[4].getNumArgs == 2 then
+      pure (s.setArg 4 (s[4].setArg 1 (← octalLit s[4][1])))
+    else pure s
+  match s with
+  | .node info k args => return .node info k (← args.mapM octalLits)
+  | _ => return s
 
 /-- The variable `x`, as `eVar` translates it: `s.a.b` is a path, read where it is. -/
 meta def varTerm (x : Syntax) : MacroM Term :=
@@ -3969,7 +3990,7 @@ meta def transFunction (d : Syntax) (n : Nat) (kind sig : String) (uses : Array 
     Syntax.node .none nullKind (helper ++ (checks ++ model ++ cmds).map (·.raw))]⟩]
 
 meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := do
-  let raw := normalizeNames d.raw
+  let raw ← octalLits (normalizeNames d.raw)
   if let some (fn, n, kind, sig, uses) ← asFunction? raw then
     checkPointerDepth fn
     if kind == "implements" then
