@@ -164,15 +164,15 @@ CASES = {
   "expr right u32": (lambda n: f"uint32_t f(uint32_t a, uint32_t b) {{ return {rnest(n, '+*^', ['a', 'b'])}; }}\n",
                      [20, 40, 80], True),
   "expr left u8": (lambda n: f"uint8_t f(uint8_t a, uint8_t b) {{ return {nest(n, '+*^', ['a', 'b', '3'])}; }}\n",
-                   [20, 40, 80], False),
+                   [20, 40, 80], True),
   "expr u8 div": (lambda n: f"uint8_t f(uint8_t a, uint8_t b) {{ return {nest(n, '+/', ['a', 'b', '3'])}; }}\n",
                   [20, 40, 80], True),
   "nested ?:": (lambda n: "uint32_t f(uint32_t a) { return "
-                + lines(n, lambda i: f"a == {i} ? {i + 3} : ") + "a; }\n", [20, 40, 80], False),
+                + lines(n, lambda i: f"a == {i} ? {i + 3} : ") + "a; }\n", [20, 40, 80], True),
   "nested ?: u8": (lambda n: "uint8_t f(uint8_t a) { return "
-                   + lines(n, lambda i: f"a == {i} ? a + {i + 3} : ") + "a; }\n", [20, 40, 80], False),
+                   + lines(n, lambda i: f"a == {i} ? a + {i + 3} : ") + "a; }\n", [20, 40, 80], True),
   "nested ?: lits": (lambda n: "bool f(uint8_t a) { return ("
-                     + lines(n, lambda i: f"a == {i} ? {i + 3} : ") + "9) > 5; }\n", [20, 40, 80], False),
+                     + lines(n, lambda i: f"a == {i} ? {i + 3} : ") + "9) > 5; }\n", [20, 40, 80], True),
   "&& chain": (lambda n: "bool f(uint32_t a) { return "
                + " && ".join(f"a != {i}" for i in range(n)) + "; }\n", [20, 40, 80], False),
   "nested loops": (lambda n: "uint32_t f(uint32_t n) {\n  uint32_t s = 0;\n"
@@ -184,7 +184,7 @@ CASES = {
                  [10, 20, 40], False),
   "struct writes": (lambda n: "struct P { uint32_t x; uint32_t y; uint32_t z; };\nstruct P f(struct P p) {\n"
                     + lines(n, lambda i: f"  p.{'xyz'[i % 3]} = p.{'yzx'[i % 3]} + 1;\n")
-                    + "  return p;\n}\n", [20, 40, 80], False),
+                    + "  return p;\n}\n", [20, 40, 80], True),
   "array writes": (lambda n: "uint32_t f(uint32_t k) {\n  uint32_t a[64] = { 0 };\n"
                    + lines(n, lambda i: f"  a[{i % 64}] = a[{(i + 1) % 64}] + k;\n")
                    + "  return a[0];\n}\n", [20, 40, 80], False),
@@ -195,7 +195,7 @@ CASES = {
                     "uint32_t f(uint32_t k) {\n  Node *p = NULL;\n"
                     + lines(n, lambda i: "  Node *n%d = malloc(sizeof(Node));\n  n%d->value = k + %d;\n"
                             "  n%d->next = p;\n  p = n%d;\n" % (i, i, i, i, i))
-                    + "  return p->next->value;\n}\n", [10, 20, 40], False),
+                    + "  return p->next->value;\n}\n", [10, 20, 40], True),
   "functions": (lambda n: lines(n, lambda i: f"uint32_t f{i}(uint32_t a) {{ return a + {i}; }}\n"),
                 [20, 40, 80], True),
   "loops and calls": (lambda n: "uint32_t h(uint32_t a) { return a * 2; }\n"
@@ -205,7 +205,7 @@ CASES = {
   "long file": (long_file, [10, 20, 40], True),
   "api refines": (api, [10, 20, 40], True),
   "call chain": (lambda n: "uint32_t g(uint32_t a) { return a + 1; }\nuint32_t f(uint32_t a) { return "
-                 + "g(" * n + "a" + ")" * n + "; }\n", [20, 40, 80], False),
+                 + "g(" * n + "a" + ")" * n + "; }\n", [20, 40, 80], True),
 }
 
 
