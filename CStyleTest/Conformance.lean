@@ -742,6 +742,55 @@ uint32_t flags(void) {
 }
 #guard flags == 5
 
+-- Stored through a pointer, a member, an element, or to a static variable, and parenthesized.
+struct inner_s {
+  int32_t m;
+};
+struct outer_s {
+  int32_t m;
+  int32_t a[2];
+  struct inner_s in;
+};
+void status_out(int32_t *p) {
+  *p = STATUS_BAD;
+}
+void status_members(struct outer_s *p) {
+  (*p).m = STATUS_BAD;
+  p->a[1] = STATUS_BAD;
+}
+void status_arrow(struct outer_s *p) {
+  p->m = STATUS_BAD;
+}
+void status_out2(int32_t **out) {
+  **out = STATUS_BAD;
+}
+int32_t enumerators_through(void) {
+  int32_t x = 0;
+  status_out(&x);
+  struct outer_s o = { 0 };
+  status_members(&o);
+  struct outer_s q = { 0 };
+  status_arrow(&q);
+  struct outer_s xs[2];
+  xs[1].m = STATUS_BAD;
+  struct outer_s w;
+  w.in.m = STATUS_BAD;
+  w.a[0] = STATUS_BAD;
+  int32_t r = (STATUS_BAD);
+  return x + o.m + o.a[1] + q.m + xs[1].m + w.in.m + w.a[0] + r;
+}
+#guard enumerators_through == 5 + 10 + 5 + 15 + 5
+
+static int32_t status_static = 0;
+static struct outer_s status_static_s;
+int32_t enumerators_static(void) {
+  status_static = STATUS_BAD;
+  status_static_s.m = STATUS_BAD;
+  status_static_s.in.m = (STATUS_BAD);
+  return status_static + status_static_s.m + status_static_s.in.m;
+}
+#guard (enumerators_static 0 default).1 == 15
+
 -- Only C code converts an enumerator: in Lean it is a value of its enum's type, as any constant
 -- is of its own.
 /--
