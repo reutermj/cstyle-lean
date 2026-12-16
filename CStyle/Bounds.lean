@@ -3,7 +3,6 @@ module
 public meta import Lean.Meta.Tactic.Simp.Simproc
 public meta import Lean.Meta.Tactic.Simp.Types
 public meta import Lean.Meta.AppBuilder
-public meta import Lean.Elab.Tactic.Omega
 public import CStyle.Runtime
 
 /-!

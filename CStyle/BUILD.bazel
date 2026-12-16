@@ -94,14 +94,12 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Meta.AppBuilder",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Types",
-        "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Omega",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Simproc",
     ],
     module = "CStyle.Bounds",
     public_deps = [
         ":Runtime",
         "@rules_lean//lean/stdlib:Init",
-        "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Omega",
         "@rules_lean//lean/stdlib:Lean.Meta.AppBuilder",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Simproc",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Types",
@@ -131,14 +129,16 @@ lean_module(
     meta_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
-        "@rules_lean//lean/stdlib:Lean.Elab.Tactic",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Basic",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Cases",
     ],
     module = "CStyle.Termination",
     public_deps = [
         ":Syntax",
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
-        "@rules_lean//lean/stdlib:Lean.Elab.Tactic",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Basic",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Cases",
     ],
     visibility = ["//:__subpackages__"],
 )
@@ -177,14 +177,16 @@ lean_module(
     meta_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
-        "@rules_lean//lean/stdlib:Lean.Elab.Tactic",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Basic",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Main",
     ],
     module = "CStyle.Property",
     public_deps = [
         ":Syntax",
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
-        "@rules_lean//lean/stdlib:Lean.Elab.Tactic",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Basic",
+        "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Main",
     ],
     visibility = ["//:__subpackages__"],
 )
