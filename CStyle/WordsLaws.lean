@@ -20,33 +20,60 @@ class LawfulWords (σ : Type) [Words σ] : Prop where
   get_zero : ∀ j, Words.get (Words.zero : σ) j = 0
   ext : ∀ a b : σ, (∀ j, j < Words.size σ → Words.get a j = Words.get b j) → a = b
 
-/-- `lawful_words n`: `LawfulWords` for `Words<n>`, by cases on the word index. -/
+/-! `lawful_words` proves each law by walking the chain of `if j = m` that `Words.get` unfolds to,
+one step lemma per test, rather than by cases on `j`: there every case reduces the whole chain
+again, which grows with the cube of the number of words. -/
+
+private theorem get_set_step {i j m : Nat} {v a L R : UInt64}
+    (ih : m + 1 ≤ j → L = if i = j then v else R) (h : m ≤ j) :
+    (if j = m then (if i = m then v else a) else L) = if i = j then v else (if j = m then a else R) := by
+  by_cases hm : j = m
+  · subst hm; simp
+  · rw [ite_eq_right hm, ite_eq_right hm]; exact ih (by omega)
+
+private theorem get_ge_step {j m n : Nat} {a L : UInt64} (hm : m < n) (hj : n ≤ j) (ih : L = 0) :
+    (if j = m then a else L) = 0 := by
+  rw [ite_eq_right (by omega)]; exact ih
+
+private theorem get_zero_step {j m : Nat} {L : UInt64} (ih : L = 0) :
+    (if j = m then (0 : UInt64) else L) = 0 := by
+  rw [ih]; exact ite_self 0
+
+/-- `lawful_words n`: `LawfulWords` for `Words<n>`. -/
 macro "lawful_words" n:num : command => do
   let k := n.getNat
   let name := Lean.mkIdent (.mkSimple s!"Words{k}")
   let getGe := Lean.mkIdent (.str (.mkSimple s!"Words{k}") "get_ge")
   let j := Lean.mkIdent `j
+  -- Hygienic, as `st` and `hj` were when written in the quotation: they name `get_ge`'s binders.
+  let st := Lean.mkIdent (← Lean.MonadQuotation.addMacroScope `st)
+  let hj := Lean.mkIdent (← Lean.MonadQuotation.addMacroScope `hj)
+  let i := Lean.mkIdent `i
+  let v := Lean.mkIdent `v
   let injEq := Lean.mkIdent (.str (.str (.mkSimple s!"Words{k}") "mk") "injEq")
-  let parts ← (List.range k).toArray.mapM fun i =>
-    `(h $(Lean.Syntax.mkNumLit (toString i)) (by decide))
-  `(theorem $getGe (st : $name) ($j : Nat) (hj : $n ≤ $j) : Words.get st $j = 0 := by
-      simp only [Words.get]
-      repeat rw [ite_eq_right_iff.mpr (fun h => absurd h (by omega))]
+  let ms := (List.range k).toArray.map fun m => Lean.Syntax.mkNumLit (toString m)
+  let ws := (List.range k).toArray.map fun m => Lean.mkIdent (.mkSimple s!"w{m}")
+  -- `Words.get` of `st`, of `Words.set st i v` and of `Words.zero`, unfolded.
+  let get ← (ms.zip ws).foldrM (fun (m, w) acc => `(ite ($j = $m) $st.$w:ident $acc)) (← `(0))
+  let getSet ← (ms.zip ws).foldrM (fun (m, w) acc =>
+    `(ite ($j = $m) (ite ($i = $m) $v $st.$w:ident) $acc)) (← `(0))
+  let getZero ← ms.foldrM (fun m acc => `(ite ($j = $m) (0 : UInt64) $acc)) (← `(0))
+  let setPf ← ms.foldrM (fun m acc => `(fun h => get_set_step (m := $m) $acc h))
+    (← `(fun h => absurd h (Nat.not_le_of_lt $hj)))
+  let gePf ← ms.foldrM (fun m acc => `(get_ge_step (m := $m) (Nat.le_of_ble_eq_true rfl) $hj $acc))
+    (← `(rfl))
+  let zeroPf ← ms.foldrM (fun _ acc => `(get_zero_step $acc)) (← `(rfl))
+  let parts ← ms.mapM fun m => `(h $m (by decide))
+  `(theorem $getGe ($st : $name) ($j : Nat) ($hj : $n ≤ $j) : Words.get $st $j = 0 :=
+      show $get = 0 from $gePf
     instance : LawfulWords $name where
-      get_set := fun st i v $j hj => by
-        have hj : $j < $n := hj
-        iterate $n (rcases Nat.lt_succ_iff_lt_or_eq.mp hj with hj | h; case inr => subst h; rfl)
-        exact absurd hj (Nat.not_lt_zero _)
-      get_zero := fun $j => by
-        by_cases hj : $j < $n
-        · iterate $n (rcases Nat.lt_succ_iff_lt_or_eq.mp hj with hj | h; case inr => subst h; rfl)
-          exact absurd hj (Nat.not_lt_zero _)
-        · exact $getGe _ _ (by omega)
+      get_set := fun $st $i $v $j $hj =>
+        show $getSet = if $i = $j then $v else $get from $setPf (Nat.zero_le _)
+      get_zero := fun $j => show $getZero = 0 from $zeroPf
       ext := fun a b h => by
         cases a; cases b
         simp only [$injEq:ident]
         exact ⟨$parts,*⟩)
-
 
 lawful_words 2
 lawful_words 3
