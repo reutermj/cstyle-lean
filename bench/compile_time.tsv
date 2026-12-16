@@ -4,21 +4,21 @@ empty	1.248
 stmts u32 20	0.211
 stmts u32 40	0.401
 stmts u32 80	0.810
-locals 20	0.186
+locals 20	0.206
 locals 40	0.355
-locals 80	0.716
-ifs 20	0.451
-ifs 40	0.921
-ifs 80	2.000
+locals 80	0.717
+ifs 20	0.452
+ifs 40	0.922
+ifs 80	2.001
 early returns 20	0.320
 early returns 40	0.636
-early returns 80	1.333
+early returns 80	1.334
 switch cases 20	0.334
-switch cases 40	0.643
+switch cases 40	0.644
 switch cases 80	1.305
 switch returns 20	0.308
 switch returns 40	0.601
-switch returns 80	1.224
+switch returns 80	1.225
 expr left u32 20	0.102
 expr left u32 40	0.184
 expr left u32 80	0.373
@@ -33,49 +33,49 @@ expr u8 div 40	0.205
 expr u8 div 80	0.410
 nested ?: 20	0.271
 nested ?: 40	0.594
-nested ?: 80	1.472
+nested ?: 80	1.473
 nested ?: u8 20	0.333
-nested ?: u8 40	0.730
+nested ?: u8 40	0.731
 nested ?: u8 80	1.805
 nested ?: lits 20	0.572
 nested ?: lits 40	1.348
-nested ?: lits 80	3.613
+nested ?: lits 80	3.614
 && chain 20	0.259
-&& chain 40	0.736
-&& chain 80	2.652
+&& chain 40	0.737
+&& chain 80	2.651
 nested loops 5	0.269
 nested loops 10	0.522
 nested loops 20	1.118
-struct members 10	4.640
-struct members 20	25.811
-struct members 40	179.097
-bit fields 10	1.712
+struct members 10	4.641
+struct members 20	25.810
+struct members 40	179.099
+bit fields 10	1.713
 bit fields 20	4.456
-bit fields 40	12.290
+bit fields 40	12.288
 struct writes 20	1.008
 struct writes 40	1.428
 struct writes 80	3.513
-array writes 20	4.446
-array writes 40	17.097
-array writes 80	74.088
+array writes 20	4.447
+array writes 40	17.093
+array writes 80	74.117
 pointer writes 20	1.037
 pointer writes 40	2.058
 pointer writes 80	6.234
 heap pointers 10	0.730
 heap pointers 20	1.383
-heap pointers 40	4.139
-functions 20	0.329
+heap pointers 40	4.138
+functions 20	0.328
 functions 40	0.649
 functions 80	1.291
-loops and calls 10	0.766
-loops and calls 20	1.588
-loops and calls 40	3.576
-long file 10	1.118
-long file 20	2.205
-long file 40	4.382
-api refines 10	2.951
-api refines 20	4.687
-api refines 40	8.187
+loops and calls 10	0.614
+loops and calls 20	1.256
+loops and calls 40	2.793
+long file 10	1.120
+long file 20	2.210
+long file 40	4.393
+api refines 10	2.950
+api refines 20	4.688
+api refines 40	8.180
 call chain 20	0.070
 call chain 40	0.102
 call chain 80	0.166
@@ -83,55 +83,55 @@ CStyle/Bounds.lean	2.060
 CStyle/Check.lean	2.148
 CStyle/Header.lean	2.366
 CStyle/HeapArrays.lean	0.920
-CStyle/Implements.lean	14.322
-CStyle/Laws.lean	51.769
-CStyle/Moves.lean	22.785
+CStyle/Implements.lean	14.321
+CStyle/Laws.lean	51.753
+CStyle/Moves.lean	22.780
 CStyle/Property.lean	4.893
-CStyle/Refines.lean	7.873
-CStyle/Runtime.lean	5.211
-CStyle/Struct.lean	115.218
-CStyle/Syntax.lean	149.170
+CStyle/Refines.lean	7.874
+CStyle/Runtime.lean	5.208
+CStyle/Struct.lean	115.219
+CStyle/Syntax.lean	149.144
 CStyle/Termination.lean	2.323
-CStyle/Words.lean	26.010
-CStyle/WordsLaws.lean	57.073
-CStyleTest/Basics.lean	23.535
-CStyleTest/Check.lean	1.271
+CStyle/Words.lean	26.012
+CStyle/WordsLaws.lean	57.078
+CStyleTest/Basics.lean	23.524
+CStyleTest/Check.lean	1.272
 CStyleTest/CheckFails.lean	1.830
 CStyleTest/ClaimApi/Implementation.lean	8.703
-CStyleTest/ClaimApi/Proofs.lean	15.134
+CStyleTest/ClaimApi/Proofs.lean	15.135
 CStyleTest/ClaimApi/Properties.lean	3.483
-CStyleTest/ClaimApi/Spec.lean	5.965
+CStyleTest/ClaimApi/Spec.lean	5.966
 CStyleTest/Conformance.lean	8.599
-CStyleTest/Everyday.lean	37.326
-CStyleTest/ExtApi.lean	3.114
-CStyleTest/ExtLean.lean	3.899
-CStyleTest/Forms.lean	5.151
-CStyleTest/Handles.lean	6.674
-CStyleTest/HeaderApi.lean	4.429
+CStyleTest/Everyday.lean	37.307
+CStyleTest/ExtApi.lean	3.115
+CStyleTest/ExtLean.lean	3.898
+CStyleTest/Forms.lean	5.149
+CStyleTest/Handles.lean	6.678
+CStyleTest/HeaderApi.lean	4.427
 CStyleTest/Headers.lean	1.574
-CStyleTest/Heap.lean	9.864
-CStyleTest/Implements.lean	5.684
-CStyleTest/ImplementsFfi.lean	1.280
+CStyleTest/Heap.lean	9.862
+CStyleTest/Implements.lean	5.683
+CStyleTest/ImplementsFfi.lean	1.279
 CStyleTest/Imports.lean	1.302
 CStyleTest/ImportsA.lean	1.956
 CStyleTest/ImportsB.lean	1.956
-CStyleTest/Large.lean	33.142
+CStyleTest/Large.lean	33.144
 CStyleTest/LayoutFfi.lean	2.105
 CStyleTest/Libc.lean	2.458
 CStyleTest/Loops.lean	3.718
-CStyleTest/Models.lean	7.020
+CStyleTest/Models.lean	7.018
 CStyleTest/OutParams.lean	5.095
-CStyleTest/PlainC.lean	3.583
+CStyleTest/PlainC.lean	3.582
 CStyleTest/Pointers.lean	4.872
 CStyleTest/Properties.lean	8.642
-CStyleTest/Refines.lean	6.719
-CStyleTest/RefinesClaim.lean	21.520
-CStyleTest/Statics.lean	5.224
+CStyleTest/Refines.lean	6.718
+CStyleTest/RefinesClaim.lean	21.522
+CStyleTest/Statics.lean	5.225
 CStyleTest/StaticsA.lean	1.309
 CStyleTest/Tagged.lean	5.236
 CStyleTest/TicketApi/Ffi.lean	1.279
 CStyleTest/TicketApi/Implementation.lean	2.085
 CStyleTest/TicketApi/Properties.lean	1.705
 CStyleTest/TicketApi/Spec.lean	1.836
-CStyleTest/Typedefs.lean	6.868
-CStyleTest/Unions.lean	9.391
+CStyleTest/Typedefs.lean	6.869
+CStyleTest/Unions.lean	9.389
