@@ -1140,6 +1140,47 @@ int32_t call_first(void) {
 -- 6 * 1000 + 1, where GCC and Clang give 5 * 1000 + 1; `y` is 6 + 5, as GCC and Clang give.
 #guard call_first == 600111
 
+int32_t next_value(int32_t *s) {
+  *s = *s * 5 + 1;
+  return *s;
+}
+
+struct lexer {
+  int32_t pos;
+};
+
+int32_t next_pos(struct lexer *l) {
+  l->pos += 1;
+  return l->pos;
+}
+
+struct pair_v {
+  int32_t a;
+  int32_t b;
+};
+
+int32_t operands_in_order(void) {
+  int32_t s = 1;
+  int32_t r = next_value(&s) * 1000 + next_value(&s);
+  bool less = next_value(&s) < next_value(&s);
+  struct lexer l = { 0 };
+  struct pair_v p = { next_value(&s), next_pos(&l) + next_pos(&l) * 10 };
+  return (r - p.a) * 10 + (less ? 1 : 0) + p.b * 100;
+}
+-- The operands of an operator, and the values of a brace initializer, are computed left to right,
+-- calls included, as GCC and Clang compute them: 6 then 31, 156 < 781, then 3906 and 1 + 2 * 10.
+#guard operands_in_order == 2125 * 10 + 1 + 2100
+
+int32_t next_two(struct lexer *l) {
+  return next_pos(l) + next_pos(l) * 10;
+}
+
+int32_t operands_through_pointer(void) {
+  struct lexer *l = malloc(sizeof(struct lexer));
+  return next_two(l);
+}
+#guard operands_through_pointer == 1 + 2 * 10
+
 /-! Undefined in C, defined by the core. -/
 
 int32_t signed_overflow(int32_t x) {
@@ -1347,31 +1388,37 @@ extern uint32_t shared_counter;
 #guard_msgs in
 static const uint32_t LIMIT = 4;
 
+int32_t pair_of(int32_t a, int32_t b) {
+  return a * 1000 + b;
+}
+
 /--
-error: `&x`, passed to `bump_return`, and `&x`, passed to `bump_return`, reach the same object, which one of the calls writes through, and C leaves open which call is made first: make the calls in separate statements
+error: `&x`, passed to `bump_return`, and `&x`, passed to `bump_return`, in different arguments of one call, reach the same object, which one of the calls writes through: C leaves open which argument is computed first, and GCC and Clang differ. Make the calls in separate statements
 -/
 #guard_msgs in
 int32_t two_calls_one_object(void) {
   int32_t x = 5;
-  return bump_return(&x, x) * 10 + bump_return(&x, x);
+  return pair_of(bump_return(&x, x), bump_return(&x, x));
 }
 
 -- Through the argument of a third call too, and where one of them only reads.
 /--
-error: `&s`, passed to `read_m`, and `&(s.m)`, passed to `bump_return`, reach the same object, which one of the calls writes through, and C leaves open which call is made first: make the calls in separate statements
+error: `&s`, passed to `read_m`, and `&(s.m)`, passed to `bump_return`, in different arguments of one call, reach the same object, which one of the calls writes through: C leaves open which argument is computed first, and GCC and Clang differ. Make the calls in separate statements
 -/
 #guard_msgs in
 int32_t read_and_write_in_arguments(void) {
   struct inner_m s = { 5 };
-  return plus_ten(read_m(&s)) + bump_return(&(s.m), 0);
+  return pair_of(plus_ten(read_m(&s)), bump_return(&(s.m), 0));
 }
 
--- Two calls that only read may be made in either order.
-int32_t two_reads(void) {
+-- Two calls that only read may be made in either order, and the operands of one argument are
+-- computed left to right, as elsewhere.
+int32_t calls_in_one_argument(void) {
   struct inner_m s = { 5 };
-  return read_m(&s) + read_m(&(s));
+  int32_t x = 5;
+  return pair_of(read_m(&s), read_m(&(s))) * 100000 + pair_of(bump_return(&x, x) + bump_return(&x, x), 1);
 }
-#guard two_reads == 10
+#guard calls_in_one_argument == 500500000 + 11001
 
 /-- error: `&` is supported only on the argument of a call -/
 #guard_msgs in
@@ -1650,6 +1697,5 @@ error: `via_callee` uses the static variable `tally`, so it cannot also be passe
 -/
 #guard_msgs in
 static int32_t static_and_pointer(void) {
-  int32_t r = set_tally_read_p(&tally);
-  return r + via_callee(&tally);
+  return set_tally_read_p(&tally) + via_callee(&tally);
 }

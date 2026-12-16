@@ -1538,9 +1538,10 @@ meta def sourceText : Lean.Elab.Term.TermElabM (Syntax → String) := do
         since {tail}"
   throwErrorAt stx[9] msg
 
-/-- `c_order% f j g k a b`: `()`, for calls of `f` and `g` in one expression, whose arguments `j`,
-`a`, and `k`, `b`, reach the same object, which is an error if either call writes through its
-argument: C leaves open which of the two calls is made first. -/
+/-- `c_order% f j g k a b`: `()`, for calls of `f` and `g` in different arguments of one call,
+whose arguments `j`, `a`, and `k`, `b`, reach the same object, which is an error if either call
+writes through its argument: C leaves open which of the two calls is made first, and GCC and Clang
+make them in different orders. -/
 syntax (name := cOrder) "c_order%" ident num ident num cexpr cexpr : term
 
 @[term_elab cOrder] meta def elabCOrder : Lean.Elab.Term.TermElab := fun stx _ => do
@@ -1548,8 +1549,9 @@ syntax (name := cOrder) "c_order%" ident num ident num cexpr cexpr : term
   unless (← writes stx[1] stx[2]) || (← writes stx[3] stx[4]) do return .const ``Unit.unit []
   let text ← sourceText
   throwErrorAt stx[6] s!"`{text stx[5]}`, passed to `{stx[1].getId}`, and `{text stx[6]}`, passed \
-    to `{stx[3].getId}`, reach the same object, which one of the calls writes through, and C leaves \
-    open which call is made first: make the calls in separate statements"
+    to `{stx[3].getId}`, in different arguments of one call, reach the same object, which one of the \
+    calls writes through: C leaves open which argument is computed first, and GCC and Clang differ. \
+    Make the calls in separate statements"
 
 @[term_elab cRes] meta def elabCRes : Lean.Elab.Term.TermElab := fun stx expected? => do
   let r : Term := ⟨stx[2]⟩
@@ -2326,9 +2328,9 @@ meta def ownRefs (ctx : Ctx) (e : Syntax) : CallRefs :=
 meta partial def callRefs (ctx : Ctx) (e : Syntax) : CallRefs :=
   e.getArgs.foldl (· ++ callRefs ctx ·) #[] ++ ownRefs ctx e
 
-/-- The checks that no two calls in different parts of an expression, which C evaluates in an
-order it leaves open, are passed the same object where either writes through it: `refs` has each
-part's arguments passed by reference. -/
+/-- The checks that no two calls in different arguments of one call are passed the same object
+where either writes through it: C leaves open the order the arguments are computed in, and GCC and
+Clang differ on it. `refs` has each argument's arguments passed by reference. -/
 meta def orderChecks (refs : Array CallRefs) : MacroM (Array (TSyntax `doElem)) := do
   let mut checks := #[]
   for h : i in [0:refs.size] do
@@ -2453,15 +2455,27 @@ meta partial def hoistNested (ctx : Ctx) (e : Syntax) :
       let test ← if op == "&&" then `($(⟨r⟩)) else `(!$(⟨r⟩))
       return (pre ++ #[← `(doElem| let mut $(⟨r⟩):ident : Bool := $ca),
         ← `(doElem| if $test then $body)], Syntax.node .none ``eVar #[r], refsA ++ refsB)
+  -- Operands are computed left to right, as GCC and Clang compute them, so only a call's
+  -- arguments, whose order they differ on, are checked.
+  if e.isOfKind ``eCall then
+    let (pre, args, refs) ← hoistParts ctx e[2].getArgs
+    return ((← orderChecks refs) ++ pre, e.setArg 2 (e[2].setArgs args),
+      refs.foldl (· ++ ·) #[] ++ ownRefs ctx e)
+  let (pre, args, refs) ← hoistParts ctx e.getArgs
+  return (pre, e.setArgs args, refs.foldl (· ++ ·) #[])
+
+/-- `hoistNested` of each of `parts`, left to right. -/
+meta partial def hoistParts (ctx : Ctx) (parts : Array Syntax) :
+    MacroM (Array (TSyntax `doElem) × Array Syntax × Array CallRefs) := do
   let mut pre := #[]
   let mut args := #[]
   let mut refs := #[]
-  for a in e.getArgs do
+  for a in parts do
     let (p, a', r) ← hoistNested ctx a
     pre := pre ++ p
     args := args.push a'
     refs := refs.push r
-  return ((← orderChecks refs) ++ pre, e.setArgs args, refs.foldl (· ++ ·) #[] ++ ownRefs ctx e)
+  return (pre, args, refs)
 
 end
 
@@ -2570,7 +2584,12 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
     -- `[N]` or `[]`: the size is the second of three arguments.
     let arr := decl[2].getArgs
     let size ← (if arr.size == 3 then optional? arr[1]! else none).mapM (transExpr ⟨·⟩)
-    let brace := init.filter fun i => i.getNumArgs == 3 && i[0].isToken "{"
+    let mut brace := init.filter fun i => i.getNumArgs == 3 && i[0].isToken "{"
+    -- The calls in a brace initializer's values are made first, left to right.
+    if let some b := brace then
+      let (pre, b, _) ← hoistNested ctx b
+      out := out ++ pre
+      brace := some b
     let designated := brace.filter fun b => b[1].getSepArgs.any (·.isOfKind ``cfieldInit)
     let elems ← if designated.isSome then pure none
       else brace.mapM fun b => b[1].getSepArgs.mapM fun a => do storedAs a (← transExpr ⟨a⟩)
