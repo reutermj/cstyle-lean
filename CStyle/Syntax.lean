@@ -1605,6 +1605,11 @@ meta partial def transPath (e : TSyntax `cexpr) :
     -- A literal index is the `Nat` it would default to at the end of the function, given now:
     -- left open, its `OfNat` instance is retried at each later statement.
     let i ← if (unparen raw[2]).isOfKind ``eNum then `(($i : Nat)) else pure i
+    -- Arithmetic has C's type, with no expected type to convert to. Given `CIndex.toNat`'s
+    -- open one, it would wait until the end of the function to find that out.
+    let rec unparenTerm (t : Syntax) : Syntax :=
+      if t.isOfKind ``Lean.Parser.Term.paren then unparenTerm t[1] else t
+    let i ← if [``cArith, ``cCond].any (unparenTerm i).isOfKind then `(($i :)) else pure i
     return (base, steps.push (← `(cpathStep| [CIndex.toNat $i])))
   -- A variable, possibly `s.a.b`, which `c_path%` and assignment split into its members.
   | ``eVar => if raw[0].getId == `NULL then return (← `(c_null%), #[]) else return (⟨raw[0]⟩, #[])
