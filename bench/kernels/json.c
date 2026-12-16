@@ -106,7 +106,7 @@ static uint32_t emit_number(char out[], uint32_t pos, uint32_t x) {
 static uint64_t run(uint64_t n) {
   uint64_t acc = 0;
   char *text = calloc(20000, sizeof(char));
-  for (uint64_t r = 0; r < n; r++) {
+  for (uint64_t r = 0; r < n; r += 1) {
     uint32_t pos = 0;
     uint32_t x = (uint32_t)r + 7u;
     uint32_t open = 0;

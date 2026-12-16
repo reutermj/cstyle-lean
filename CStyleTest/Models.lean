@@ -49,7 +49,7 @@ export nh_status nh_claim_core<nh_host *host>(nh_device *device, nh_core **out) 
   uint32_t d = nh_device_index<host>(device);
   if (d >= host->num_devices) return NH_BAD_DEVICE;
   -- `cores` holds 4, whatever `num_cores` says.
-  for (uint32_t i = 0; i < host->devices[d].num_cores && i < 4; i++) {
+  for (uint32_t i = 0; i < host->devices[d].num_cores && i < 4; i += 1) {
     if (!host->devices[d].cores[i].claimed) {
       host->devices[d].cores[i].claimed = true;
       *out = nh_core_handle(d, i);
@@ -82,7 +82,7 @@ example : nh_host → nh_device.«*» → nh_core.«*» →
 
 export uint32_t nh_total(const uint32_t xs[], uint32_t n) {
   uint32_t t = 0;
-  for (uint32_t i = 0; i < n; i++) t += xs[i];
+  for (uint32_t i = 0; i < n; i += 1) t += xs[i];
   return t;
 }
 
@@ -114,7 +114,7 @@ uint32_t claims(uint32_t dev) {
   nh_host h = two_devices();
   nh_core *c = NULL;
   uint32_t r = 0;
-  for (uint32_t k = 0; k < 4; k++) {
+  for (uint32_t k = 0; k < 4; k += 1) {
     nh_status s = nh_claim_core<&h>(device(dev), &c);
     r = r * 10 + (uint32_t)s;
   }

@@ -20,11 +20,11 @@ static uint64_t run(uint64_t n) {
   uint32_t h5 = 0x9b05688c;
   uint32_t h6 = 0x1f83d9ab;
   uint32_t h7 = 0x5be0cd19;
-  for (uint64_t r = 0; r < n; r++) {
-    for (uint32_t i = 0; i < 16; i++) {
+  for (uint64_t r = 0; r < n; r += 1) {
+    for (uint32_t i = 0; i < 16; i += 1) {
       w[i] = (uint32_t)r * 0x9e3779b9 + i;
     }
-    for (uint32_t j = 16; j < 64; j++) {
+    for (uint32_t j = 16; j < 64; j += 1) {
       uint32_t x = w[j - 15];
       uint32_t y = w[j - 2];
       uint32_t s0 = ((x >> 7) | (x << 25)) ^ ((x >> 18) | (x << 14)) ^ (x >> 3);
@@ -39,7 +39,7 @@ static uint64_t run(uint64_t n) {
     uint32_t f = h5;
     uint32_t g = h6;
     uint32_t h = h7;
-    for (uint32_t t = 0; t < 64; t++) {
+    for (uint32_t t = 0; t < 64; t += 1) {
       uint32_t bs1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7));
       uint32_t ch = (e & f) ^ (~e & g);
       uint32_t t1 = h + bs1 + ch + k[t] + w[t];

@@ -36,12 +36,12 @@ nh_core *core_handle(uint32_t i) {
 
 uint32_t ticket(void) {
   uint32_t t = next_ticket;
-  next_ticket++;
+  next_ticket += 1;
   return t;
 }
 
 export nh_status claim_core(nh_core **out) {
-  for (uint32_t i = 0; i < MAX_CORES; i++) {
+  for (uint32_t i = 0; i < MAX_CORES; i += 1) {
     if (claimed[i] == 0) {
       claimed[i] = 1;
       stats.claims += 1;
@@ -121,7 +121,7 @@ static Node *head = NULL;
 
 -- Recursion passes them on.
 uint32_t down(uint32_t n) {
-  depth++;
+  depth += 1;
   if (n == 0) return depth;
   return down(n - 1);
 }
@@ -223,7 +223,7 @@ bool is_even(uint32_t n);
 /-- error: functions calling each other cannot use static variables: `is_odd` uses `depth` -/
 #guard_msgs in
 bool is_odd(uint32_t n) {
-  depth++;
+  depth += 1;
   if (n == 0) return false;
   return is_even(n - 1);
 }
@@ -236,7 +236,7 @@ bool is_odd(uint32_t n) {
 /-- error: functions calling each other cannot use static variables: `is_even` uses `depth` -/
 #guard_msgs in
 bool is_even(uint32_t n) {
-  depth++;
+  depth += 1;
   if (n == 0) return true;
   return is_odd(n - 1);
 }

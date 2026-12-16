@@ -17,7 +17,7 @@ static struct Body step(struct Body b, double dt) {
 static uint64_t run(uint64_t n) {
   struct Body b = { .vx = 1.0, .vy = 2.0 };
   double dt = 1.0 / (double)n;
-  for (uint64_t i = 0; i < n; i++) {
+  for (uint64_t i = 0; i < n; i += 1) {
     b = step(b, dt);
   }
   return (uint64_t)((b.x + b.y) * 1000000.0);

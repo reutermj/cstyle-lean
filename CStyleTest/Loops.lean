@@ -39,7 +39,7 @@ theorem steps_to_zero_eq (n : uint32_t) : steps_to_zero n = n := by
 
 uint32_t count(uint32_t n) {
   uint32_t c = 0;
-  for (uint32_t i = 0; i < n; i++) {
+  for (uint32_t i = 0; i < n; i += 1) {
     c += 1;
   }
   return c;

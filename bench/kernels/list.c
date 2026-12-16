@@ -35,9 +35,9 @@ static uint64_t sum(const Node *list) {
 
 static uint64_t run(uint64_t n) {
   uint64_t acc = 0;
-  for (uint64_t r = 0; r < n; r++) {
+  for (uint64_t r = 0; r < n; r += 1) {
     Node *list = NULL;
-    for (uint64_t i = 0; i < 1000; i++) {
+    for (uint64_t i = 0; i < 1000; i += 1) {
       list = push(list, i ^ r);
     }
     list = reverse(list);

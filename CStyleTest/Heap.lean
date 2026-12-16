@@ -47,15 +47,15 @@ i32 demo() {
 
 u32 squares() {
   u32 *a = malloc(sizeof(u32) * 4);
-  for (u32 i = 0; i < 4; i++) a[i] = i * i;
+  for (u32 i = 0; i < 4; i += 1) a[i] = i * i;
   return a[3] + a[1];
 }
 
 double average(u32 n) {
   double *xs = calloc(n, sizeof(double));
-  for (u32 i = 0; i < n; i++) xs[i] = (double)i;
+  for (u32 i = 0; i < n; i += 1) xs[i] = (double)i;
   double s = 0.0;
-  for (u32 j = 0; j < n; j++) s += xs[j];
+  for (u32 j = 0; j < n; j += 1) s += xs[j];
   return s / (double)n;
 }
 
@@ -304,7 +304,7 @@ variable holding one, returns the array; a `T *p` parameter the function subscri
 
 double *ramp(u32 n) {
   double *xs = calloc(n, sizeof(double));
-  for (u32 i = 0; i < n; i++) xs[i] = (double)i * 0.5;
+  for (u32 i = 0; i < n; i += 1) xs[i] = (double)i * 0.5;
   return xs;
 }
 
@@ -314,12 +314,12 @@ u32 *zeros(u32 n) {
 
 double sum_all(const double *xs, u32 n) {
   double s = 0.0;
-  for (u32 i = 0; i < n; i++) s += xs[i];
+  for (u32 i = 0; i < n; i += 1) s += xs[i];
   return s;
 }
 
 void scale_all(double *xs, u32 n, double k) {
-  for (u32 i = 0; i < n; i++) xs[i] *= k;
+  for (u32 i = 0; i < n; i += 1) xs[i] *= k;
 }
 
 double arrays_out() {

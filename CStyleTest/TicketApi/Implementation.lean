@@ -13,7 +13,7 @@ static uint32_t next = 1;
 implements tk_status tk_take(uint32_t *ticket) {
   if (next > 100) return TK_EMPTY;
   *ticket = next;
-  next++;
+  next += 1;
   return TK_OK;
 }
 

@@ -276,13 +276,12 @@ meta def declare (moved : Moved) (d : Syntax) : MoveM Moved := do
 meta def checkSimple (moved : Moved) (s : Syntax) : MoveM Moved := do
   match s.getKind with
   | ``assign => assignTo moved s[0] s[2]
-  | ``compoundAssign | ``postIncr =>
+  | ``compoundAssign =>
     let moved ← s.getArgs.foldlM (fun acc a => if a.isAtom then pure acc else useExpr acc a) moved
     if let some p := pathOf? s[0] then
       if p.length > 1 && (← isViewPath p) then
         throwErrorAt s[0] "`{p.head!}` points to `const` data: it cannot be written through"
     return moved
-  | ``preIncr => useExpr moved s[1]
   | _ => return moved
 
 /-- Checks that the function can hand back its out-parameters where it returns: none was moved. -/

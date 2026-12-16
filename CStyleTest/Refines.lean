@@ -28,7 +28,7 @@ extern bool nh_drv_reserve<nh_host *host>(uint32_t dev, uint32_t *slot) {
   if (dev >= 2) return false;
   if (host->claimed[dev] >= host->cores[dev]) return false;
   *slot = host->claimed[dev];
-  host->claimed[dev]++;
+  host->claimed[dev] += 1;
   return true;
 }
 
@@ -58,7 +58,7 @@ implements nh_status nh_claim_core(uint32_t dev, nh_core **out) {
     if (dev >= 2) return NH_BAD_DEVICE;
     return NH_BUSY;
   }
-  claims++;
+  claims += 1;
   *out = nh_core_handle(dev, slot);
   return NH_OK;
 }

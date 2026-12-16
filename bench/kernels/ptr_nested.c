@@ -23,7 +23,7 @@ static void record(Stats *s, uint32_t v) {
 static uint64_t run(uint64_t n) {
   Stats st = {0};
   uint32_t x = 1;
-  for (uint64_t i = 0; i < n; i++) {
+  for (uint64_t i = 0; i < n; i += 1) {
     x = x * 1664525 + 1013904223;
     record(&st, x >> 16);
   }

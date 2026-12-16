@@ -19,7 +19,7 @@ struct __attribute__((packed)) Header {
 
 uint32_t sum(uint32_t xs[], uint32_t n) {
   uint32_t total = 0;
-  for (uint32_t i = 0; i < n; i++) {
+  for (uint32_t i = 0; i < n; i += 1) {
     total += xs[i];
   }
   return total;
@@ -75,7 +75,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `implements T f(...)` | With `open CStyle.Ext.Api`: `f.impl`, the code C runs for the export `f`; see [Implementations](#implementations). |
 | `static T x = …;` at the top level | A variable of the module, which a function using it takes as a hidden parameter; see [Static variables](#static-variables). |
 | A local declared again in another scope, as `i` in two loops | Renamed within its scope (`i_1`): Lean allows one mutable variable of a name per function. |
-| Locals, assignment, `+=` and the other compound assignments, `x++`, `++x` | `let mut` and reassignment |
+| Locals, assignment, `+=` and the other compound assignments | `let mut` and reassignment. `x++` and `x--` are not supported: write `x += 1` and `x -= 1` |
 | `if`/`else`, `while`, `do … while`, `for`, `break`, `continue`, `return` | Lean's `do` notation |
 | `switch` with `case`/`default` | An `if` chain. Each case must end in `break`, `return` or `continue`. Several labels may share a body. |
 | `struct`, `struct __attribute__((packed))` | C's memory layout, so C code can share it; see [Structs](#structs). |
@@ -424,7 +424,7 @@ export nh_status nh_claim_core<nh_host *host>(nh_device *device, nh_core **out) 
   uint32_t d = nh_device_index<host>(device);
   if (d >= host->num_devices) return NH_BAD_DEVICE;
   -- `cores` holds 4, whatever `num_cores` says.
-  for (uint32_t i = 0; i < host->devices[d].num_cores && i < 4; i++) {
+  for (uint32_t i = 0; i < host->devices[d].num_cores && i < 4; i += 1) {
     if (!host->devices[d].cores[i].claimed) {
       host->devices[d].cores[i].claimed = true;
       *out = nh_core_handle(d, i);
@@ -549,12 +549,12 @@ static uint32_t next_ticket = 1;
 
 uint32_t ticket(void) {
   uint32_t t = next_ticket;
-  next_ticket++;
+  next_ticket += 1;
   return t;
 }
 
 export nh_status claim_core(nh_core **out) {
-  for (uint32_t i = 0; i < MAX_CORES; i++) {
+  for (uint32_t i = 0; i < MAX_CORES; i += 1) {
     if (claimed[i] == 0) {
       claimed[i] = 1;
       *out = core_handle(i);
@@ -600,7 +600,7 @@ implements nh_status nh_claim_core(int32_t fd, nh_core **out) {
   if (fd < 0 || fd >= 2) return NH_BAD_DEVICE;
   uint32_t slot = 0;
   if (nh_drv_reserve(fd, &slot) != 0) return NH_BUSY;
-  claims++;
+  claims += 1;
   *out = nh_core_handle(fd, slot);
   return NH_OK;
 }
@@ -747,7 +747,9 @@ C's meaning, what it rejects, the choices it makes where C leaves one, and the k
   [docs/core.md](docs/core.md#expressions).
 - **Defined overflow.** Every integer operation wraps, including signed ones, division by zero
   gives 0, and remainder by zero gives the dividend.
-- **Comments are Lean's** `--` and `/- -/`. As a result `x--` cannot be written; use `x -= 1`.
+- **Comments are Lean's** `--` and `/- -/`. As a result there is no `--`, and so no `++` either:
+  write `x += 1` and `x -= 1`. Each is an error saying so, including `--x;` alone on a line, which
+  Lean would otherwise skip as a comment.
 - **`(x) - y`** is a subtraction when `x` is a variable and a cast of `-y` when `x` names a type,
   as in C; elaboration decides, since the parser cannot.
 - **`a < b > (c)`**, where `CStyle.Ext.Api` is open, is a call passing the model argument `b`

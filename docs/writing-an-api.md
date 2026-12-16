@@ -63,7 +63,7 @@ typedef struct {
 export nh_status nh_claim_core<nh_host *host>(nh_device *device, nh_core **out) {
   uint32_t d = nh_device_index<host>(device);
   if (d >= host->num_devices) return NH_BAD_DEVICE;
-  for (uint32_t i = 0; i < host->devices[d].num_cores && i < 4; i++) {
+  for (uint32_t i = 0; i < host->devices[d].num_cores && i < 4; i += 1) {
     if (!host->devices[d].cores[i].claimed) {
       host->devices[d].cores[i].claimed = true;
       *out = nh_core_handle(d, i);
@@ -184,7 +184,7 @@ implements nh_status nh_claim_core(nh_device *device, nh_core **out) {
   uint32_t d = (uint32_t)(id - 1);
   if (next_core[d] >= num_cores[d] || next_core[d] >= 4) return NH_BUSY;
   *out = nh_core_handle(d, next_core[d]);
-  next_core[d]++;
+  next_core[d] += 1;
   return NH_OK;
 }
 ```

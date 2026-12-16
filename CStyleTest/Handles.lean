@@ -34,7 +34,7 @@ int32_t core_index(const host *h, nh_core *c) {
 }
 
 nh_core *claim(host *h) {
-  for (uint32_t i = 0; i < h->num_cores; i++) {
+  for (uint32_t i = 0; i < h->num_cores; i += 1) {
     if (!h->cores[i].claimed) {
       h->cores[i].claimed = true;
       return core_handle(i);
@@ -56,7 +56,7 @@ example : host → nh_core.«*» → Bool × host := release
 
 void use(host *h, nh_core *c) {
   int32_t i = core_index(h, c);
-  if (i >= 0) h->cores[i].uses++;
+  if (i >= 0) h->cores[i].uses += 1;
 }
 
 bool same(nh_core *a, nh_core *b) {
@@ -130,7 +130,7 @@ uint32_t score(lease l) {
 uint32_t leases(void) {
   host h = {.num_cores = 4};
   nh_core *held[3];
-  for (uint32_t i = 0; i < 3; i++) held[i] = claim(&h);
+  for (uint32_t i = 0; i < 3; i += 1) held[i] = claim(&h);
   lease l = take(&h, 7);
   if (held[0] == held[1] || held[2] == NULL) return 0;
   return score(l);

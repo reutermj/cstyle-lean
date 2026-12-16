@@ -42,14 +42,14 @@ static uint64_t find(const Tree *t, uint64_t k) {
 
 static uint64_t run(uint64_t n) {
   uint64_t acc = 0;
-  for (uint64_t r = 0; r < n; r++) {
+  for (uint64_t r = 0; r < n; r += 1) {
     Tree *t = NULL;
     uint64_t x = r + 1;
-    for (uint32_t i = 0; i < 1000; i++) {
+    for (uint32_t i = 0; i < 1000; i += 1) {
       x = x * 6364136223846793005 + 1442695040888963407;
       t = tree_insert(t, x >> 52);
     }
-    for (uint32_t j = 0; j < 1000; j++) {
+    for (uint32_t j = 0; j < 1000; j += 1) {
       x = x * 6364136223846793005 + 1442695040888963407;
       acc += find(t, x >> 52);
     }

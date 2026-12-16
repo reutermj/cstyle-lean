@@ -19,7 +19,7 @@ static int64_t len2(struct Seg s) {
 static uint64_t run(uint64_t n) {
   struct Seg s = { .a = { .x = 0, .y = 0 }, .b = { .x = 5, .y = 7 } };
   int64_t acc = 0;
-  for (uint64_t i = 0; i < n; i++) {
+  for (uint64_t i = 0; i < n; i += 1) {
     s.a.x = (int32_t)(i & 1023);
     s.b.y += 1;
     s.b.y &= 4095;

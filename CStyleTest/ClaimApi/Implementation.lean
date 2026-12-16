@@ -22,7 +22,7 @@ implements nh_status nh_claim_core(nh_device *device, nh_core **out) {
   uint32_t d = (uint32_t)(id - 1);
   if (next_core[d] >= num_cores[d] || next_core[d] >= 4) return NH_BUSY;
   *out = nh_core_handle(d, next_core[d]);
-  next_core[d]++;
+  next_core[d] += 1;
   return NH_OK;
 }
 

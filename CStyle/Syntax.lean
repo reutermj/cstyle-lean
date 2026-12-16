@@ -123,6 +123,114 @@ syntax:25 cexpr:25 " || " cexpr:26 : cexpr
 syntax:20 (name := eCond) cexpr:21 " ? " cexpr " : " cexpr:20 : cexpr
 
 
+meta def isCIdChar (c : Char) : Bool := c.isAlphanum || c == '_'
+
+mutual
+/-- The rest of `cs` after a C lvalue at its start: `x`, `*p`, `(*p)`, `p->n`, `a[i].m`. -/
+meta partial def skipLvalue (cs : List Char) : Option (List Char) := do
+  let rest ← match cs with
+    | '*' :: cs => skipLvalue cs
+    | '(' :: cs => do
+      let ')' :: r ← skipLvalue cs | none
+      pure r
+    | c :: cs => if c.isAlpha || c == '_' then pure (cs.dropWhile isCIdChar) else none
+    | [] => none
+  skipPostfix rest
+
+/-- The rest of `cs` after the member accesses and indexes at its start, `.m`, `->n`, `[i]`. -/
+meta partial def skipPostfix : List Char → Option (List Char)
+  | '.' :: c :: cs | '-' :: '>' :: c :: cs =>
+    if c.isAlpha || c == '_' then skipPostfix (cs.dropWhile isCIdChar) else none
+  | '[' :: cs => match cs.dropWhile (fun c => c != ']' && c != '\n') with
+    | ']' :: cs => skipPostfix cs
+    | _ => none
+  | cs => some cs
+end
+
+/-- The first line comment in `ws`, whitespace between two tokens, that reads as a C decrement:
+`--`, a C lvalue and then `;`, `)` or `,`, as in `--x;` or `--p->n)`. Its offset in characters,
+its length, and the lvalue. A space after `--` makes an ordinary comment. -/
+meta partial def decrComment? (ws : List Char) (i : Nat := 0) :
+    Option (Nat × Nat × String) :=
+  match ws with
+  | [] => none
+  | '/' :: '-' :: cs => skipBlock cs (i + 2) 1
+  | '-' :: '-' :: cs =>
+    let next := cs.dropWhile (· != '\n')
+    match skipLvalue cs with
+    | some r =>
+      let lv := cs.take (cs.length - r.length)
+      match r.dropWhile (fun c => c == ' ' || c == '\t') with
+      | c :: _ =>
+        if c == ';' || c == ')' || c == ',' then
+          some (i, 2 + lv.length, String.ofList lv |>.trimAscii.toString)
+        else decrComment? next (i + 2 + cs.length - next.length)
+      | [] => none
+    | none => decrComment? next (i + 2 + cs.length - next.length)
+  | _ :: cs => decrComment? cs (i + 1)
+where
+  /-- Past the end of a block comment, nested `depth` deep. -/
+  skipBlock : List Char → Nat → Nat → Option (Nat × Nat × String)
+    | '-' :: '/' :: cs, i, 1 => decrComment? cs (i + 2)
+    | '-' :: '/' :: cs, i, d => skipBlock cs (i + 2) (d - 1)
+    | '/' :: '-' :: cs, i, d => skipBlock cs (i + 2) (d + 1)
+    | _ :: cs, i, d => skipBlock cs (i + 1) d
+    | [], _, _ => none
+
+/-- The error for a comment that reads as a decrement of `lv`. -/
+meta def decrMessage (lv : String) : String :=
+  s!"`--` starts a Lean comment, so this is not a decrement: write `{lv} -= 1`"
+
+/-- Fails where the whitespace after the last token holds a comment that reads as a decrement
+(`decrComment?`), with `decrMessage` at the comment; otherwise succeeds, consuming nothing. -/
+meta def noDecrFn : Parser.ParserFn := fun _ s =>
+  match s.stxStack.back.getTailInfo with
+  | .original _ _ ws _ =>
+    let cs := ws.toString.toList
+    match decrComment? cs with
+    | some (i, _, lv) => s.mkUnexpectedErrorAt (decrMessage lv) ((cs.take i).foldl (· + ·) ws.startPos)
+    | none => s
+  | _ => s
+
+/-- Fails where the input ahead starts with a C lvalue and then `--` and `;`, `)` or `,`, as in
+`x--;` and `i--)`, where Lean reads the `--` as the start of a comment, with `decrMessage` at the
+`--`; otherwise succeeds, consuming nothing. The error is further on than where any statement
+fails to parse, so it is the one reported. -/
+meta def noDecrAheadFn : Parser.ParserFn := fun c s =>
+  let line := ((⟨c.inputString, s.pos, c.endPos⟩ : Substring.Raw).takeWhile (· != '\n')).toString
+  let cs := line.toList
+  match skipLvalue cs with
+  | some ('-' :: '-' :: r) =>
+    match r.dropWhile (fun c => c == ' ' || c == '\t') with
+    | c :: _ =>
+      if c == ';' || c == ')' || c == ',' then
+        let lv := cs.take (cs.length - r.length - 2)
+        s.mkUnexpectedErrorAt (decrMessage (String.ofList lv).trimAscii.toString)
+          (lv.foldl (· + ·) s.pos)
+      else s
+    | [] => s
+  | _ => s
+
+/-- Checks that no comment after the last token reads as a decrement (`noDecrFn`). -/
+meta def noDecr : Parser.Parser where
+  fn := noDecrFn
+
+/-- Checks that the input ahead is not `x--;` (`noDecrAheadFn`). -/
+meta def noDecrAhead : Parser.Parser where
+  fn := noDecrAheadFn
+
+@[combinator_formatter noDecr, combinator_formatter noDecrAhead]
+meta def noDecr.formatter : PrettyPrinter.Formatter := pure ()
+@[combinator_parenthesizer noDecr, combinator_parenthesizer noDecrAhead]
+meta def noDecr.parenthesizer : PrettyPrinter.Parenthesizer := pure ()
+
+/-- The `;` before a `for` loop's steps, which fails with `decrMessage` where the steps are a
+decrement that Lean reads as a comment, `for (...; --i)` or `for (...; i--)`. -/
+meta def forStepsSemi : Parser.Parser := Parser.symbol ";" >> noDecr >> noDecrAhead
+
+/-- A statement in a block or a `case`, which fails with `decrMessage` where it is `x--;`. -/
+meta def cstmtChecked : Parser.Parser := noDecrAhead >> Parser.categoryParser `cstmt 0
+
 /-! ## Statements -/
 
 syntax cinit := atomic("{" cexpr,* "}") <|> cexpr
@@ -132,14 +240,16 @@ syntax cvardecl := (&"const")? ctype cdeclarator,+
 syntax (name := assign) cexpr " = " cexpr : csimple
 syntax (name := compoundAssign) cexpr (" += " <|> " -= " <|> " *= " <|> " /= " <|> " %= " <|>
   " &= " <|> " |= " <|> " ^= " <|> " <<= " <|> " >>= ") cexpr : csimple
+/-- `x++` and `++x`, which are an error (`checkNoIncDec`): `--` starts a Lean comment, so the core
+has neither, and C code writes `x += 1` and `x -= 1`. -/
 syntax (name := postIncr) cexpr "++" : csimple
-syntax (name := preIncr) "++" cexpr : csimple
+@[inherit_doc postIncr] syntax (name := preIncr) "++" cexpr : csimple
 
-syntax cblock := "{" cstmt* "}"
+syntax cblock := "{" cstmtChecked* "}"
 syntax cforinit := cvardecl <|> csimple,+
 -- `!`: a case's statements end at the next label, which would otherwise parse as the start of
 -- an assignment to a variable named `case`.
-syntax ccaseStmt := !(&"case" <|> &"default") cstmt
+syntax ccaseStmt := !(&"case" <|> &"default") cstmtChecked
 syntax ccaseLabel := (&"case" cexpr) <|> &"default"
 syntax ccase := ccaseLabel ":" ccaseStmt*
 
@@ -153,7 +263,7 @@ syntax (name := sContinue) "continue" ";" : cstmt
 syntax (name := sIf) "if" "(" cexpr ")" cstmt (" else " cstmt)? : cstmt
 syntax (name := sWhile) "while" "(" cexpr ")" cstmt : cstmt
 syntax (name := sDoWhile) "do" cstmt "while" "(" cexpr ")" ";" : cstmt
-syntax (name := sFor) "for" "(" (cforinit)? ";" (cexpr)? ";" csimple,* ")" cstmt : cstmt
+syntax (name := sFor) "for" "(" (cforinit)? ";" (cexpr)? forStepsSemi csimple,* ")" cstmt : cstmt
 syntax (name := sSwitch) &"switch" "(" cexpr ")" "{" ccase* "}" : cstmt
 
 /-! ## Declarations -/
@@ -1794,6 +1904,24 @@ meta def transValue (ctx : Ctx) (e : Syntax) : MacroM (Array (TSyntax `doElem) �
     let (pre, e) ← hoistNested ctx e
     return (pre, ← transExpr ⟨e⟩)
 
+/-- The error for `x++` or `++x`, `s`. -/
+meta def incrError (s : Syntax) : MacroM α :=
+  let lv := (if s.isOfKind ``postIncr then s[0] else s[1]).reprint.getD "x" |>.trimAscii.toString
+  Macro.throwErrorAt s s!"`++` is not supported: write `{lv} += 1`"
+
+/-- Rejects `x++` and `++x` in `s`, a function's body, and a comment there that reads as a
+decrement, `--x;`: C would run it, and Lean skips it. -/
+meta partial def checkNoIncDec (s : Syntax) : MacroM Unit := do
+  if s.isOfKind ``postIncr || s.isOfKind ``preIncr then incrError s
+  match s with
+  | .atom (.original _ _ ws _) _ | .ident (.original _ _ ws _) .. =>
+    let cs := ws.toString.toList
+    if let some (i, n, lv) := decrComment? cs then
+      let start := (cs.take i).foldl (fun p c => p + c) ws.startPos
+      let ref := Syntax.atom (.synthetic start ((cs.extract i (i + n)).foldl (· + ·) start)) ""
+      Macro.throwErrorAt ref (decrMessage lv)
+  | _ => s.getArgs.forM checkNoIncDec
+
 meta def transAssign (ctx : Ctx) (lv rhs : TSyntax `cexpr) (g : Term → Term → MacroM Term) :
     MacroM (Array (TSyntax `doElem)) := do
   let (pre, rhs) ← transValue ctx rhs
@@ -1806,8 +1934,7 @@ meta def transSimple (ctx : Ctx) (s : TSyntax `csimple) : MacroM (Array (TSyntax
   | ``compoundAssign =>
     let op := if raw[1].isAtom then raw[1].getAtomVal else raw[1][0].getAtomVal
     transAssign ctx ⟨raw[0]⟩ ⟨raw[2]⟩ (compoundOp op)
-  | ``postIncr => return #[← transUpdate ⟨raw[0]⟩ (fun old => `($old + 1))]
-  | ``preIncr => return #[← transUpdate ⟨raw[1]⟩ (fun old => `($old + 1))]
+  | ``postIncr | ``preIncr => incrError raw
   | _ => Macro.throwErrorAt s "unsupported C statement"
 
 meta def mkSeq (items : Array (TSyntax `doElem)) : MacroM (TSyntax ``Parser.Term.doSeq) :=
@@ -1937,12 +2064,11 @@ an array on to any other call counts as writing it, since a call site cannot see
 declaration; counting these would return a read-only array parameter with every result. -/
 meta def readOnlyCalls : List Name := [`strlen, `strnlen, `memcmp, `strncmp]
 
-/-- Variables assigned as a whole somewhere in `s`: `x = ...`, `x += ...`, `x++`. -/
+/-- Variables assigned as a whole somewhere in `s`: `x = ...`, `x += ...`. -/
 meta partial def assignedPlain (s : Syntax) : Array Name :=
   let here :=
-    if (s.isOfKind ``assign || s.isOfKind ``compoundAssign || s.isOfKind ``postIncr) &&
+    if (s.isOfKind ``assign || s.isOfKind ``compoundAssign) &&
         s[0].isOfKind ``eVar && s[0][0].getId.isAtomic then #[s[0][0].getId]
-    else if s.isOfKind ``preIncr && s[1].isOfKind ``eVar && s[1][0].getId.isAtomic then #[s[1][0].getId]
     else #[]
   s.getArgs.foldl (fun acc a => acc ++ assignedPlain a) here
 
@@ -1950,9 +2076,8 @@ meta partial def assignedPlain (s : Syntax) : Array Name :=
 may write them back. -/
 meta partial def assignedVars (s : Syntax) : Array Name :=
   let here :=
-    if s.isOfKind ``assign || s.isOfKind ``compoundAssign || s.isOfKind ``postIncr then
-      rootVar s[0]
-    else if s.isOfKind ``preIncr || s.isOfKind ``eAddr then rootVar s[1]
+    if s.isOfKind ``assign || s.isOfKind ``compoundAssign then rootVar s[0]
+    else if s.isOfKind ``eAddr then rootVar s[1]
     else if s.isOfKind ``eCall && !readOnlyCalls.contains s[0].getId.eraseMacroScopes then
       s[2].getSepArgs.foldl (fun acc a => if a.isOfKind ``eVar then acc ++ rootVar a else acc) #[]
     else #[]
@@ -1965,7 +2090,7 @@ where
 
 /--
 The lower bound `c ≤ v` a `for` loop keeps for its variable `v`: `v` starts at the literal `c` (in
-the initializer, declared or assigned), steps by one (`v++`, `++v`, `v += 1`, which the condition
+the initializer, declared or assigned), steps by one (`v += 1`, which the condition
 `v < n` keeps from wrapping), and the body never assigns it. Its body then tests the bound, which
 always holds, so that an array access may prove an index like `v - 1` in bounds.
 -/
@@ -1984,13 +2109,9 @@ meta def forLowerBound? (init : Option Syntax) (cond : Option Syntax) (steps : A
       pure (⟨a[0][0]⟩, a[2])
   guard (lit.isOfKind ``eNum)
   let [st] := steps.toList | none
-  let stepVar? : Option Name :=
-    if st.isOfKind ``postIncr && st[0].isOfKind ``eVar then some st[0][0].getId
-    else if st.isOfKind ``preIncr && st[1].isOfKind ``eVar then some st[1][0].getId
-    else if st.isOfKind ``compoundAssign && st[1].isToken "+=" && st[0].isOfKind ``eVar &&
-        st[2].isOfKind ``eNum && st[2][0].isNatLit? == some 1 then some st[0][0].getId
-    else none
-  guard (stepVar? == some v.getId)
+  -- The operator is a node holding the token, being one of several.
+  guard (st.isOfKind ``compoundAssign && st[1][0].isToken "+=" && st[0].isOfKind ``eVar &&
+    st[2].isOfKind ``eNum && st[2][0].isNatLit? == some 1 && st[0][0].getId == v.getId)
   -- `v < n` keeps the step from wrapping around.
   let c ← cond
   guard (binaryOp? ⟨c⟩ == some "<" && c[0].isOfKind ``eVar && c[0][0].getId == v.getId)
@@ -2208,10 +2329,8 @@ meta partial def usesPointerValue (x : Name) (s : Syntax) : Bool :=
 operands, and of arguments of calls, which may write them back. -/
 meta partial def writtenThrough (s : Syntax) : Array Name :=
   let here :=
-    if s.isOfKind ``assign || s.isOfKind ``compoundAssign || s.isOfKind ``postIncr then
+    if s.isOfKind ``assign || s.isOfKind ``compoundAssign then
       if isPlainVar ⟨s[0]⟩ then #[] else assignedVars.rootVar s[0]
-    else if s.isOfKind ``preIncr then
-      if isPlainVar ⟨s[1]⟩ then #[] else assignedVars.rootVar s[1]
     else if s.isOfKind ``eAddr then assignedVars.rootVar s[1]
     else if s.isOfKind ``eCall && !readOnlyCalls.contains s[0].getId.eraseMacroScopes then
       s[2].getSepArgs.foldl (fun acc a => if a.isOfKind ``eVar then acc ++ assignedVars.rootVar a else acc) #[]
@@ -3026,6 +3145,7 @@ meta def transFunction (d : Syntax) (n : Nat) (kind sig : String) (uses : Array 
     if kind == "extern" then
       Macro.throwErrorAt d[4] "an `extern` function's body is its model: it needs one"
     return #[⟨Syntax.node .none `CStyle.cProto #[Syntax.atom .none "cstyle_proto%", d[4]]⟩] ++ model
+  checkNoIncDec d[8]
   let (body, calls) ← (modelCalls name.getId n d[8]).run #[]
   -- Which parameters are handles only the environment knows: `cstyle_fun%` declares it.
   let cmds : Array (TSyntax `command) :=

@@ -27,7 +27,7 @@ bool divmod(u32 a, u32 b, u32 *q, u32 *r) {
 }
 
 void zero(u32 buf[], u32 n) {
-  for (u32 i = 0; i < n; i++) buf[i] = 0;
+  for (u32 i = 0; i < n; i += 1) buf[i] = 0;
 }
 
 void zero_twice(u32 buf[]) {

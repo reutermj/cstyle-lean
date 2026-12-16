@@ -121,7 +121,7 @@ void first_view(const Node *list, const Node **out) {
 }
 
 void bump(Node *const *p) {
-  (*p)->value++;
+  (*p)->value += 1;
 }
 
 i32 consts() {
@@ -149,7 +149,7 @@ typedef struct {
 } device;
 
 i32 nh_claim_core(device *dev, nh_core **out) {
-  for (u32 i = 0; i < dev->num_cores; i++) {
+  for (u32 i = 0; i < dev->num_cores; i += 1) {
     if (!dev->claimed[i]) {
       dev->claimed[i] = true;
       *out = (nh_core *)(uintptr_t)(i + 1);

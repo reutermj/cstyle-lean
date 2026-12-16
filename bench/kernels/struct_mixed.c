@@ -22,7 +22,7 @@ static struct Particle advance(struct Particle p, double dt) {
 static uint64_t run(uint64_t n) {
   struct Particle p = { .v = 3.0, .alive = true };
   double dt = 1.0 / 1024.0;
-  for (uint64_t i = 0; i < n; i++) {
+  for (uint64_t i = 0; i < n; i += 1) {
     p = advance(p, dt);
   }
   return (uint64_t)p.hits + (uint64_t)(uint16_t)p.charge + (p.alive ? 1 : 0);

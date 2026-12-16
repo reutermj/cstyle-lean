@@ -27,7 +27,7 @@ extern int32_t nh_drv_reserve<nh_host *host>(int32_t fd, uint32_t *slot) {
   if (fd < 0 || fd >= 2) return -1;
   if (host->claimed[fd] >= host->cores[fd]) return -1;
   *slot = host->claimed[fd];
-  host->claimed[fd]++;
+  host->claimed[fd] += 1;
   return 0;
 }
 
@@ -55,7 +55,7 @@ implements nh_status nh_claim_core(int32_t fd, nh_core **out) {
   if (fd < 0 || fd >= 2) return NH_BAD_DEVICE;
   uint32_t slot = 0;
   if (nh_drv_reserve(fd, &slot) != 0) return NH_BUSY;
-  claims++;
+  claims += 1;
   *out = nh_core_handle(fd, slot);
   return NH_OK;
 }
@@ -130,7 +130,7 @@ extern uint32_t nh_drv_free<nh_host *host>(int32_t fd) {
 static uint32_t lookups = 0;
 
 uint32_t free_cores(int32_t fd) {
-  lookups++;
+  lookups += 1;
   return nh_drv_free(fd);
 }
 

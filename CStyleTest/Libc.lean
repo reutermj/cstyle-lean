@@ -15,7 +15,7 @@ def byteOf (seed : uint32_t) (i : Nat) : int8_t :=
 
 static size_t probe(uint32_t seed, size_t n) {
   char s[16];
-  for (uint32_t i = 0; i < 16; i++) {
+  for (uint32_t i = 0; i < 16; i += 1) {
     s[i] = (char)((seed >> (2 * i)) & 3);
   }
   return strnlen(s, n);
@@ -30,7 +30,7 @@ def byteOf2 (seed : uint32_t) (diff : Nat) (i : Nat) : int8_t :=
 static int32_t probeCmp(uint32_t seed, uint32_t diff, size_t n, bool str) {
   char s[16];
   char t[16];
-  for (uint32_t i = 0; i < 16; i++) {
+  for (uint32_t i = 0; i < 16; i += 1) {
     s[i] = (char)((seed >> (2 * i)) & 3);
     t[i] = s[i];
   }

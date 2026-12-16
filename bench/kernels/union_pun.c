@@ -14,7 +14,7 @@ static float rsqrt(float x) {
 
 static uint64_t run(uint64_t n) {
   float acc = 0.0f;
-  for (uint64_t i = 1; i <= n; i++) {
+  for (uint64_t i = 1; i <= n; i += 1) {
     acc += rsqrt((float)(i & 65535) + 1.0f);
   }
   return (uint64_t)acc;
