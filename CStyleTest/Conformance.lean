@@ -674,6 +674,74 @@ int32_t enums(void) {
 }
 #guard enums == 6 + 0 + 5 + 9
 
+/-! An enumerator is an `int` constant: stored alone, returned or passed, it converts to the type
+expected as a literal does, whatever its enum's type. A local variable of the same name hides it. -/
+
+enum status_e { STATUS_OK, STATUS_BAD = 5 };
+enum colors_e { C_RED, C_GREEN, C_BLUE, C_COUNT };
+enum below_e { BELOW_A = -3, BELOW_B };
+int32_t status_of(int32_t x) {
+  if (x > 0) {
+    return STATUS_OK;
+  }
+  return STATUS_BAD;
+}
+#guard status_of 1 == 0 && status_of 0 == 5
+
+int32_t plus_one(int32_t x) {
+  return x + 1;
+}
+const int32_t STATUS_K = STATUS_BAD;
+struct mixed {
+  int32_t c;
+  uint8_t d;
+};
+int32_t enumerators_stored(void) {
+  int32_t r = STATUS_BAD;
+  uint8_t b = STATUS_BAD;
+  int32_t n = 0;
+  for (int32_t i = C_RED; i < C_COUNT; i += 1) {
+    n += i;
+  }
+  struct mixed p = { .c = STATUS_BAD, .d = STATUS_BAD };
+  return r + b + plus_one(STATUS_BAD) + n + p.c + p.d + STATUS_K;
+}
+#guard enumerators_stored == 5 + 5 + 6 + 3 + 10 + 5
+
+int64_t below_wide(void) {
+  int64_t w = BELOW_A;
+  return w;
+}
+uint32_t below_unsigned(void) {
+  uint32_t u = BELOW_A;
+  return u;
+}
+uint8_t below_byte(void) {
+  uint8_t b = BELOW_A;
+  return b;
+}
+#guard below_wide == -3 && below_unsigned == 4294967293 && below_byte == 253
+
+int32_t hidden_enumerator(void) {
+  int32_t STATUS_BAD = 7;
+  return STATUS_BAD;
+}
+#guard hidden_enumerator == 7
+
+-- Constant expressions of enumerators are constants, as expressions of literals are: `~F_W` is the
+-- `int` -3, which converts to `unsigned int` as C converts it.
+enum flags_e { F_R = 1, F_W = 2, F_X = 4 };
+uint32_t flags(void) {
+  uint32_t m = F_R | F_W;
+  m |= F_X;
+  m &= ~F_W;
+  if (m & F_R) {
+    return m;
+  }
+  return 0;
+}
+#guard flags == 5
+
 /-! ## Structs and arrays are values -/
 
 struct point {
@@ -918,19 +986,11 @@ int8_t long_hex_escape_sized(void) {
   return s[0];
 }
 
--- An enumerator is an `int` in C, but stored alone it has its enum's type, here `unsigned int`,
--- and converts no more than a variable does.
-/--
-error: Type mismatch
-  SHRINKS
-has type
-  grows
-but is expected to have type
-  int32_t
--/
+-- A variable of enum type converts no more than any variable does, though C converts it.
+/-- error: `g` is an enum variable, a `uint32_t`, and a variable does not convert where it is stored: cast it, `(int32_t)g` -/
 #guard_msgs in
-int32_t enumerator_to_int(void) {
-  int32_t n = SHRINKS;
+int32_t enum_variable_to_int(enum grows g) {
+  int32_t n = g;
   return n;
 }
 

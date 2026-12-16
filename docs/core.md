@@ -68,7 +68,7 @@ follows.
 | `bool`, `true`, `false` | `Bool` | Same (C23) |
 | `float`, `double` | IEEE single and double | Same, with NaN payloads not kept (see choices) |
 | `void` | `Unit` | Same |
-| `enum E` | `uint32_t` when no enumerator is negative, `int32_t` otherwise; its enumerators constants of that type, which are `int`s in arithmetic: `A - 1` is -1 | Choice, as GCC and Clang: `enum E e = -1; e < 0` is false (MSVC makes every enum `int`). Stored alone to another type, `int32_t n = A;` for an `unsigned int` enum, an enumerator does not convert, as a variable does not: restriction (cast it). An enum and its own enumerators need no casts |
+| `enum E` | `uint32_t` when no enumerator is negative, `int32_t` otherwise; its enumerators constants of that type, which are `int`s in arithmetic: `A - 1` is -1 | Choice, as GCC and Clang: `enum E e = -1; e < 0` is false (MSVC makes every enum `int`). An enumerator is an `int` constant, as in C: stored alone to another type, `int32_t n = A;`, it converts as a literal does, and expressions of enumerators, `R | W`, are constants. An enum and its own enumerators need no casts. A variable of enum type stored to another type, `int32_t n = e;`, is an error naming the cast, as for any variable: restriction |
 | `struct T`, `union T` | C's layout; see the README's "Structs" | Same |
 | `struct __attribute__((packed)) T { ... }`, `struct T { ... } __attribute__((packed))` | GCC's packed layout | Same. After a typedef's name, where GCC and Clang ignore it, `packed` is an error; any other attribute is an error |
 | `struct T;` | An incomplete struct, whose pointers are handles | Same; `T v;` and `malloc(sizeof(T))` are errors, as in C |

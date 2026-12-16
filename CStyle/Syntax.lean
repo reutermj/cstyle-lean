@@ -1,6 +1,7 @@
 module
 
 public meta import Lean.Elab.Command
+public meta import Lean.Elab.App
 public meta import Lean.Meta.Tactic.Simp.BuiltinSimprocs.Util
 public import CStyle.Runtime
 
@@ -676,6 +677,23 @@ meta def comparisonOps : List String := ["<", "<=", ">", ">=", "==", "!="]
 /-- The key under which a bit field's read records its width (see `elabPathRead`). -/
 meta def bitFieldKey : Name := `cstyleBitField
 
+/-- The key that marks an operator's result as a constant computed from enumerators, `R | W`,
+which `isConstTerm` cannot see in the syntax: a name is an enumerator only once it resolves. -/
+meta def enumConstKey : Name := `cstyleEnumConst
+
+/-- The value of the enumerator `n`, recorded in `n.cEnumerator` (see `cstyle_enum%`). -/
+meta def enumeratorValue? (env : Environment) (n : Name) : Option Int :=
+  match env.find? (n ++ `cEnumerator) with
+  | some (.defnInfo d) => match d.value.consumeMData with
+    | .lit (.strVal v) => v.toInt?
+    | _ => none
+  | _ => none
+
+/-- `e` marked as a constant computed from enumerators, where `ops` are all constants and one of
+them is an enumerator. -/
+meta def markEnumConst (e : Expr) (enumConst : Bool) : Expr :=
+  if enumConst then .mdata (KVMap.empty.insert enumConstKey (.ofBool true)) e else e
+
 /-- An operand of `c_arith%` or an arm of `c_cond%`, elaborated. -/
 meta structure ArithOperand where
   stx : Term
@@ -687,6 +705,9 @@ meta structure ArithOperand where
   range : ArithTy
   lit? : Option Syntax := none
   const : Bool
+  /-- Whether it is an enumerator, or a constant computed from one (`enumConstKey`): a constant
+  the syntax does not show. -/
+  enumerator : Bool := false
   deriving Inhabited
 
 /-- The operand's type after the integer promotions. -/
@@ -843,17 +864,21 @@ meta def elabOperands (args : Array Term) : TermElabM (Option (Array ArithOperan
     -- type, which holds its value, it is what it would be from `int`.
     if let .const n _ := e.consumeMData then
       if (← getEnv).contains (n ++ `cEnumerator) then
-        let stx ← exprToSyntax e
-        ops := ops.push
-          { stx, e := e.consumeMData, ty := ArithTy.int, range := ArithTy.int, const := true }
+        let o : ArithOperand :=
+          { stx := ← exprToSyntax e, e := e.consumeMData, ty := .int, range := .int, const := true }
+        ops := ops.push { o with enumerator := true }
         continue
+    let enumConst := match e with
+      | .mdata d _ => d.getBool enumConstKey
+      | _ => false
     -- A bit field narrower than `int` is promoted as a type of its width would be.
     let range := match e with
       | .mdata d _ => match d.find bitFieldKey with
         | some (.ofNat w) => { ty with bits := w }
         | _ => ty
       | _ => ty
-    ops := ops.push { stx := ← exprToSyntax e, e := e.consumeMData, ty, range, const }
+    let o : ArithOperand := { stx := ← exprToSyntax e, e := e.consumeMData, ty, range, const }
+    ops := ops.push { o with const := const || enumConst, enumerator := enumConst }
   return some ops
 
 open Lean Elab Term Meta in
@@ -930,7 +955,8 @@ open Lean Elab Term Meta in
           pure t
       let (ea, eb) := (← operandAs a t, ← operandAs b t)
       elabTermEnsuringType (← liftMacroM (build #[← exprToSyntax ea, ← exprToSyntax eb])) none
-  storeConvert result target? (ops.all (·.const))
+  let const := ops.all (·.const)
+  return markEnumConst (← storeConvert result target? const) (const && ops.any (·.enumerator))
 
 open Lean Elab Term Meta in
 @[term_elab cCond] meta def elabCCond : TermElab := fun stx expected? => do
@@ -953,7 +979,51 @@ open Lean Elab Term Meta in
   checkConversions ops t
   let arms ← ops.mapM fun o => do exprToSyntax (← operandAs o t)
   let result ← elabTermEnsuringType (← liftMacroM (build arms)) t.ty
-  storeConvert result target? (ops.all (·.const))
+  let const := ops.all (·.const)
+  return markEnumConst (← storeConvert result target? const) (const && ops.any (·.enumerator))
+
+/-- Whether the type `ty` names is an enum (`E.cEnum`), through typedefs and `enum Tag`. -/
+meta partial def isEnumType (env : Environment) (ty : Expr) : Bool :=
+  match ty.consumeMData with
+  | .const n _ => env.contains (n ++ `cEnum) || match env.find? n with
+    | some (.defnInfo d) => isEnumType env d.value
+    | _ => false
+  | _ => false
+
+open Lean Elab Term Meta in
+/-- An identifier where an arithmetic type other than its own is expected. An enumerator is an
+`int` constant in C, so stored alone, `int32_t n = A;` for an `unsigned int` enum, it converts as
+a literal does, to its value as a literal of the type expected. A variable of enum type does not
+convert, as no variable does, and the error names the cast. Anything else, and a local variable
+that has an enumerator's name, is elaborated as Lean elaborates an identifier. -/
+@[term_elab ident] meta def elabEnumeratorIdent : TermElab := fun stx expected? => do
+  -- Lean's own elaborator called here rather than reached by declining, which would save and
+  -- restore the state for every identifier.
+  let some expected := expected? | Lean.Elab.Term.elabIdent stx expected?
+  let n := stx.getId
+  let env ← getEnv
+  -- A name that resolves to an enumerator is rare: the hash lookups come first, and the search
+  -- of the local context only for one.
+  if let [(c, v)] := (← resolveGlobalName n).filterMap fun (c, fields) =>
+      if fields.isEmpty then (enumeratorValue? env c).map (c, ·) else none then
+    if (← getLCtx).findFromUserName? n |>.isNone then
+      if let (some t, some info) := (← arithTy? expected, env.find? c) then
+        if let some ct ← arithTy? info.type then
+          if ct.name != t.name then
+            addConstInfo stx c
+            let lit ← if v < 0 then `(c_ilit% - $(Syntax.mkNumLit (toString (-v))):num)
+              else `(c_ilit% $(Syntax.mkNumLit (toString v)):num)
+            return ← elabTermEnsuringType lit expected
+  let e ← Lean.Elab.Term.elabIdent stx expected?
+  -- An enum variable where another arithmetic type is expected: Lean's type mismatch, said as C.
+  if let .fvar x := e then
+    let ty ← x.getType
+    if isEnumType env ty then
+      if let (some t, some vt) := (← arithTy? expected, ← arithTy? ty) then
+        if vt.name != t.name then
+          throwError "`{n}` is an enum variable, a `{vt.cName}`, and a variable does not \
+            convert where it is stored: cast it, `({t.cName}){n}`"
+  return e
 
 /-- `c_enumval% e`: the value of an enumerator, `e : int32_t`, computed when elaborating, as a
 literal (see `c_ilit%`): `RUNNING = IDLE + 1` would otherwise be computed at startup and read
@@ -3253,8 +3323,8 @@ syntax ident " := " term : cstyleEnumItem
 values are the `int` constants `a` and `b`. As in GCC and Clang, `E` is an `unsigned int`
 (`uint32_t`) when no enumerator is negative, and an `int32_t` otherwise. Each enumerator is a
 constant of type `E`, so an enum and its own enumerators need no casts; in arithmetic it is an
-`int`, as in C (`A.cEnumerator` marks it). Stored alone to another type, `int32_t n = A;` for an
-`unsigned int` enum, it does not convert, as a variable does not. -/
+`int`, as in C, and stored alone to another type, `int32_t n = A;`, it converts as a literal does
+(`elabEnumeratorIdent`). `A.cEnumerator` records its value, and `E.cEnum` marks `E` an enum. -/
 syntax (name := cEnumCmd) "cstyle_enum%" ident "[" cstyleEnumItem,* "]" : command
 
 /-- An `enum`, with each enumerator a constant (see `cstyle_enum%`). -/
@@ -3822,12 +3892,14 @@ meta def enumeratorValue (x : Ident) : Lean.Elab.Command.CommandElabM Int :=
       enumeratorValue x
   let ty ← if values.all (0 ≤ ·) then `(uint32_t) else `(int32_t)
   Lean.Elab.Command.elabCommand (← `(command| public abbrev $name := $ty))
+  Lean.Elab.Command.elabCommand (← `(command|
+    public def $(mkIdentFrom name (name.getId ++ `cEnum)):ident : Unit := ()))
   for ((x, _), v) in items.zip values do
     let lit ← if v < 0 then `(c_ilit% - $(Syntax.mkNumLit (toString (-v))):num)
       else `(c_ilit% $(Syntax.mkNumLit (toString v)):num)
     Lean.Elab.Command.elabCommand (← `(command| public abbrev $x : $name := $lit))
-    Lean.Elab.Command.elabCommand (← `(command|
-      public def $(mkIdentFrom x (x.getId ++ `cEnumerator)):ident : Unit := ()))
+    Lean.Elab.Command.elabCommand (← `(command| @[expose] public def
+      $(mkIdentFrom x (x.getId ++ `cEnumerator)):ident : String := $(Syntax.mkStrLit (toString v))))
 
 public meta section
 
