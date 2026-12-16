@@ -68,7 +68,7 @@ follows.
 | `bool`, `true`, `false` | `Bool` | Same (C23) |
 | `float`, `double` | IEEE single and double | Same, with NaN payloads not kept (see choices) |
 | `void` | `Unit` | Same |
-| `enum E` | `int32_t`, its enumerators `int32_t` constants | Choice. GCC and Clang give an enum with no negative enumerator the type `unsigned int`, so `enum E e = -1; e < 0` is false there and true here; MSVC agrees with the core |
+| `enum E` | `uint32_t` when no enumerator is negative, `int32_t` otherwise; its enumerators constants of that type, which are `int`s in arithmetic: `A - 1` is -1 | Choice, as GCC and Clang: `enum E e = -1; e < 0` is false (MSVC makes every enum `int`). Stored alone to another type, `int32_t n = A;` for an `unsigned int` enum, an enumerator does not convert, as a variable does not: restriction (cast it). An enum and its own enumerators need no casts |
 | `struct T`, `union T` | C's layout; see the README's "Structs" | Same |
 | `struct __attribute__((packed)) T { ... }`, `struct T { ... } __attribute__((packed))` | GCC's packed layout | Same. After a typedef's name, where GCC and Clang ignore it, `packed` is an error; any other attribute is an error |
 | `struct T;` | An incomplete struct, whose pointers are handles | Same; `T v;` and `malloc(sizeof(T))` are errors, as in C |
@@ -197,7 +197,7 @@ Implementation-defined in C:
 | Signedness of `char` and of a plain `int` bit field | Signed |
 | An out-of-range conversion to a signed type | Keeps the low bits |
 | `>>` of a negative value | Arithmetic: `-8 >> 1` is -4 |
-| An enum's underlying type | `int32_t` (GCC and Clang: `unsigned int` when no enumerator is negative) |
+| An enum's underlying type, and so the signedness of a bit field of enum type | `unsigned int` when no enumerator is negative, `int` otherwise, as GCC and Clang |
 | Struct layout and bit-field allocation | System V, as Clang and GCC |
 | Variable-length arrays | Not supported (optional in C11 and later); `T a[n]` with a variable `n` is an error |
 | A character constant outside one byte, `'é'` | An error, as Clang |
@@ -250,7 +250,8 @@ optimization level or with folding, or where x86-64 and ARM64 differ.
 | ⚠ `'\xff'` | -1 | -1 | 255 on Linux, -1 on macOS | -1, whatever the target, as `char` is signed |
 | `(int8_t)200`, `(int32_t)3000000000u` | -56, -1294967296 | Same | Two's complement on both | Same |
 | `-8 >> 1` | -4 | -4 | Arithmetic on both | Same |
-| Enum underlying type: `enum E { A, B }; enum E e = -1; e < 0` | `unsigned int`: false | `unsigned int`: false | `unsigned int` on both | `int32_t`: true. **Both compilers agree and the core differs.** It gives every enum `int32_t` so that an enum and its enumerators are one type; the answers differ only for a value outside the enumerators that is used as a negative number. An enum with a negative enumerator is `int` everywhere |
+| Enum underlying type: `enum E { A, B }; enum E e = -1; e < 0` | `unsigned int`: false | `unsigned int`: false | `unsigned int` on both | Same. An enum with a negative enumerator is `int` everywhere |
+| A bit field of enum type, `enum E k : 2` set to 3, for `enum E { A, B }` and for `enum F { N = -1, Z }` | 3, -1 | 3, -1 | Not run | Same |
 | Plain `int` bit field, `int x : 3` set to 7 | Signed: -1 | -1 | Signed on both | Same |
 | Bit-field layout: `{ uint8_t a : 6; uint8_t b : 4; }`, `{ uint8_t a : 4; uint16_t b : 12; }`, `{ int x : 3; }` | 2, 2, 4 bytes | Same | Same on both | Same |
 | `__attribute__((packed))` after `struct`, after the closing brace, after a typedef's closing brace | Packed: 5 bytes for `{ char c; int32_t i; }` | Same | Same on both | Same |
