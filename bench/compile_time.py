@@ -129,7 +129,7 @@ def long_file(n):
   return "uint32_t g0(uint32_t a) { return a; }\n" + lines(n, lambda i: f"""
 uint32_t g{i + 1}(uint32_t n) {{
   uint32_t s = {i};
-  for (uint32_t k = 0; k < n; k++) {{
+  for (uint32_t k = 0; k < n; k += 1) {{
     if (k % 3 == {i % 3}) s += g{i}(k);
     else s ^= k * {i + 2};
   }}
@@ -200,7 +200,7 @@ CASES = {
                 [20, 40, 80], True),
   "loops and calls": (lambda n: "uint32_t h(uint32_t a) { return a * 2; }\n"
                       "uint32_t f(uint32_t n) {\n  uint32_t s = 0;\n"
-                      + lines(n, lambda i: f"  for (uint32_t i{i} = 0; i{i} < n; i{i}++) s += h(i{i} + {i});\n")
+                      + lines(n, lambda i: f"  for (uint32_t i{i} = 0; i{i} < n; i{i} += 1) s += h(i{i} + {i});\n")
                       + "  return s;\n}\n", [10, 20, 40], False),
   "long file": (long_file, [10, 20, 40], True),
   "api refines": (api, [10, 20, 40], True),
