@@ -372,8 +372,14 @@ int64_t negated_unsigned(void) {
 bool negated_unsigned_compare(int16_t a) {
   return (int64_t)(-2 - a) > (-0x80000000);
 }
+-- An `uint16_t` converts to `unsigned int` unchanged, so comparing it with 1 is C's answer.
+bool negated_unsigned_narrow(uint16_t a) {
+  return (-0xFFFFFFFF) < a;
+}
 #guard negated_unsigned == 2147483648
 #guard !negated_unsigned_compare (-32768)
+#guard negated_unsigned_narrow 2
+#guard !negated_unsigned_narrow 1
 
 -- 256 is an `int`, which no `uint8_t` equals.
 bool literal_int(void) {
@@ -933,6 +939,15 @@ error: `int32_t` and `uint32_t` operands: C converts the `int32_t` to `uint32_t`
 #guard_msgs in
 bool signed_unsigned(int32_t a, uint32_t b) {
   return a < b;
+}
+
+-- `-0xFFFFFFFF` is the `unsigned int` 1, so C converts `a` to `unsigned int` too.
+/--
+error: `int32_t` and `uint32_t` operands: C converts the `int32_t` to `uint32_t`, which changes some of its values. Cast one of them
+-/
+#guard_msgs in
+bool negated_unsigned_signed(int32_t a) {
+  return (-0xFFFFFFFF) < a;
 }
 
 /--
