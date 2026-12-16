@@ -51,6 +51,21 @@ def int_lit():
   return '(-%s)' % random.choice(['1', '2', '100', '129', '40000', '0x80000000'])
 
 
+def const_expr(d):
+  """An integer constant: literals, with or without a suffix, and casts and operators on them."""
+  r = random.random()
+  if d == 0 or r < .3:
+    return int_lit()
+  if r < .65:
+    return f'(({random.choice(list(INTS))}){const_expr(d - 1)})'
+  return f'({const_expr(d - 1)} {random.choice(["+", "-", "*", "&", "|", "^"])} {const_expr(d - 1)})'
+
+
+def cond_arm(d, vs):
+  """An arm of `?:`: often a constant, so that two constant arms of different types meet."""
+  return const_expr(random.choice([0, 1, 2])) if random.random() < .4 else int_expr(d, vs)
+
+
 def int_expr(d, vs):
   """An integer expression over the variables `vs`."""
   if d == 0 or random.random() < .15:
@@ -67,7 +82,8 @@ def int_expr(d, vs):
     return f'({random.choice("-~")}{sub()})'
   if r < .9:
     return f'(({random.choice(list(INTS))}){sub()})'
-  return f'(({sub()} {random.choice(["<", ">", "==", "<=", "!="])} {sub()}) ? {sub()} : {sub()})'
+  return (f'(({sub()} {random.choice(["<", ">", "==", "<=", "!="])} {sub()}) ? '
+          f'{cond_arm(d - 1, vs)} : {cond_arm(d - 1, vs)})')
 
 
 def float_expr(d, fvs, ivs):
