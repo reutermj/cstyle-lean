@@ -656,6 +656,55 @@ instance : CValue Float32 := scalarValue 32
     write := fun st o xs =>
       (List.range n).foldl (fun st i => c.write st (o + i * c.bits) (xs[i]?.getD default)) st }
 
+/-! What the compiler sees for `arrayValue`. Its element offsets are not constants, so in storage of
+words each element's access is a chain over all the words; inlined, every array member's accessors
+and every struct conversion would compile a copy of it. These are compiled once per element type
+and storage type instead (specialized on the instances, not inlined). -/
+
+/-- `arrayValue`'s read. -/
+@[noinline] def arrayRead [Inhabited α] (c : CValue α) (n : Nat) {σ : Type} [CStorage σ]
+    (st : σ) (o : Nat) : Array α :=
+  Array.ofFn (n := n) fun i => c.read st (o + i.val * c.bits)
+
+/-- Writes elements `i` to `n - 1` of `xs` at offset `o`, the rest of `arrayValue`'s write. -/
+def arrayWriteFrom [Inhabited α] (c : CValue α) (n : Nat) {σ : Type} [CStorage σ] (o : Nat)
+    (xs : Array α) (i : Nat) (st : σ) : σ :=
+  if i < n then arrayWriteFrom c n o xs (i + 1) (c.write st (o + i * c.bits) (xs[i]?.getD default))
+  else st
+termination_by n - i
+
+/-- `arrayValue`'s write. -/
+@[noinline] def arrayWrite [Inhabited α] (c : CValue α) (n : Nat) {σ : Type} [CStorage σ]
+    (st : σ) (o : Nat) (xs : Array α) : σ :=
+  arrayWriteFrom c n o xs 0 st
+
+/-- `arrayValue` as compiled: its read and write through `arrayRead` and `arrayWrite`. -/
+@[instance_reducible, inline] def arrayValueCompiled [Inhabited α] (c : CValue α) (n : Nat) :
+    CValue (Array α) :=
+  { bits := n * c.bits,
+    read := fun st o => arrayRead c n st o,
+    write := fun st o xs => arrayWrite c n st o xs }
+
+theorem arrayWriteFrom_eq [Inhabited α] (c : CValue α) (n : Nat) {σ : Type} [CStorage σ] (o : Nat)
+    (xs : Array α) (i : Nat) (st : σ) :
+    arrayWriteFrom c n o xs i st = (List.range' i (n - i)).foldl
+      (fun st i => c.write st (o + i * c.bits) (xs[i]?.getD default)) st := by
+  generalize hk : n - i = k
+  induction k generalizing i st with
+  | zero =>
+    rw [arrayWriteFrom]
+    simp only [show ¬ i < n by omega, ↓reduceIte]
+    rfl
+  | succ k ih =>
+    rw [arrayWriteFrom]
+    simp only [show i < n by omega, ↓reduceIte]
+    rw [ih (i + 1) _ (by omega), List.range'_succ, List.foldl_cons]
+
+@[csimp] theorem arrayValue_eq_arrayValueCompiled : @arrayValue = @arrayValueCompiled := by
+  funext α _ c n
+  simp only [arrayValue, arrayValueCompiled, arrayRead, arrayWrite, arrayWriteFrom_eq,
+    List.range_eq_range', Nat.sub_zero]
+
 /-- The bit offset of element `i` within an array of `b`-bit elements: where C's `s.xs[i]` reads.
 A definition rather than `i * b` so that `simp` does not fold a literal subscript's offset into a
 number, which the element lemmas, stated at `elemOffset i b`, could not match. -/
