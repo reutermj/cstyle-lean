@@ -1258,6 +1258,13 @@ syntax (name := cValTy) "c_valty%" "(" term ")" : term
   if ← isHandle p then return p
   return α
 
+/-- The parameters of `f` that C declares as pointers or arrays, as `f.cPtrDecls` lists them,
+declared before `f` so that its recursive calls see them. -/
+meta def ptrDeclsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
+  let some (.defnInfo d) ← cDecl? f `cPtrDecls | return #[]
+  let .lit (.strVal s) := d.value.consumeMData | return #[]
+  return ((s.splitOn ",").filterMap String.toNat?).toArray
+
 /-- The parameters of `f` that are pointers, as `f.cPtrParams` lists them, declared before `f`
 so that its recursive calls see them. -/
 meta def ptrParamsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
@@ -1317,15 +1324,47 @@ meta def refTerm (refs : Array Nat) (j : Nat) (r : Term) : Lean.Elab.Term.TermEl
   let k := stx[2].isNatLit?.getD 0
   Lean.Elab.Term.elabTerm (if (← refsOf stx[1]).contains k then stx[4] else stx[3]) expected?
 
-/-- `c_alias% f j k "msg"`: `()`, for a call of `f` whose arguments `j` and `k` reach the same
-object, which is the error `msg`, where the literal is, if `f` writes through either. -/
-syntax (name := cAlias) "c_alias%" ident num num str : term
+/-- The text of the tokens of `s`, without whitespace. -/
+meta partial def tokenText (s : Syntax) : String :=
+  match s with
+  | .ident _ _ n _ => n.toString
+  | .atom _ v => v
+  | .node _ _ args => args.foldl (· ++ tokenText ·) ""
+  | .missing => ""
+
+/-- `c_alias% f j k "how" (m*) a b`: `()`, for a call of `f` whose arguments `j` and `k`, `a` and
+`b`, reach the same object, which is an error if `f` writes through either. `how` says how they
+overlap: `static`, a static variable `f` uses and a pointer to it; `within`, one within the other;
+`maybe`, elements whose indexes may be equal. Each of `m`, a member passed without `&`, reaches the
+object only if `f` declares that parameter a pointer or an array: as any other value, it is
+otherwise copied when the call is made, as C copies it. -/
+syntax (name := cAlias) "c_alias%" ident num num str "(" num* ")" cexpr cexpr : term
 
 @[term_elab cAlias] meta def elabCAlias : Lean.Elab.Term.TermElab := fun stx _ => do
   let refs ← refsOf stx[1]
-  if [stx[2], stx[3]].any fun k => refs.contains (k.isNatLit?.getD 0) then
-    throwErrorAt stx[4] (stx[4].isStrLit?.getD "")
-  return .const ``Unit.unit []
+  let decls ← ptrDeclsOf stx[1]
+  let byValue := stx[6].getArgs.any fun m => !decls.contains (m.isNatLit?.getD 0)
+  unless !byValue && [stx[2], stx[3]].any fun k => refs.contains (k.isNatLit?.getD 0) do
+    return .const ``Unit.unit []
+  -- The arguments as written, before static variables became parameters.
+  let source := (← getFileMap).source
+  let text (a : Syntax) : String := match a.getPos?, a.getTailPos? with
+    | some p, some e => p.extract source e
+    | _, _ => tokenText a
+  let (f, a, b) := (stx[1].getId, text stx[8], text stx[9])
+  let tail := "a write through one would not be seen through the other"
+  let msg := match stx[4].isStrLit?.getD "" with
+    | "static" => s!"`{f}` uses the static variable `{tokenText stx[8]}`, so it cannot also be passed a pointer \
+      to it where it writes either: the two would be separate, and {tail}"
+    | "maybe" => s!"`{b}` and `{a}`, both passed to `{f}`, which writes through one of them, may \
+      be the same element: their indexes may be equal, and {tail}. Copy the elements to locals, \
+      pass those, and store them back"
+    | _ =>
+      let what := if a == b then s!"`{b}` is passed to `{f}` twice"
+        else s!"`{b}` overlaps `{a}`, both passed to `{f}`"
+      s!"{what}, which writes through one of them: arguments passed by pointer must not overlap, \
+        since {tail}"
+  throwErrorAt stx[9] msg
 
 @[term_elab cRes] meta def elabCRes : Lean.Elab.Term.TermElab := fun stx expected? => do
   let r : Term := ⟨stx[2]⟩
@@ -1927,17 +1966,55 @@ meta def stringArrayLength? (init : Option Syntax) : Option Nat := do
   let s ← i[0].isStrLit?
   return s.toUTF8.size + 1
 
-/-- The text of the tokens of `s`, without whitespace. -/
-meta partial def tokenText (s : Syntax) : String :=
-  match s with
-  | .ident _ _ n _ => n.toString
-  | .atom _ v => v
-  | .node _ _ args => args.foldl (· ++ tokenText ·) ""
-  | .missing => ""
+/-- A step of the path to the object an argument reaches. -/
+inductive PathStep where
+  /-- The member `m`. -/
+  | member (m : String)
+  /-- The element at `x + n`, or at `n` for no `x`. -/
+  | index (x : Option Name) (n : Int)
+  /-- An element at an index of any other form. -/
+  | other
+
+meta instance : BEq PathStep where
+  beq
+    | .member m, .member m' => m == m'
+    | .index x n, .index x' n' => x == x' && n == n'
+    | .other, .other => true
+    | _, _ => false
+
+/-- The index `e` as a `PathStep`: a literal, or a plain variable plus or minus one. -/
+meta def indexStep (e : Syntax) : PathStep :=
+  let lit (e : Syntax) : Option Int :=
+    let e := unparen e
+    if e.isOfKind ``eNum then e[0].isNatLit?.map Int.ofNat else none
+  let var (e : Syntax) : Option Name :=
+    let e := unparen e
+    if e.isOfKind ``eVar && e[0].getId.isAtomic then some e[0].getId else none
+  let e := unparen e
+  if let some n := lit e then .index none n
+  else if let some x := var e then .index (some x) 0
+  else match binaryOp? ⟨e⟩ with
+    | some "+" =>
+      match var e[0], lit e[2], lit e[0], var e[2] with
+      | some x, some n, _, _ | _, _, some n, some x => .index (some x) n
+      | _, _, _, _ => .other
+    | some "-" =>
+      match var e[0], lit e[2] with
+      | some x, some n => .index (some x) (-n)
+      | _, _ => .other
+    | _ => .other
+
+/-- Whether the steps `s` and `t` reach different parts of an object. Elements at a variable plus
+two literals are different unless the literals differ by a multiple of the index type's range,
+2^32 at the least: `int` arithmetic, which narrower types are promoted to, does not wrap. -/
+meta def PathStep.apart : PathStep → PathStep → Bool
+  | .member m, .member m' => m != m'
+  | .index x n, .index x' n' => x == x' && n != n' && (n - n').natAbs < 2 ^ 32
+  | _, _ => false
 
 /-- The object an argument passed by reference reaches: its variable, and the members and elements
-on the way, `.m` or `[3]`, or `[?]` for an index that is not a literal. -/
-meta partial def argPath? (e : Syntax) : Option (Name × Array String) :=
+on the way. -/
+meta partial def argPath? (e : Syntax) : Option (Name × Array PathStep) :=
   let e := unparen e
   match e.getKind with
   | ``eVar =>
@@ -1945,50 +2022,45 @@ meta partial def argPath? (e : Syntax) : Option (Name × Array String) :=
     -- A hygienic name is one variable; `p.x.y` is the variable `p`, then members.
     if x.hasMacroScopes then some (x, #[]) else
     match x.components with
-    | root :: ms => some (root, ms.toArray.map (s!".{·}"))
+    | root :: ms => some (root, ms.toArray.map (.member ·.toString))
     | [] => none
-  | ``eMember | ``eArrow => (argPath? e[0]).map fun (x, s) => (x, s.push s!".{tokenText e[2]}")
-  | ``eIndex =>
-    let i := unparen e[2]
-    let step := if i.isOfKind ``eNum then s!"[{i[0].isNatLit?.getD 0}]" else "[?]"
-    (argPath? e[0]).map fun (x, s) => (x, s.push step)
+  | ``eMember | ``eArrow => (argPath? e[0]).map fun (x, s) => (x, s.push (.member (tokenText e[2])))
+  | ``eIndex => (argPath? e[0]).map fun (x, s) => (x, s.push (indexStep e[2]))
   | ``eDeref | ``eAddr => argPath? e[1]
   | _ => none
 
-/-- Whether the objects at the paths `a` and `b` may overlap: one within the other, unless an
-element at a literal index differs. -/
-meta def pathsOverlap (a b : Name × Array String) : Bool :=
-  a.1 == b.1 && (a.2.zip b.2).all fun (s, t) => s == t || s == "[?]" || t == "[?]"
+/-- Whether the objects at the paths `a` and `b` may overlap: one within the other, unless they
+part at a step. -/
+meta def pathsOverlap (a b : Name × Array PathStep) : Bool :=
+  a.1 == b.1 && (a.2.zip b.2).all fun (s, t) => !s.apart t
+
+/-- Whether the paths `a` and `b`, which may overlap, surely do: one is within the other. -/
+meta def pathsWithin (a b : Name × Array PathStep) : Bool :=
+  (a.2.zip b.2).all fun (s, t) => s == t && s != .other
 
 /-- The checks, before a call of `f` with the arguments `args`, that `f` writes through no two that
 reach the same object: each is passed as its own value, so a write through one would not be seen
-through the other. `byRef` says which arguments are passed by reference. A static variable `f`
-uses is an argument too (`staticArgs`), at `f`'s own position. -/
-meta def aliasChecks (f : Ident) (args : Array Syntax) (byRef : Syntax → Bool) :
+through the other. `byRef` says which arguments may be passed by reference, and `member` which of
+them are members passed without `&`, which are only where `f` takes a pointer or an array. A
+static variable `f` uses is an argument too (`staticArgs`), at `f`'s own position. -/
+meta def aliasChecks (f : Ident) (args : Array Syntax) (byRef member : Syntax → Bool) :
     MacroM (Array (TSyntax `doElem)) := do
   let paths := args.zipIdx.filterMap fun (a, k) =>
     if byRef a then (argPath? a).map (a, k, ·) else none
   let isStatic (a : Syntax) := a.isOfKind ``eVar && a[0].getPos?.isSome && a[0].getPos? == f.raw.getPos?
-  let text (a : Syntax) := tokenText (unparen a)
   let mut checks := #[]
   for h : i in [0:paths.size] do
     for h' : j in [i + 1:paths.size] do
       let (a, k, p) := paths[i]
       let (b, l, q) := paths[j]
       unless pathsOverlap p q do continue
-      let msg := if isStatic a then
-          s!"`{f.getId}` uses the static variable `{p.1}`, so it cannot also be passed a pointer to \
-            it where it writes either: the two would be separate, and a write through one would \
-            not be seen through the other"
-        else
-          let what := if text a == text b then s!"`{text b}` is passed to `{f.getId}` twice"
-            else s!"`{text b}` overlaps `{text a}`, both passed to `{f.getId}`"
-          s!"{what}, which writes through one of them: arguments passed by pointer must not \
-            overlap, since a write through one would not be seen through the other"
-      let lit : TSyntax `str := ⟨Syntax.mkStrLit msg (SourceInfo.fromRef b)⟩
-      let k := Syntax.mkNumLit (toString k)
-      let l := Syntax.mkNumLit (toString l)
-      checks := checks.push (← `(doElem| let _ : Unit := c_alias% $f $k $l $lit))
+      let how := if isStatic a then "static" else if pathsWithin p q then "within" else "maybe"
+      let members := #[(a, k), (b, l)].filterMap fun (x, n) =>
+        if member x then some (Syntax.mkNumLit (toString n)) else none
+      let num (n : Nat) := Syntax.mkNumLit (toString n)
+      let check := Syntax.node .none ``cAlias #[mkAtom "c_alias%", f, num k, num l,
+        Syntax.mkStrLit how, mkAtom "(", mkNullNode members, mkAtom ")", a, b]
+      checks := checks.push (← `(doElem| let _ : Unit := $(⟨check⟩)))
   return checks
 
 /-- A call passing `&lvalue`s or arrays: the call, then the arguments written back, and its value.
@@ -2001,7 +2073,10 @@ meta def hoistCall? (ctx : Ctx) (e : Syntax) :
   let args := e[2].getSepArgs
   let isRef (a : Syntax) := a.isOfKind ``eAddr || (a.isOfKind ``eVar && ctx.arrays.contains a[0].getId)
   -- A member may be a pointer, which the callee may write through.
-  let isMember (a : Syntax) := (((unparen a).isOfKind ``eArrow || (unparen a).isOfKind ``eMember) &&
+  -- `s.v` is one identifier, the variable `s` and then its member `v`.
+  let isMember (a : Syntax) := (((unparen a).isOfKind ``eArrow || (unparen a).isOfKind ``eMember ||
+      ((unparen a).isOfKind ``eVar && !(unparen a)[0].getId.isAtomic &&
+        !(unparen a)[0].getId.hasMacroScopes)) &&
     !(pathRoot? (unparen a)).any ctx.views.contains) ||
     ((unparen a).isOfKind ``eIndex && (pathRoot? (unparen a)).any ctx.ptrArrays.contains)
   -- An array parameter takes a string literal by reference too, with nothing to write back.
@@ -2028,7 +2103,8 @@ meta def hoistCall? (ctx : Ctx) (e : Syntax) :
       let v ← transExpr ⟨a⟩
       vals := vals.push (← `(c_arg% $f $kLit $v))
   let call ← if vals.isEmpty then pure (f : Term) else `($f $vals*)
-  pre := pre ++ (← aliasChecks f args fun a => a.isOfKind ``eAddr || isMember a || isRef a)
+  pre := pre ++ (← aliasChecks f args (fun a => a.isOfKind ``eAddr || isMember a || isRef a)
+    fun a => isMember a && !a.isOfKind ``eAddr)
   let mut items := pre.push (← `(doElem| let $(⟨r⟩):ident := $call))
   for (k, lv) in taken do
     let kLit := Syntax.mkNumLit (toString k)
@@ -2719,6 +2795,7 @@ meta def transFun (d : Syntax) (handles : Array Name := #[]) : MacroM (Array (TS
   let mut refTypes : Array Term := #[]
   let mut refIdx : Array Nat := #[]
   let mut ptrIdx : Array Nat := #[]
+  let mut declIdx : Array Nat := #[]
   let mut arrays := arrayLocals d[8]
   for (p, k) in params.zipIdx do
     let isConst := (optional? p[0]).isSome
@@ -2739,6 +2816,7 @@ meta def transFun (d : Syntax) (handles : Array Name := #[]) : MacroM (Array (TS
       -- pointer, compared with `NULL`, assigned or passed on, is one.
       let pointer := isOut || (isPtr && !isArray && usesPointerValue x.getId d[8])
       if pointer then ptrIdx := ptrIdx.push k
+      if isPtr || isArray || isOut then declIdx := declIdx.push k
       let mut ty ← if pointer then ptrType t
         else if isPtr && !isArray then `(c_valty% ($(← transType t))) else transType t
       -- An array is whatever storage the caller has (`CArray`), so a fixed array is passed as it is.
@@ -2819,7 +2897,11 @@ meta def transFun (d : Syntax) (handles : Array Name := #[]) : MacroM (Array (TS
   let ptrsLit := Syntax.mkStrLit (",".intercalate (ptrIdx.toList.map toString))
   let ptrsCmd ← if isStatic then `(command| private def $ptrsName : String := $ptrsLit)
     else `(command| @[expose] public def $ptrsName : String := $ptrsLit)
-  return fixed ++ (if refs.isEmpty then #[] else #[refsCmd]) ++
+  let declsName := mkIdentFrom name (name.getId ++ `cPtrDecls)
+  let declsLit := Syntax.mkStrLit (",".intercalate (declIdx.toList.map toString))
+  let declsCmd ← if isStatic then `(command| private def $declsName : String := $declsLit)
+    else `(command| @[expose] public def $declsName : String := $declsLit)
+  return fixed ++ (if refs.isEmpty then #[] else #[refsCmd, declsCmd]) ++
     (if ptrIdx.isEmpty then #[] else #[ptrsCmd]) ++ #[cmd, moves]
 
 /-- A struct field: its type, name, array size and bit width. -/
@@ -3262,7 +3344,10 @@ meta def staticParam (ref : Syntax) (v : StaticVar) (readOnly : Bool) : Syntax :
 meta partial def staticUses (derefs : Array Name) (s : Syntax) : Syntax :=
   let isStatic (e : Syntax) := e.isOfKind ``eVar && e[0].getId.isAtomic && derefs.contains e[0].getId
   match s.getKind with
-  | ``eAddr => if isStatic (unparen s[1]) then unparen s[1] else s.setArg 1 (staticUses derefs s[1])
+  -- `&x` keeps its position, for errors about the argument.
+  | ``eAddr => if isStatic (unparen s[1]) then
+      Syntax.node .none ``eVar #[mkIdentFrom s (unparen s[1])[0].getId]
+    else s.setArg 1 (staticUses derefs s[1])
   | ``eVar =>
     match s[0].identComponents with
     | root :: fields =>
