@@ -66,14 +66,14 @@ and depend on `@cstyle_lean//:CStyle`.
 
 CStyle is precompiled: its modules are compiled to shared libraries that Lean loads while it
 compiles your files, so its macros and elaborators run as native code instead of in Lean's
-interpreter. Lake, Bazel and the editor load them without any setup. Lean does 20 to 60% less
-work compiling C-style code (a file of 40 functions, 35%; an API spec with its refinement proofs,
-24%); on files that are mostly struct declarations, about 4%.
+interpreter. Lake, Bazel and the editor load them without any setup. Lean does up to 57% less
+work compiling C-style code (a file of 40 functions, 29%; an API spec with its refinement proofs,
+21%); on files that are mostly struct declarations, about 2%.
 
-The first build compiles CStyle's generated C, about 28 MB of it, with the C compiler at `-O3`,
-which takes longer than compiling its Lean: on a 32-core machine, building the library alone went
-from 20 seconds to 2 minutes with Lake and GCC, and from 22 to 64 seconds with Bazel and its
-Clang. Later builds reuse it.
+The first build also compiles CStyle's generated C. With Lake, the translator's C, which runs
+only while Lean compiles, is compiled at `-O0`, and the functions compiled programs call at
+`-O3`: on a 32-core machine, building the library alone went from 21 to 35 seconds with GCC.
+Bazel compiles all of it at `-O3`: from 22 to 64 seconds with its Clang. Later builds reuse it.
 
 To turn it off, with Lake, in the `[[require]]`:
 
