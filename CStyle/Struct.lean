@@ -1401,6 +1401,9 @@ meta def addTypedRawLemmas (self : Name) (layout : Layout) (cap : Nat)
     mkAppOptM ``CValue.write #[tys[i]!, cs[i]!, σ, none, st, lit offsets[i]!, v]
   let read (i : Nat) (st : Expr) : MetaM Expr :=
     mkAppOptM ``CValue.read #[tys[i]!, cs[i]!, σ, none, st, lit offsets[i]!]
+  -- `capacity st = cap` by `rfl`: the capacity of words or a scalar is that of its type. Bounds
+  -- on `cap` are closed, so the kernel evaluates them; bounds on `capacity st` mention `s`.
+  let hcap ← mkEqRefl (lit cap)
   let thm (name : Name) (type value : Expr) : MetaM Unit :=
     addDecl (.thmDecl { name, levelParams := [], type, value })
   withLocalDeclD `s (Lean.mkConst self) fun s => do
@@ -1411,11 +1414,13 @@ meta def addTypedRawLemmas (self : Name) (layout : Layout) (cap : Nat)
     -- Member `i` reads back: its own write, then each later write is past it.
     for i in [0:ms.size] do
       let get := mkApp (Lean.mkConst (n names[i]!)) s
-      let mut p ← appNamed ``read_write_self [("α", ex tys[i]!), ("σ", ex σ), ("st", ex states[i]!),
+      let mut p ← appNamed ``read_write_self_cap [("α", ex tys[i]!), ("σ", ex σ),
+        ("st", ex states[i]!), ("cap", ex (lit cap)), ("hcap", ex hcap),
         ("o", ex (lit offsets[i]!)), ("v", ex get), ("h", ex refl)]
       for k in [i + 1:ms.size] do
-        let step ← appNamed ``read_write_after [("α", ex tys[k]!), ("β", ex tys[i]!), ("σ", ex σ),
-          ("st", ex states[k]!), ("o", ex (lit offsets[k]!)), ("o'", ex (lit offsets[i]!)),
+        let step ← appNamed ``read_write_after_cap [("α", ex tys[k]!), ("β", ex tys[i]!),
+          ("σ", ex σ), ("st", ex states[k]!), ("cap", ex (lit cap)), ("hcap", ex hcap),
+          ("o", ex (lit offsets[k]!)), ("o'", ex (lit offsets[i]!)),
           ("v", ex (mkApp (Lean.mkConst (n names[k]!)) s)), ("hd", ex refl), ("h", ex refl),
           ("h'", ex refl)]
         p ← mkEqTrans step p
@@ -1443,8 +1448,9 @@ meta def addTypedRawLemmas (self : Name) (layout : Layout) (cap : Nat)
           for k in (List.range (min i pairs.size)).reverse do
             inj := mkApp3 (Lean.mkConst ``Or.inr) pairs[k]!.1 pairs[k]!.2 inj
           mkLambdaFVars #[h] (mkApp hn inj)
-        let step ← appNamed ``readBit_write_outside [("α", ex tys[i]!), ("σ", ex σ),
-          ("st", ex states[i]!), ("o", ex (lit offsets[i]!)),
+        let step ← appNamed ``readBit_write_outside_cap [("α", ex tys[i]!), ("σ", ex σ),
+          ("st", ex states[i]!), ("cap", ex (lit cap)), ("hcap", ex hcap),
+          ("o", ex (lit offsets[i]!)),
           ("v", ex (mkApp (Lean.mkConst (n names[i]!)) s)), ("j", ex j), ("hb", ex refl),
           ("hj", ex hj), ("hout", ex hout)]
         p ← mkEqTrans step p
