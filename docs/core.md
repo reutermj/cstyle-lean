@@ -107,7 +107,7 @@ names a type, as in C.
 | `(struct T){ .x = 1 }`, `{ .x = 1 }` in context | The struct, unnamed members zero | Same |
 | Comma operator, unary `+`, `_Generic`, `alignof` | Not accepted | Restriction |
 | `==`, `!=` on structs | **Compared member by member** | **Bug**: C rejects comparing structs |
-| `f(&x, &x)`, `g(xs, xs)`, `f(&s, &s.x)`: one object reached by two pointer or array arguments | One object | Same where `f` writes through neither. Where it writes through either, an error: restriction, since each is passed as its own value. Elements at two different literal indices, `&xs[0]` and `&xs[1]`, are two objects; at an index that is not a literal they may be one |
+| `f(&x, &x)`, `g(xs, xs)`, `f(&s, &s.x)`, `f(&s, s.v)`: one object reached by two pointer or array arguments | One object | Same where `f` writes through neither. Where it writes through either, an error: restriction, since each is passed as its own value. Elements at two different literal indices, `&xs[0]` and `&xs[1]`, or at one variable plus two different literals, `&xs[i]` and `&xs[i + 1]`, are two objects; at other indexes, `&xs[i]` and `&xs[j]`, they may be one, an error |
 
 ## Conversions
 

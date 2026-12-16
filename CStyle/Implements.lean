@@ -281,7 +281,7 @@ meta def platformCall (g : Ident) (shim : Ident) : CommandElabM Unit := do
         public def $shim : type_of% @$gc := @$gc)] do
     elabCommand cmd
   -- Its calls are `g`'s.
-  for suffix in [`cModelParams, `cRefs, `cPtrParams, `cModel] do
+  for suffix in [`cModelParams, `cRefs, `cPtrDecls, `cPtrParams, `cModel] do
     if let some v ← liftTermElabM (recordOf? g suffix) then
       let x := mkIdentFrom shim (shim.getId ++ suffix)
       elabCommand (← `(command| @[expose] public def $x : String := $(Syntax.mkStrLit v)))

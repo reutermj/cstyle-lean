@@ -649,6 +649,39 @@ static int32_t read_static_twice(void) {
 -- A function may read a static variable that it is also passed a pointer to.
 #guard read_static_twice 4 == (8, 4)
 
+void swap(int32_t *a, int32_t *b) {
+  int32_t t = *a;
+  *a = *b;
+  *b = t;
+}
+
+struct counts {
+  int32_t v[2];
+  int32_t n;
+};
+
+void set_first_count(int32_t v[]) {
+  v[0] = 9;
+}
+
+int32_t set_n(struct counts *c, int32_t n) {
+  c->n = n + 1;
+  return c->n;
+}
+
+int32_t neighbours(uint32_t i) {
+  int32_t xs[4] = { 1, 2, 3, 4 };
+  struct counts c = { .n = 4 };
+  swap(&xs[i], &xs[i + 1]);
+  swap(&xs[i + 2], &xs[1 + i]);
+  set_first_count(c.v);
+  int32_t r = set_n(&c, c.n);
+  return xs[0] * 1000 + xs[1] * 100 + xs[2] * 10 + xs[3] + c.v[0] + r;
+}
+-- `i` plus two different literals are two elements, as two literals are. A scalar member is
+-- passed by value, as in C, and an array member is the struct's own array.
+#guard neighbours 0 == 2314 + 9 + 5
+
 /-! ## Choices the core makes where C leaves one
 
 Implementation-defined in C, made as Clang and GCC make them on the supported targets. -/
@@ -954,12 +987,91 @@ void struct_and_member(void) {
 
 -- An index that is not a literal may be the other one.
 /--
-error: `&xs[1]` overlaps `&xs[i]`, both passed to `write_b_read_a`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+error: `&xs[1]` and `&xs[i]`, both passed to `write_b_read_a`, which writes through one of them, may be the same element: their indexes may be equal, and a write through one would not be seen through the other. Copy the elements to locals, pass those, and store them back
 -/
 #guard_msgs in
 int32_t element_and_element(uint32_t i) {
   int32_t xs[2] = { 1, 2 };
   return write_b_read_a(&xs[i], &xs[1]);
+}
+
+void count_from(struct counts *c, int32_t v[]) {
+  v[0] = 9;
+  c->n = c->v[0];
+}
+
+void count_into(int32_t v[], struct counts *c) {
+  v[0] = 9;
+  c->n = c->v[0];
+}
+
+struct count_pair {
+  struct counts p[2];
+};
+
+-- An array member reaches its struct's object without `&`, before the struct or after it.
+/--
+error: `c.v` overlaps `&c`, both passed to `count_from`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+---
+error: `&c` overlaps `c.v`, both passed to `count_into`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+-/
+#guard_msgs in
+void array_member_local(void) {
+  struct counts c = { .n = 0 };
+  count_from(&c, c.v);
+  count_into(c.v, &c);
+}
+
+/--
+error: `p->v` overlaps `p`, both passed to `count_from`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+---
+error: `p` overlaps `p->v`, both passed to `count_into`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+-/
+#guard_msgs in
+void array_member_pointer(struct counts *p) {
+  count_from(p, p->v);
+  count_into(p->v, p);
+}
+
+/--
+error: `q->p[1].v` overlaps `&q->p[1]`, both passed to `count_from`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+---
+error: `&q->p[1]` overlaps `q->p[1].v`, both passed to `count_into`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+-/
+#guard_msgs in
+void array_member_nested(struct count_pair *q) {
+  count_from(&q->p[1], q->p[1].v);
+  count_into(q->p[1].v, &q->p[1]);
+}
+
+-- Elements at two literal indices are two objects.
+void array_member_apart(struct count_pair *q) {
+  count_from(&q->p[0], q->p[1].v);
+}
+
+static struct counts totals;
+
+/--
+error: `totals.v` overlaps `&totals`, both passed to `count_from`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+---
+error: `&totals` overlaps `totals.v`, both passed to `count_into`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+-/
+#guard_msgs in
+static void array_member_static(void) {
+  count_from(&totals, totals.v);
+  count_into(totals.v, &totals);
+}
+
+-- Indexes that may be equal, `i` and `j`, may be one element.
+/--
+error: `&xs[j]` and `&xs[i]`, both passed to `swap`, which writes through one of them, may be the same element: their indexes may be equal, and a write through one would not be seen through the other. Copy the elements to locals, pass those, and store them back
+---
+error: `&xs[1 + i]` overlaps `&xs[i + 1]`, both passed to `swap`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+-/
+#guard_msgs in
+void may_be_equal(int32_t xs[], uint32_t i, uint32_t j) {
+  swap(&xs[i], &xs[j]);
+  swap(&xs[i + 1], &xs[1 + i]);
 }
 
 -- A function takes the static variables it uses as arguments too, those its callees use included.
