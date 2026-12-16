@@ -1602,6 +1602,9 @@ meta partial def transPath (e : TSyntax `cexpr) :
   | ``eIndex =>
     let (base, steps) ← transPath ⟨raw[0]⟩
     let i ← transExpr ⟨raw[2]⟩
+    -- A literal index is the `Nat` it would default to at the end of the function, given now:
+    -- left open, its `OfNat` instance is retried at each later statement.
+    let i ← if (unparen raw[2]).isOfKind ``eNum then `(($i : Nat)) else pure i
     return (base, steps.push (← `(cpathStep| [CIndex.toNat $i])))
   -- A variable, possibly `s.a.b`, which `c_path%` and assignment split into its members.
   | ``eVar => if raw[0].getId == `NULL then return (← `(c_null%), #[]) else return (⟨raw[0]⟩, #[])
