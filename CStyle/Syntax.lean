@@ -1,6 +1,7 @@
 module
 
 public meta import Lean.Elab.Command
+public meta import Lean.Meta.Tactic.Simp.BuiltinSimprocs.Util
 public import CStyle.Runtime
 
 /-!
@@ -838,6 +839,14 @@ meta def elabOperands (args : Array Term) : TermElabM (Option (Array ArithOperan
     if (← instantiateMVars (← inferType e)).hasExprMVar then synthesizeSyntheticMVarsNoPostponing
     let e ← instantiateMVars e
     let some ty ← arithTy? (← inferType e) | before.restore; return none
+    -- An enumerator is an `int` constant, whatever its enum's type. Converted from its own
+    -- type, which holds its value, it is what it would be from `int`.
+    if let .const n _ := e.consumeMData then
+      if (← getEnv).contains (n ++ `cEnumerator) then
+        let stx ← exprToSyntax e
+        ops := ops.push
+          { stx, e := e.consumeMData, ty := ArithTy.int, range := ArithTy.int, const := true }
+        continue
     -- A bit field narrower than `int` is promoted as a type of its width would be.
     let range := match e with
       | .mdata d _ => match d.find bitFieldKey with
@@ -3237,19 +3246,30 @@ meta def structRepr (name : Ident) (fields : Array Ident) : MacroM (TSyntax `com
     (parts[0]?.getD (← `(Std.Format.nil)))
   `(command| public instance : Repr $name := ⟨fun s _ => Std.Format.text "{ " ++ $body ++ Std.Format.text " }"⟩)
 
-/-- An `enum` is an `int32_t`, with each enumerator a constant. -/
+declare_syntax_cat cstyleEnumItem
+syntax ident " := " term : cstyleEnumItem
+
+/-- `cstyle_enum% E [A := a, B := b]`: the enum `E` with the enumerators `A` and `B`, whose
+values are the `int` constants `a` and `b`. As in GCC and Clang, `E` is an `unsigned int`
+(`uint32_t`) when no enumerator is negative, and an `int32_t` otherwise. Each enumerator is a
+constant of type `E`, so an enum and its own enumerators need no casts; in arithmetic it is an
+`int`, as in C (`A.cEnumerator` marks it). Stored alone to another type, `int32_t n = A;` for an
+`unsigned int` enum, it does not convert, as a variable does not. -/
+syntax (name := cEnumCmd) "cstyle_enum%" ident "[" cstyleEnumItem,* "]" : command
+
+/-- An `enum`, with each enumerator a constant (see `cstyle_enum%`). -/
 meta def transEnum (name : Ident) (items : Array Syntax) :
     MacroM (Array (TSyntax `command)) := do
-  let mut cmds := #[← `(command| public abbrev $name := int32_t)]
+  let mut values : Array (TSyntax `cstyleEnumItem) := #[]
   let mut next ← `(0)
   for item in items do
     let x : Ident := ⟨item[0]⟩
     let value ← match optional? item[1] with
       | some _ => transExpr ⟨item[1][1]⟩
       | none => pure next
-    cmds := cmds.push (← `(command| public abbrev $x : $name := c_enumval% ($value)))
+    values := values.push (← `(cstyleEnumItem| $x:ident := $value))
     next ← `($x + 1)
-  return cmds
+  return #[← `(command| cstyle_enum% $name [$values,*])]
 
 /-- `typedef struct Tag {...} Name;`: `struct Tag` names the same type as `Name`. -/
 meta def tagAlias (tag : Syntax) (name : Ident) (kw : String) :
@@ -3779,6 +3799,55 @@ meta def usesText (uses : Array Syntax) : Lean.Elab.Command.CommandElabM String 
   let names ← uses.filterMapM fun u => Lean.Elab.Command.liftCoreM do
     try some <$> Lean.resolveGlobalConstNoOverload u catch _ => pure none
   return ",".intercalate (names.toList.map toString)
+
+/-- The value of the enumerator `x`, an `int32_t` constant. -/
+meta def enumeratorValue (x : Ident) : Lean.Elab.Command.CommandElabM Int :=
+  Lean.Elab.Command.liftTermElabM do
+    let n ← Lean.Elab.realizeGlobalConstNoOverloadWithInfo x
+    let bits ← Lean.Meta.withTransparency .all <| Lean.Meta.whnf <|
+      mkApp (mkConst ``UInt32.toNat) (mkApp (mkConst ``Int32.toUInt32) (mkConst n))
+    let some k := bits.rawNatLit? <|> bits.nat?
+      | throwErrorAt x "an enumerator's value is a constant"
+    return if k < 2 ^ 31 then (k : Int) else (k : Int) - 2 ^ 32
+
+@[command_elab cEnumCmd] meta def elabCEnum : Lean.Elab.Command.CommandElab := fun stx => do
+  let name : Ident := ⟨stx[1]⟩
+  let items := stx[3].getSepArgs.map fun i => ((⟨i[0]⟩ : Ident), (⟨i[2]⟩ : Term))
+  -- The values first, with the enum an `int32_t`: an enumerator's value may use the ones before
+  -- it, and which type the enum has depends on all of them.
+  let values ← withoutModifyingEnv do
+    Lean.Elab.Command.elabCommand (← `(command| public abbrev $name := int32_t))
+    items.mapM fun (x, v) => do
+      Lean.Elab.Command.elabCommand (← `(command| public abbrev $x : $name := c_enumval% ($v)))
+      enumeratorValue x
+  let ty ← if values.all (0 ≤ ·) then `(uint32_t) else `(int32_t)
+  Lean.Elab.Command.elabCommand (← `(command| public abbrev $name := $ty))
+  for ((x, _), v) in items.zip values do
+    let lit ← if v < 0 then `(c_ilit% - $(Syntax.mkNumLit (toString (-v))):num)
+      else `(c_ilit% $(Syntax.mkNumLit (toString v)):num)
+    Lean.Elab.Command.elabCommand (← `(command| public abbrev $x : $name := $lit))
+    Lean.Elab.Command.elabCommand (← `(command|
+      public def $(mkIdentFrom x (x.getId ++ `cEnumerator)):ident : Unit := ()))
+
+public meta section
+
+/-- `A = B` for two enumerators of an `unsigned int` enum, decided. An `int32_t` enum's are decided
+by `Int32.ofUInt32.injEq`, as their values are `Int32.ofUInt32` literals; a `uint32_t` literal
+has no constructor to see through, and its name hides it. -/
+simproc enumeratorEq ((_ : UInt32) = _) := fun e => do
+  let_expr Eq _ a b := e | return .continue
+  let env ← getEnv
+  let isEnumerator (x : Expr) := match x with
+    | .const n _ => env.contains (n ++ `cEnumerator)
+    | _ => false
+  unless isEnumerator a && isEnumerator b do return .continue
+  let value (x : Expr) : MetaM (Option Nat) := do
+    return (← Lean.Meta.withTransparency .all <| Lean.Meta.whnf
+      (mkApp (mkConst ``UInt32.toNat) x)).rawNatLit?
+  let (some va, some vb) := (← value a, ← value b) | return .continue
+  Lean.Meta.Simp.evalPropStep e (va == vb)
+
+end
 
 @[command_elab cTypeDeclCmd] meta def elabCTypeDecl : Lean.Elab.Command.CommandElab := fun stx => do
   let some decl := stx[2].isStrLit? | Lean.Elab.throwUnsupportedSyntax

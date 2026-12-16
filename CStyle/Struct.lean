@@ -119,8 +119,8 @@ meta def memberType (t : TSyntax `ctype) : CommandElabM MemberType := do
   let ref := t.raw[if t.raw.isOfKind ``tyName then 0 else 1]
   let n ← liftTermElabM <| realizeGlobalConstNoOverloadWithInfo ref
   checkSpelling ref (typeKeyword t) ref.getId n
-  -- Follow typedefs (and enums, which are `int32_t`) to a scalar or a struct. The member keeps
-  -- the name it was declared with, which is what proof goals show.
+  -- Follow typedefs (and enums, which are `uint32_t` or `int32_t`) to a scalar or a struct. The
+  -- member keeps the name it was declared with, which is what proof goals show.
   let env ← getEnv
   let mut target := n
   for _ in [0:64] do

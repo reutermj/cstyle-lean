@@ -49,7 +49,7 @@ typedef uint32_t hd_flags;
 struct hd_ctx;
 
 typedef struct hd_pen {
-  int32_t color;
+  uint32_t color;
   uint16_t width : 4;
 } hd_pen;
 

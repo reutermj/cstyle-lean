@@ -83,7 +83,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | `lean struct` | With `open CStyle.Ext.Lean`: a Lean `structure`; see [`lean struct`](#lean-struct-a-lean-structure). |
 | `T *p`, `malloc`, `calloc`, `NULL`, `p->x` | Heap objects and heap arrays in Lean's memory; see [Pointers](#pointers). |
 | `lean union` | With `open CStyle.Ext.Lean`: a Lean inductive type, one constructor per variant; see [Tagged unions](#tagged-unions). |
-| `enum` | An `int32_t` type plus one constant per enumerator |
+| `enum` | A `uint32_t` type when no enumerator is negative and an `int32_t` one otherwise, as GCC and Clang, plus one constant of that type per enumerator. In arithmetic an enumerator is an `int`, as in C. |
 | `typedef` | `typedef uint32_t u32;` is `abbrev u32 := uint32_t`. `typedef struct {…} Point;`, `typedef struct Tag {…} Point;` (and `union`, `enum`, `lean struct`, `lean union`, and packed ones) name the type `Point`, so it is written without `struct`; `struct Tag` names the same type. The C header keeps the typedef. |
 | Type names | As in C: a struct, union or enum is written with its keyword, `struct Point`, unless a `typedef` named it, and a `typedef` name without one. Anything else is an error that says how to write it. |
 | `const T NAME = …;` at the top level | A `def` |

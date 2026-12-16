@@ -53,7 +53,7 @@ uint32_t named(void) {
 enum words_e { property_e, refines_e = 4, implements_e };
 int32_t enum_words(void) {
   enum words_e e = implements_e;
-  return e + property_e;
+  return (int32_t)e + property_e;
 }
 #guard enum_words == 5
 
@@ -660,8 +660,16 @@ static uint32_t specifiers(void) {
 enum level { LOW, MID = 5, HIGH };
 int32_t enums(void) {
   enum level l = HIGH;
-  int32_t n = l;
+  int32_t n = (int32_t)l;
   enum level any = 9;
+  if (l != HIGH || l == LOW) {
+    return 0;
+  }
+  switch (l) {
+    case LOW: return 1;
+    case MID: return 2;
+    default: break;
+  }
   return n + LOW + MID + (int32_t)any;
 }
 #guard enums == 6 + 0 + 5 + 9
@@ -801,6 +809,28 @@ int32_t wide_to_int(void) {
 }
 #guard wide_to_int == -1294967296
 
+-- An enum is an `unsigned int` when no enumerator is negative, and an `int` otherwise. Its
+-- enumerators are `int`s either way: `GROWS - 1` is -1.
+enum grows { GROWS, SHRINKS };
+enum signed_e { BELOW = -1, AT };
+bool enum_types(void) {
+  enum grows g = -1;
+  enum signed_e s = -1;
+  return g > 0 && s < 0 && GROWS - 1 < 0;
+}
+#guard enum_types
+
+-- A bit field of enum type has the enum's signedness.
+struct enum_bits {
+  enum grows g : 2;
+  enum signed_e s : 2;
+};
+int32_t enum_bit_fields(void) {
+  struct enum_bits b = { .g = 3, .s = 3 };
+  return (int32_t)b.g * 10 + b.s;
+}
+#guard enum_bit_fields == 30 - 1
+
 size_t sizes(void) {
   return sizeof(long) + sizeof(int) + sizeof(short) + sizeof(size_t) + sizeof(bool);
 }
@@ -886,6 +916,22 @@ int8_t long_hex_escape(void) {
 int8_t long_hex_escape_sized(void) {
   char s[8] = "\x41bc";
   return s[0];
+}
+
+-- An enumerator is an `int` in C, but stored alone it has its enum's type, here `unsigned int`,
+-- and converts no more than a variable does.
+/--
+error: Type mismatch
+  SHRINKS
+has type
+  grows
+but is expected to have type
+  int32_t
+-/
+#guard_msgs in
+int32_t enumerator_to_int(void) {
+  int32_t n = SHRINKS;
+  return n;
 }
 
 /-- error: falling through to the next case is not supported; end the case with `break` -/
