@@ -1,10 +1,12 @@
 load("@rules_lean//lean:defs.bzl", "lean_module")
+load("//:defs.bzl", "PRECOMPILE")
 
 lean_module(
     name = "Laws",
     src = "Laws.lean",
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyle.Laws",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Runtime",
         "@rules_lean//lean/stdlib:Init",
@@ -17,6 +19,7 @@ lean_module(
     src = "Runtime.lean",
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyle.Runtime",
+    precompile = PRECOMPILE,
     public_deps = ["@rules_lean//lean/stdlib:Init"],
     visibility = ["//:__subpackages__"],
 )
@@ -30,6 +33,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Attr",
     ],
     module = "CStyle.Struct",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Laws",
         ":Syntax",
@@ -52,6 +56,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Simproc",
     ],
     module = "CStyle.Syntax",
+    precompile = PRECOMPILE,
     public_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
@@ -67,6 +72,7 @@ lean_module(
     src = "WordsLaws.lean",
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyle.WordsLaws",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Laws",
         "@rules_lean//lean/stdlib:Init",
@@ -83,6 +89,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
     ],
     module = "CStyle.Words",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Runtime",
         "@rules_lean//lean/stdlib:Init",
@@ -101,6 +108,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Simproc",
     ],
     module = "CStyle.Bounds",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Runtime",
         "@rules_lean//lean/stdlib:Init",
@@ -119,6 +127,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
     ],
     module = "CStyle.Moves",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Syntax",
         "@rules_lean//lean/stdlib:Init",
@@ -137,6 +146,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Cases",
     ],
     module = "CStyle.Termination",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Syntax",
         "@rules_lean//lean/stdlib:Init",
@@ -152,6 +162,7 @@ lean_module(
     src = "HeapArrays.lean",
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyle.HeapArrays",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Syntax",
         "@rules_lean//lean/stdlib:Init",
@@ -167,6 +178,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
     ],
     module = "CStyle.Header",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Struct",
         "@rules_lean//lean/stdlib:Init",
@@ -185,6 +197,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Main",
     ],
     module = "CStyle.Property",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Syntax",
         "@rules_lean//lean/stdlib:Init",
@@ -205,6 +218,7 @@ lean_module(
         ":Header",
     ],
     module = "CStyle.Implements",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Syntax",
         "@rules_lean//lean/stdlib:Init",
@@ -223,6 +237,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
     ],
     module = "CStyle.Refines",
+    precompile = PRECOMPILE,
     public_deps = [
         ":Implements",
         "@rules_lean//lean/stdlib:Init",
@@ -239,6 +254,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
     ],
     module = "CStyle.Check",
+    precompile = PRECOMPILE,
     public_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",

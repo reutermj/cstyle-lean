@@ -1,5 +1,7 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@gazelle//:def.bzl", "gazelle", "gazelle_binary")
 load("@rules_lean//lean:defs.bzl", "lean_module")
+load("//:defs.bzl", "PRECOMPILE")
 
 gazelle_binary(
     name = "gazelle_bin",
@@ -7,9 +9,22 @@ gazelle_binary(
 )
 
 # bazel run //:gazelle
+# gazelle:exclude lakefile.lean
 gazelle(
     name = "gazelle",
     gazelle = ":gazelle_bin",
+)
+
+# --@cstyle_lean//:precompile=false builds CStyle without precompiling it (see PRECOMPILE).
+bool_flag(
+    name = "precompile",
+    build_setting_default = True,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "precompiled",
+    flag_values = {":precompile": "true"},
 )
 
 lean_module(
@@ -17,6 +32,7 @@ lean_module(
     src = "CStyle.lean",
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyle",
+    precompile = PRECOMPILE,
     public_deps = [
         "//CStyle:Laws",
         "//CStyle:Runtime",

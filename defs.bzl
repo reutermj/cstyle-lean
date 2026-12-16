@@ -6,6 +6,14 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_lean//lean:defs.bzl", "lean_binary", "lean_module")
 
+# Whether CStyle's modules are precompiled: built as shared libraries that `lean` loads while it
+# compiles their importers, so C-style code elaborates natively rather than in the interpreter.
+# `--@cstyle_lean//:precompile=false` turns it off.
+PRECOMPILE = select({
+    Label("//:precompiled"): True,
+    "//conditions:default": False,
+})
+
 def cstyle_c_structs(name, module, module_name, structs, visibility = None, **kwargs):
     """The C side of structs and unions declared with C's layout.
 
