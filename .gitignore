@@ -9,3 +9,6 @@ user.bazelrc
 
 # Benchmark binaries (bench/run.py)
 bench/.out/
+
+# Python bytecode
+__pycache__/
