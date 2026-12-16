@@ -2207,6 +2207,27 @@ theorem readBit_write_outside [c : CValue α] [FramedCValue α] (st : σ) (o : N
   (FramedCValue.framed (α := α)).write_frame st o v j 1 this (by omega) (by decide) (by decide)
     (by omega)
 
+/-! The kernel evaluates `Nat.ble` of literals only in a term with no free variables, and the
+storages above mention the struct being converted. These forms take the capacity as a literal
+`cap`, so the generated proofs' `Nat.ble` facts are closed. -/
+
+theorem read_write_self_cap [c : CValue α] [LawfulCValue α] (st : σ) {cap : Nat}
+    (hcap : capacity st = cap) (o : Nat) (v : α) (h : Nat.ble (o + c.bits) cap = true) :
+    c.read (c.write st o v) o = v :=
+  read_write_self st o v (hcap ▸ h)
+
+theorem read_write_after_cap [c : CValue α] [FramedCValue α] [d : CValue β] [FramedCValue β]
+    (st : σ) {cap : Nat} (hcap : capacity st = cap) (o o' : Nat) (v : α)
+    (hd : Nat.ble (o' + d.bits) o = true) (h : Nat.ble (o + c.bits) cap = true)
+    (h' : Nat.ble (o' + d.bits) cap = true) : d.read (c.write st o v) o' = d.read st o' :=
+  read_write_after st o o' v hd (hcap ▸ h) (hcap ▸ h')
+
+theorem readBit_write_outside_cap [c : CValue α] [FramedCValue α] (st : σ) {cap : Nat}
+    (hcap : capacity st = cap) (o : Nat) (v : α) (j : Nat) (hb : Nat.ble (o + c.bits) cap = true)
+    (hj : j < cap) (hout : ¬ (o ≤ j ∧ j < o + c.bits)) :
+    CStorage.readBits (c.write st o v) j 1 = CStorage.readBits st j 1 :=
+  readBit_write_outside st o v j (hcap ▸ hb) (hcap ▸ hj) hout
+
 /-- Writing what a member of zero storage reads leaves the storage zero. -/
 theorem write_zero_canon [c : CValue α] [FaithfulCValue α] {st z : σ} (h : st = z) (o : Nat)
     (hb : Nat.ble (o + c.bits) (capacity z) = true) (hz : AllZero z o c.bits) :
