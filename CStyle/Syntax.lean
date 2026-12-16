@@ -696,14 +696,18 @@ meta partial def hasFloatLeaf (s : Syntax) : Bool :=
   if let some f := opFacts? s then f.float
   else s.isOfKind ``cFloatLit || s.isOfKind scientificLitKind || s.getArgs.any hasFloatLeaf
 
-/-- Whether every literal in `s` is an `int` in C. -/
+/-- Whether every literal in `s` is an `int` in C, and nothing in it gives a type of its own: a
+cast, `(int8_t)3`, or a suffix, `1ull`, is not one. -/
 meta partial def intLiteralsOnly (s : Syntax) : Bool :=
   if let some f := opFacts? s then f.ints
   else if s.isOfKind ``cIntLit || s.isOfKind numLitKind then
     match litTy s with
     | .ok t => t.name == ``Int32
     | .error _ => false
-  else !(s.isOfKind ``cFloatLit || s.isOfKind scientificLitKind) && s.getArgs.all intLiteralsOnly
+  -- A cast or a suffix is a type ascription; a cast of an expression is also an application.
+  else !(s.isOfKind ``cFloatLit || s.isOfKind scientificLitKind ||
+      s.isOfKind ``Lean.Parser.Term.typeAscription || s.isOfKind ``Lean.Parser.Term.app) &&
+    s.getArgs.all intLiteralsOnly
 
 /-- `op`, a `c_arith%` or `c_cond%` the translator built, with its facts recorded (see `OpFacts`). -/
 meta def withOpFacts (op : Term) : Term :=
@@ -712,8 +716,9 @@ meta def withOpFacts (op : Term) : Term :=
   -- `isConstTerm s`, `intLiteralsOnly s` and `hasFloatLeaf s`, from the operands'.
   let operands := if s.isOfKind ``cCond then #[s[2], s[3]]
     else if s[3].getNumArgs == 0 then #[s[2]] else #[s[2], s[3][0]]
+  -- The condition of a `c_cond%` is a `Bool`: only its arms give the result's type.
   let all := if s.isOfKind ``cCond then operands.push s[1] else operands
-  let n := bit (operands.all isConstTerm) + 2 * bit (all.all intLiteralsOnly) +
+  let n := bit (operands.all isConstTerm) + 2 * bit (operands.all intLiteralsOnly) +
     4 * bit (all.any hasFloatLeaf)
   ⟨s.setArg 4 (mkNullNode #[mkAtom "c_facts%", Syntax.mkNumLit (toString n)])⟩
 
