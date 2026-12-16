@@ -45,9 +45,9 @@ follows.
 | `0b101` | 5 | Same (C23) |
 | Octal literals, `010` | **Decimal, 10** | **Bug**: C reads 8 |
 | Suffixes `u`, `l`, `ll`, `ul`, `ull`, `f`, any case | `u` is `uint32_t`, `l`/`ll` `int64_t`, `ul`/`ull` `uint64_t`, `f` `float` | Same |
-| Unsuffixed integer and float literals | **The type their context expects** | **Bug** where C's literal type gives another result: `1 / 2` in a `double` is 0.5. See [Known differences](#known-differences) |
+| Unsuffixed integer and float literals | C's type: `int`, then `long`, by the value; a hex or binary literal also `unsigned int` and `unsigned long`; `1.5` is a `double`. So `1 / 2` is 0, and `0xFFFFFFFF + 1` is 0. A literal standing alone, `x = 300` or `f(1)`, converts to the type expected, as C converts it | Same. A decimal literal above `long`'s range in an expression is an error: restriction (write it in hex, or with `ull`) |
 | `1.5`, `1e3`, `2.5E-1`, `1.` | As C | Same. `.5`, hex floats `0x1p3`: restriction |
-| `'a'` | Its code, 97 | Same, except that C's `'a'` is an `int` and the core's takes its context's type |
+| `'a'` | Its code, 97, an `int` | Same |
 | Escapes `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\x41` | As C | Same |
 | `\x80` to `\xff` | **The code point**: `'\xff'` is 255, and `"\xff"` its two UTF-8 bytes | **Bug**: C's `'\xff'` is -1 where `char` is signed, and `"\xff"` is one byte |
 | Escapes `\0`, octal `\101`, `\a`, `\b`, `\f`, `\v`, `\?` | Not accepted (Lean's escapes) | Restriction |
@@ -93,9 +93,10 @@ names a type, as in C.
 | `?:` | Evaluates one branch | Same |
 | `==`, `<`, ... , `!`, `&&`, `\|\|` | `bool` | Restriction: C's result is an `int`; the core's `bool` is not converted implicitly, so `(a < b) + 1` is an error |
 | An integer condition, `if (n)` | True when nonzero | Same. A bare literal, `while (1)`, and a floating condition, `if (d)`: restriction (`while (true)` works) |
-| Operands of different types, `u8 + u32`, `i32 < u32` | An error | Restriction: no implicit conversions, so a cast is needed. This keeps C's surprising signed/unsigned comparisons out |
-| Operands narrower than `int` (`uint8_t`, `int16_t`, `char`, ...) | **Computed at their own width** | **Bug** where C's promotion to `int` gives another result. See [Known differences](#known-differences) |
-| `-x` on unsigned, `~x` | As C at the operand's width | Same for `int` and wider |
+| Operands narrower than `int` (`uint8_t`, `int16_t`, `char`, a bit field narrower than `int`) | Promoted to `int`: for `uint8_t a = 200, b = 56`, `a + b` is 256, and `~a` is -201 | Same |
+| Operands of different types, `u8 + u32`, `i64 + i32`, `f == 0.1` for a `float f` | Converted to a common type by C's usual arithmetic conversions: `uint32_t`, `int64_t`, `double` | Same where the conversion keeps the operand's value. Where C would change it, `i32 < u32` (`-1` becomes 4294967295) or `i64 + d`, an error: restriction, which keeps C's surprising signed/unsigned comparisons out. A constant converts as C converts it: `u32 < -1` compares with 4294967295, as C does |
+| `-x` on unsigned, `~x` | As C, after promotion | Same |
+| An arithmetic result stored (an initializer, an assignment, an argument, `return`) to another type | Converted as C converts it, from `int` to a type narrower than it (`uint8_t c = a + b`), from `double` to `float`, where the value is kept (`int64_t n = i + 1`), and for a constant (`double d = 1 / 2` is 0.0) | Same. Any other, `uint32_t u = i + 1` for an `int32_t i`, an error naming the cast: restriction |
 | `x++`, `++x`, `=`, `+=` and the other compound assignments | Statements | Same. As expressions (`y = x++`, `a = b = 0`, `while ((c = f()))`): restriction |
 | `x--`, `--x` | See [Lexical](#lexical) | |
 | `&v` | Only as an argument of a call | Restriction |
@@ -109,7 +110,10 @@ names a type, as in C.
 
 ## Conversions
 
-Only casts convert; nothing converts implicitly, except a literal to its context's type.
+Casts convert. Implicitly, operands convert to their common type and arithmetic results to the
+type they are stored to, as [Expressions](#expressions) says, and a literal converts to the type its
+context expects. A variable does not convert where it is stored, `uint32_t u = i;` for an
+`int32_t i`: an error, a restriction.
 
 | C | Core | Status |
 |---|---|---|
@@ -117,7 +121,7 @@ Only casts convert; nothing converts implicitly, except a literal to its context
 | Narrowing to an unsigned type | Keeps the low bits | Same |
 | Narrowing to a signed type, out of range: `(int8_t)200`, `(int32_t)3000000000u` | Keeps the low bits: -56, -1294967296 | Choice, as GCC and Clang |
 | A float to an integer | Truncates toward zero | Same |
-| A `double` compared with a `float` | **The `float` is not widened**: `float f = 0.1f; f == 0.1` is true, the literal `0.1` read as a `float` | **Bug**: C widens `f` to `double`, and the comparison is false |
+| A `float` operand with a `double` one | Widened to `double`: `float f = 0.1f; f == 0.1` is false | Same |
 | A float out of the integer's range, or NaN | Saturates, NaN to 0 | Choice: undefined in C |
 | `(bool)x` for an integer `x` | `x != 0` | Same. `(bool)d` for a `double` or `float`: restriction |
 | `(T *)(uintptr_t)n`, `(uintptr_t)h` | A handle from its identity, and back | Choice: implementation-defined in C, and this is what it does on the targets |
@@ -134,7 +138,7 @@ Only casts convert; nothing converts implicitly, except a literal to its context
 | `switch`, `case`, `default` | As C, including several labels on one body and `default` anywhere; `break` leaves the `switch` | Same |
 | Falling through to the next case | An error | Restriction |
 | `case y:` with a variable, duplicate `case` labels | **Accepted** | **Bug**: C rejects both |
-| `case 256:` on a `uint8_t` | **Matches 0**: the label is read as a `uint8_t` | **Bug**: C compares in `int`, and nothing matches |
+| `case 256:` on a `uint8_t` | Compared in `int`, as C: never matches | Same |
 | An expression statement, `f(x);`, `x;` | As C | Same |
 | The empty statement `;`, `goto`, labels | Not accepted | Restriction |
 | Reaching the end of a non-`void` function | An error | Restriction: undefined in C if the value is used |
@@ -156,7 +160,7 @@ Only casts convert; nothing converts implicitly, except a literal to its context
 | `const T X = v;` at the top level | A constant | Same |
 | `struct`, `union`, `enum`, `typedef`, `typedef struct { ... } T;` | As C | Same. Anonymous and in-place structs and unions, a struct tag shared with another name: restriction |
 | `__attribute__((packed))` | GCC's packed layout | Same |
-| Bit fields | Allocated from the lowest bit up; a plain `int` bit field is signed | Choice, as GCC and Clang |
+| Bit fields | Allocated from the lowest bit up; a plain `int` bit field is signed; one narrower than `int` is promoted to `int`, whatever its type | Choice, as GCC and Clang |
 | `T a[N] = { 1, 2 }`, `struct T s = { .y = 5 }`, nested initializers | Unnamed elements and members zero | Same. A brace-initialized array member, `{ .v = {1, 2} }`: restriction |
 | `char s[2] = "hi";` | No terminating zero, as C allows | Same |
 | More initializers than array elements; a string longer than its array plus its zero | **Extra elements dropped** | **Bug**: C rejects both (too many struct initializers is an error already) |
@@ -205,8 +209,9 @@ from wrapping hardware:
 | C leaves undefined | The core |
 |---|---|
 | Signed overflow, `INT_MIN / -1` | Wraps |
-| Division or remainder by zero | 0 |
-| A shift by a negative amount, or by the width or more, of an `int` or wider | Taken modulo the width (narrower operands are promoted in C, where the shift is defined; see [Known differences](#known-differences)) |
+| Division by zero | 0 |
+| Remainder by zero | The dividend: `5 % 0` is 5 |
+| A shift by a negative amount, or by the promoted operand's width or more | Taken modulo the width: `1 << 40` is `1 << 8` |
 | A float to an integer out of range, or NaN | Saturates; NaN is 0 |
 | Reading a local before assigning it | 0 |
 | Reading through `NULL` | 0; a write does nothing |
@@ -249,6 +254,7 @@ optimization level or with folding, or where x86-64 and ARM64 differ.
 | `__attribute__((packed))` after `struct`, after the closing brace, after a typedef's closing brace | Packed: 5 bytes for `{ char c; int32_t i; }` | Same | Same on both | Same |
 | `__attribute__((packed))` after a typedef's name | Ignored (8 bytes) | Ignored | Ignored on both | An error, rather than silently not packing |
 | Packed bit fields `{ uint8_t a : 6; uint8_t b : 4; }` | 2 bytes | Same | Same on both | Same |
+| A bit field of another type than `int`, narrower than `int`: `uint64_t a : 3`, the type of `a - 1` | `int` | `int` | `int` on both | Same: `a - 1 < 0` is true for `a` 0 |
 | ⚠ `'é'` (UTF-8 source) | 50089, with a warning | **Rejected**: character too large | Not run | 233, its code point. Follows neither: Lean reads the literal as one character. Clang's rejection is the answer that fits the subset rule |
 | `'ab'` | 24930, with a warning | 24930 | Same on both | Rejected (a restriction) |
 | Reading another union member: `float` 1.0 read as `uint32_t` | 1065353216 | Same | Same on both | Same |
@@ -264,6 +270,7 @@ optimization level or with folding, or where x86-64 and ARM64 differ.
 | `INT_MIN / -1`, `INT_MIN % -1` | Trap (SIGFPE) | Trap | Trap | Trap | `sdiv` gives `INT_MIN`; the remainder is 0 | `INT_MIN` and 0, as ARM64 |
 | ⚠ `1 / 0` at run time, signed and unsigned | Trap (SIGFPE) | Trap | Trap | Trap | `sdiv`, `udiv` give 0 | 0, as ARM64 |
 | ⚠ `1 / 0` folded | Trap | Illegal instruction (`ud2`) | Trap | 0 | | 0 |
+| ⚠ `5 % 0` at run time, signed and unsigned | Trap (SIGFPE) | Trap | Trap | Trap | `sdiv`, `udiv` give 0, and `msub` gives 5 - 0 × 0 = 5 | 5, as ARM64 |
 | ⚠ `1u << 32`, `1u << 33`, `1u << -1` at run time | 1, 2, 2147483648 | 1, 2, 2147483648 | 1, 2, 2147483648 | 4294967296, 8589934592, -9223372036854775808: computed in 64 bits | `lsl` takes the count modulo the width: 1, 2, 2147483648 | 1, 2, 2147483648: modulo the width, as both machines |
 | `1ull << 64` at run time | 1 | 1 | 1 | 1 | 1 | 1 |
 | ⚠ `1u << 32` folded | 0 | 0 | Whatever the register held | 0 | | 1 |
@@ -275,10 +282,11 @@ optimization level or with folding, or where x86-64 and ARM64 differ.
 | Reading through `NULL` | Crash (SIGSEGV) | Crash | Crash | Crash | Crash | 0, and a write does nothing. **Both compilers agree and the core differs**: Lean has no address to fault on; the core's model of `NULL` is the absence of an object |
 
 Where the two compilers, or the two machines, disagree, the core follows ARM64's hardware: wrapping
-arithmetic, division by zero giving 0, shifts modulo the width, and saturating float conversions.
-Each makes the operation a total function that proofs can reason about, which is why it was
-chosen. Wrapping and shifts are also what x86-64 does at run time. Division by zero and float
-conversions are not: an x86-64 build traps or gives `INT_MIN` where the core gives 0 or saturates.
+arithmetic, division by zero giving 0 and remainder by zero the dividend, shifts modulo the width,
+and saturating float conversions. Each makes the operation a total function that proofs can reason
+about, which is why it was chosen. Wrapping and shifts are also what x86-64 does at run time.
+Division and remainder by zero and float conversions are not: an x86-64 build traps or gives
+`INT_MIN` where the core gives a result or saturates.
 
 ## Known differences
 
@@ -289,14 +297,6 @@ fixed separately; `Conformance.lean` gains a test as each is fixed.
 |---|---|---|
 | `return 010;` | 10 | 8: octal |
 | `--x;` alone on a line | Nothing: a Lean comment | Decrements `x` |
-| `uint8_t a = 200, b = 56; if (a + b) ...` | Not taken: `a + b` wraps to 0 | Taken: `a + b` is the `int` 256 |
-| `uint8_t x = 0; ~x == 255` | `true` | `false`: `~x` is the `int` -1 |
-| `double d = 1 / 2;` | 0.5: the literals are `double`s | 0.0: integer division |
-| `uint64_t x = 0xFFFFFFFF + 1;` | 4294967296 | 0: `0xFFFFFFFF` is an `unsigned int` |
-| `uint8_t x = 0; x == 256` | `true`: 256 is a `uint8_t`, 0 | `false` |
-| `uint8_t x = 1; x <<= 8;` | 1: the shift is taken modulo 8 | 0: the shift is done in `int` |
-| `float f = 0.1f; f == 0.1` | `true` | `false`: `f` is widened to `double` |
-| `switch (x)` on a `uint8_t` 0, `case 256:` | Matches | Does not match |
 | `'\xff'`, `"\xff"` | 255; two bytes, `c3 bf` | -1 where `char` is signed; one byte, `ff` |
 | `f(&x, &x)` where `f` writes `*b` and reads `*a` | `*a` is the old value | `*a` is the new value |
 | `static int32_t g;` and `r(&g)`, where `r` does `g = 5; return *p;` | 0: `p` and `g` are two copies | 5: one variable |
@@ -307,12 +307,6 @@ fixed separately; `Conformance.lean` gains a test as each is fixed.
 | `case y:` with a variable `y`; `case 1:` twice | Accepted | Error |
 | `struct H h; (uint32_t)h` | `h`'s bytes as an integer | Error: a struct cannot be cast |
 | `int32_t x = 1; int32_t x = 2;` in one scope; a parameter declared again in the body | Accepted | Error |
-
-The literal and promotion rows are two sides of one difference: C computes in `int` and gives
-literals their own type, and the core computes in the operands' type and gives literals the
-context's. Code mixing only `int32_t`, `int64_t`, `uint32_t`, `uint64_t`, `size_t` and `double`
-variables, with a literal only where its value fits and no integer division inside a floating
-expression, is unaffected.
 
 ## Not in the core
 

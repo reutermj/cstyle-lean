@@ -158,7 +158,133 @@ uint32_t compound(uint32_t x) {
 -- 1 << 3 = 8; 9; 11; 1; 7; 3; 3; 1; 0; 1; 2
 #guard compound 1 == 2
 
+/-! ## Integer promotions
+
+Operands narrower than `int` are promoted to `int` before arithmetic, comparison, shifts and `~`. -/
+
+bool promoted_sum(void) {
+  uint8_t a = 200, b = 56;
+  if (a + b) return a + b > 255;
+  return false;
+}
+#guard promoted_sum
+
+bool promoted_compl(void) {
+  uint8_t x = 0;
+  return ~x == 255;
+}
+#guard !promoted_compl
+
+-- `x << 4` is an `int`, so `>> 4` gets back the bits a `uint8_t` would lose.
+uint8_t promoted_shifts(uint8_t x) {
+  return x << 4 >> 4;
+}
+#guard promoted_shifts 0xFF == 0xFF
+
+int32_t promoted_product(int16_t a) {
+  return a * a;
+}
+#guard promoted_product 300 == 90000
+
+uint8_t shift_assign(void) {
+  uint8_t x = 1;
+  x <<= 8;
+  return x;
+}
+#guard shift_assign == 0
+
+-- Stored back to the narrow type, the `int` result keeps its low bits.
+uint8_t narrow_store(uint8_t a, uint8_t b) {
+  uint8_t c = a + b;
+  return c;
+}
+uint8_t narrow_average(uint8_t a, uint8_t b) {
+  return (a + b) / 2;
+}
+char to_upper(char c) {
+  return c - 'a' + 'A';
+}
+#guard narrow_store 200 100 == 44
+#guard narrow_average 200 100 == 150
+#guard to_upper 98 == 66
+
+struct small_bits {
+  uint32_t a : 3;
+  uint64_t b : 3;
+};
+
+-- A bit field narrower than `int` is promoted to `int` too, whatever its type.
+bool bit_field_promoted(void) {
+  struct small_bits s = { 0, 0 };
+  return s.a - 1 < 0 && s.b - 1 < 0;
+}
+#guard bit_field_promoted
+
+int32_t switch_promoted(uint8_t x) {
+  switch (x) {
+    case 256:
+      return 1;
+    default:
+      return 0;
+  }
+}
+#guard switch_promoted 0 == 0
+
+/-! ## Usual arithmetic conversions -/
+
+uint32_t mixed_unsigned(uint8_t a, uint32_t b) {
+  return a + b;
+}
+#guard mixed_unsigned 255 1 == 256
+
+int64_t mixed_signed(int64_t a, int32_t b) {
+  return a + b;
+}
+#guard mixed_signed 1 (-2) == -1
+
+-- `f` is widened to `double`, and 0.1 as a `double` is not 0.1f.
+bool float_widened(void) {
+  float f = 0.1f;
+  return f == 0.1;
+}
+#guard !float_widened
+
+-- `-1` converts to `unsigned int`, 4294967295.
+bool unsigned_minus_one(uint32_t x) {
+  return x < -1;
+}
+#guard unsigned_minus_one 5
+
 /-! ## Literals -/
+
+-- An unsuffixed literal has its own type: `1 / 2` is integer division.
+double literal_division(void) {
+  double d = 1 / 2;
+  return d;
+}
+float literal_division_float(void) {
+  float f = 3 / 2;
+  return f;
+}
+const double HALF_OF_THREE = 3 / 2;
+#guard literal_division == 0.0
+#guard literal_division_float == 1.0
+#guard HALF_OF_THREE == 1.0
+
+-- `0xFFFFFFFF` is an `unsigned int`, so adding 1 wraps.
+uint64_t literal_unsigned(void) {
+  uint64_t x = 0xFFFFFFFF + 1;
+  return x;
+}
+#guard literal_unsigned == 0
+
+-- 256 is an `int`, which no `uint8_t` equals.
+bool literal_int(void) {
+  uint8_t x = 0;
+  return x == 256;
+}
+#guard !literal_int
+
 
 uint64_t literals(void) {
   uint64_t r = 0;
@@ -473,11 +599,28 @@ uint32_t divide(uint32_t a, uint32_t b) {
 -- Division by zero gives 0.
 #guard divide 5 0 == 0
 
+int32_t remainder_signed(int32_t a, int32_t b) {
+  return a % b;
+}
+uint32_t remainder_unsigned(uint32_t a, uint32_t b) {
+  return a % b;
+}
+-- Remainder by zero gives the dividend, as ARM64's divide and multiply-subtract do.
+#guard remainder_signed 5 0 == 5 && remainder_signed (-5) 0 == -5
+#guard remainder_unsigned 5 0 == 5
+
 uint32_t shift_wide(uint32_t x, uint32_t s) {
   return x << s;
 }
 -- A shift by the width or more is taken modulo the width.
 #guard shift_wide 1 33 == 2
+
+-- `1` is an `int`: `1 << 40` is `1 << 8`.
+uint64_t literal_shift(void) {
+  uint64_t x = 1 << 40;
+  return x;
+}
+#guard literal_shift == 256
 
 int32_t saturate(double d) {
   return (int32_t)d;
@@ -523,4 +666,28 @@ int32_t address_of_local(void) {
   int32_t x = 1;
   int32_t *p = &x;
   return x;
+}
+
+-- C converts `a` to `unsigned int`, where -1 is 4294967295.
+/--
+error: `int32_t` and `uint32_t` operands: C converts the `int32_t` to `uint32_t`, which changes some of its values. Cast one of them
+-/
+#guard_msgs in
+bool signed_unsigned(int32_t a, uint32_t b) {
+  return a < b;
+}
+
+/--
+error: C converts this `int32_t` to `uint32_t`, which changes some of its values: cast it, `(uint32_t)(...)`
+-/
+#guard_msgs in
+uint32_t store_converted(int32_t a) {
+  uint32_t r = a + 1;
+  return r;
+}
+
+/-- error: `18446744073709551615` does not fit a `long`; write it in hex, or with `ull` -/
+#guard_msgs in
+uint64_t too_large(uint64_t x) {
+  return x + 18446744073709551615;
 }

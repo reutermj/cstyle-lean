@@ -17,6 +17,8 @@ struct packed_after { char c; int32_t i; } __attribute__((packed));
 typedef struct { char c; int32_t i; } __attribute__((packed)) packed_typedef_body;
 typedef struct { char c; int32_t i; } packed_typedef_name __attribute__((packed));
 struct __attribute__((packed)) packed_bits { uint8_t a : 6; uint8_t b : 4; };
+// A bit field narrower than int, of a type wider than int: whether it is promoted to int.
+struct wide_bits { uint64_t a : 3; };
 
 #pragma GCC diagnostic ignored "-Wmultichar"
 #pragma clang diagnostic ignored "-Wmultichar"
@@ -33,4 +35,5 @@ const long long facts[] = {
   FACT(sizeof(packed_typedef_body)), FACT(sizeof(packed_typedef_name)),
   FACT(sizeof(struct packed_bits)),
   FACT('ab'), FACT('\xff'), FACT(sizeof("\xff")),
+  FACT(sizeof(((struct wide_bits){0}).a - 1)),
 };

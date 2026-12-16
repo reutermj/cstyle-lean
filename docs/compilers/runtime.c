@@ -12,7 +12,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static volatile int32_t v_200 = 200, v_neg8 = -8, v_one = 1, v_zero = 0, v_minus1 = -1;
+static volatile int32_t v_200 = 200, v_neg8 = -8, v_one = 1, v_zero = 0, v_minus1 = -1, v_5 = 5;
 static volatile int32_t v_int_max = INT32_MAX, v_int_min = INT32_MIN;
 static volatile uint32_t v_u3e9 = 3000000000u, v_32 = 32, v_33 = 33;
 static volatile int32_t v_neg_shift = -1;
@@ -57,6 +57,8 @@ static long long int_min_div_minus1(void) { return v_int_min / v_minus1; }
 static long long int_min_mod_minus1(void) { return v_int_min % v_minus1; }
 static long long div_by_zero(void) { return v_one / v_zero; }
 static long long unsigned_div_by_zero(void) { return (uint32_t)v_one / (uint32_t)v_zero; }
+static long long mod_by_zero(void) { return v_5 % v_zero; }
+static long long unsigned_mod_by_zero(void) { return (uint32_t)v_5 % (uint32_t)v_zero; }
 static long long shift_by_32(void) { return 1u << v_32; }
 static long long shift_by_33(void) { return 1u << v_33; }
 static long long shift_by_minus1(void) { return 1u << v_neg_shift; }
@@ -93,7 +95,8 @@ static const struct { const char *name; long long (*f)(void); } cases[] = {
   CASE(enum_minus1_lt_0), CASE(plain_int_bitfield_7), CASE(char_xff), CASE(union_float_bits),
   CASE(nan_payload_kept), CASE(int_to_pointer_and_back),
   CASE(signed_overflow), CASE(signed_overflow_compare), CASE(int_min_div_minus1),
-  CASE(int_min_mod_minus1), CASE(div_by_zero), CASE(unsigned_div_by_zero), CASE(shift_by_32),
+  CASE(int_min_mod_minus1), CASE(div_by_zero), CASE(unsigned_div_by_zero), CASE(mod_by_zero),
+  CASE(unsigned_mod_by_zero), CASE(shift_by_32),
   CASE(shift_by_33), CASE(shift_by_minus1), CASE(shift64_by_64), CASE(double_1e20_to_int32),
   CASE(double_m1e20_to_int32), CASE(nan_to_int32), CASE(minus1_to_uint32),
   CASE(double_1e20_to_uint64), CASE(uninitialized_read), CASE(null_read),

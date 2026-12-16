@@ -35,7 +35,8 @@ names=(sizeof_char sizeof_short sizeof_int sizeof_long sizeof_long_long sizeof_p
   sizeof_size_t char_is_signed sizeof_enum enum_without_negatives_is_signed
   enum_with_negatives_is_signed sizeof_plain_bits sizeof_cross_bits sizeof_mixed_bits
   sizeof_base packed_before_tag packed_after_body packed_typedef_after_body
-  packed_typedef_after_name sizeof_packed_bits char_ab char_xff sizeof_string_xff)
+  packed_typedef_after_name sizeof_packed_bits char_ab char_xff sizeof_string_xff
+  sizeof_u64_bitfield_3_minus_1)
 facts_native() {
   printf '#include <stdio.h>\nextern const long long facts[];\nint main(void) { for (int i = 0; i < %d; i++) printf("%%lld\\n", facts[i]); }\n' \
     "${#names[@]}" > "$out/main.c"
