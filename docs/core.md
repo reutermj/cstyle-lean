@@ -49,11 +49,11 @@ follows.
 | `1.5`, `1e3`, `2.5E-1`, `1.` | As C | Same. `.5`, hex floats `0x1p3`: restriction |
 | `'a'` | Its code, 97, an `int` | Same |
 | Escapes `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\x41` | As C | Same |
-| `\x80` to `\xff` | **The code point**: `'\xff'` is 255, and `"\xff"` its two UTF-8 bytes | **Bug**: C's `'\xff'` is -1 where `char` is signed, and `"\xff"` is one byte |
+| `\x80` to `\xff` | One byte: `'\xff'` is -1, the value of a signed `char`, and `"\xff"` is one byte, `ff` | Same where `char` is signed (see [GCC and Clang](#gcc-and-clang)) |
 | Escapes `\0`, octal `\101`, `\a`, `\b`, `\f`, `\v`, `\?` | Not accepted (Lean's escapes) | Restriction |
-| `'é'` | Its code point, 233 | Choice: C leaves a multibyte character constant to the implementation. GCC gives 50089 with a warning; Clang rejects it |
+| `'é'`, `'\u00e9'` | An error: the character does not fit a `char` | Restriction, as Clang: C leaves a character constant outside one byte to the implementation, and GCC gives 50089 with a warning |
 | Multi-character constants, `'ab'` | Not accepted | Restriction |
-| `"hi"` | A `char` (or `uint8_t`) array of the UTF-8 bytes and a zero | Same for characters below `\x80` |
+| `"hi"`, `"é"`, `"\u00e9"` | A `char` (or `uint8_t`) array of the bytes and a zero: a character as its UTF-8 bytes, a `\x` escape as one byte | Same, for UTF-8 source |
 | Adjacent string literals, `"a" "b"` | Not accepted | Restriction |
 | Preprocessor | None | Restriction: use `const` for constants |
 
@@ -199,7 +199,7 @@ Implementation-defined in C:
 | An enum's underlying type | `int32_t` (GCC and Clang: `unsigned int` when no enumerator is negative) |
 | Struct layout and bit-field allocation | System V, as Clang and GCC |
 | Variable-length arrays | Not supported (optional in C11 and later); `T a[n]` with a variable `n` is an error |
-| A multibyte character constant, `'é'` | Its Unicode code point |
+| A character constant outside one byte, `'é'` | An error, as Clang |
 | Reading a union member other than the one last written | Reinterprets the bytes (C's type punning) |
 | Integer to pointer, `(T *)(uintptr_t)n` | A handle with identity `n` |
 | NaN payloads | Every NaN is the canonical one |
@@ -246,7 +246,7 @@ optimization level or with folding, or where x86-64 and ARM64 differ.
 |---|---|---|---|---|
 | Sizes of `char`, `short`, `int`, `long`, `long long`, pointers, `size_t` | 1, 2, 4, 8, 8, 8, 8 | Same | Same (Linux and macOS) | Same |
 | ⚠ `char` signedness, `(char)200` | Signed: -56 | Signed: -56 | Unsigned on Linux (200); signed on macOS | Signed. Follows x86-64 and Apple ARM64. On ARM64 Linux, C code reading a `char` gets another value than the core; the generated header says `int8_t`, so a shared struct is not affected |
-| ⚠ `'\xff'` | -1 | -1 | 255 on Linux, -1 on macOS | 255 in an `int`, a bug (see [Known differences](#known-differences)), whatever the target |
+| ⚠ `'\xff'` | -1 | -1 | 255 on Linux, -1 on macOS | -1, whatever the target, as `char` is signed |
 | `(int8_t)200`, `(int32_t)3000000000u` | -56, -1294967296 | Same | Two's complement on both | Same |
 | `-8 >> 1` | -4 | -4 | Arithmetic on both | Same |
 | Enum underlying type: `enum E { A, B }; enum E e = -1; e < 0` | `unsigned int`: false | `unsigned int`: false | `unsigned int` on both | `int32_t`: true. **Both compilers agree and the core differs.** It gives every enum `int32_t` so that an enum and its enumerators are one type; the answers differ only for a value outside the enumerators that is used as a negative number. An enum with a negative enumerator is `int` everywhere |
@@ -256,7 +256,7 @@ optimization level or with folding, or where x86-64 and ARM64 differ.
 | `__attribute__((packed))` after a typedef's name | Ignored (8 bytes) | Ignored | Ignored on both | An error, rather than silently not packing |
 | Packed bit fields `{ uint8_t a : 6; uint8_t b : 4; }` | 2 bytes | Same | Same on both | Same |
 | A bit field of another type than `int`, narrower than `int`: `uint64_t a : 3`, the type of `a - 1` | `int` | `int` | `int` on both | Same: `a - 1 < 0` is true for `a` 0 |
-| ⚠ `'é'` (UTF-8 source) | 50089, with a warning | **Rejected**: character too large | Not run | 233, its code point. Follows neither: Lean reads the literal as one character. Clang's rejection is the answer that fits the subset rule |
+| ⚠ `'é'` (UTF-8 source) | 50089, with a warning | **Rejected**: character too large | Not run | Rejected. Follows Clang: an error is the answer that fits the subset rule |
 | `'ab'` | 24930, with a warning | 24930 | Same on both | Rejected (a restriction) |
 | Reading another union member: `float` 1.0 read as `uint32_t` | 1065353216 | Same | Same on both | Same |
 | `(int *)(uintptr_t)42`, and back | 42 | 42 | Not run | A handle with identity 42 |
@@ -297,7 +297,6 @@ fixed separately; `Conformance.lean` gains a test as each is fixed.
 | Code | Core | C |
 |---|---|---|
 | `return 010;` | 10 | 8: octal |
-| `'\xff'`, `"\xff"` | 255; two bytes, `c3 bf` | -1 where `char` is signed; one byte, `ff` |
 | `const struct P *v = p; p->x = 5;` then `v->x` | The old value: the view is a snapshot | 5 |
 | `struct P p, q; p == q` | Compares members | Error |
 | `int a[2], b[2]; a = b;` | Copies | Error |

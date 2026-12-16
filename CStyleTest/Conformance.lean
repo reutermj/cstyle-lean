@@ -416,6 +416,53 @@ int8_t strings(void) {
 -- `s` ends in its zero; `t` has no room for one, which C allows; `u` is padded with zeros.
 #guard strings == 0 + 105 + 0
 
+-- A `\x` escape is one byte, in a string and in a character constant. A character constant has
+-- the value of its `char`, which is signed, so `'\xff'` is -1.
+int32_t high_char(void) {
+  return '\xff';
+}
+#guard high_char == -1
+
+int32_t high_char_sum(void) {
+  return '\x80' + '\x7f' + 'A';
+}
+#guard high_char_sum == -128 + 127 + 65
+
+uint8_t high_char_cast(void) {
+  return (uint8_t)'\xff';
+}
+#guard high_char_cast == 255
+
+bool high_char_compare(char c) {
+  return c == '\xff';
+}
+#guard high_char_compare (-1)
+
+int8_t high_string(void) {
+  char s[] = "\xff\x80a";
+  return s[0];
+}
+#guard high_string == -1
+
+int8_t high_string_next(void) {
+  char s[] = "\xffA";
+  return s[1] + s[2];
+}
+#guard high_string_next == 65 + 0
+
+uint8_t high_string_unsigned(void) {
+  uint8_t s[] = "\xff";
+  return s[0];
+}
+#guard high_string_unsigned == 255
+
+-- Other characters are stored as UTF-8, in a string and through `\u`.
+int32_t utf8_string(void) {
+  uint8_t s[] = "é\u00e9";
+  return s[0] + s[1] + s[2] + s[3] + s[4];
+}
+#guard utf8_string == 0xc3 + 0xa9 + 0xc3 + 0xa9 + 0
+
 /-! ## Conversions -/
 
 uint8_t narrow(uint32_t x) {
@@ -800,6 +847,19 @@ int32_t uninitialized(void) {
 /-! ## Valid C the core rejects
 
 A restriction is an error, never a different meaning. -/
+
+-- C leaves a character constant outside one byte to the implementation; Clang rejects it.
+/-- error: the character constant 'é' does not fit a `char`, which holds one byte: write a character outside ASCII in a string literal -/
+#guard_msgs in
+int32_t wide_char(void) {
+  return 'é';
+}
+
+/-- error: the character constant '\u00e9' does not fit a `char`, which holds one byte: write a character outside ASCII in a string literal -/
+#guard_msgs in
+int32_t wide_char_escape(void) {
+  return '\u00e9';
+}
 
 /-- error: falling through to the next case is not supported; end the case with `break` -/
 #guard_msgs in
