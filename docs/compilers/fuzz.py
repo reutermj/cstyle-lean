@@ -4,12 +4,13 @@
   docs/compilers/fuzz.py SEED COUNT [--keep DIR]
 
 Run from the repository root, after `lake build`. Writes COUNT random functions, each returning one
-expression, storing them to a narrow variable or a bit field, or calling a function that writes
-through the pointers it is passed (`&x`, array elements and members, while its other arguments read
-the same variables) and returning its result and every variable after, as a C file and a Lean file;
-compiles the C with GCC (-fwrapv, so signed overflow wraps as in the core) and elaborates the Lean
-with `lake env lean`; and compares each function's results on four inputs. A function the core
-rejects is counted, not compared: rejecting is allowed, a different answer is not.
+expression, storing them to a narrow variable or a bit field, storing a negated or parenthesized
+literal alone, or calling a function that writes through the pointers it is passed (`&x`, array
+elements and members, while its other arguments read the same variables) and returning its result
+and every variable after, as a C file and a Lean file; compiles the C with GCC (-fwrapv, so signed
+overflow wraps as in the core) and elaborates the Lean with `lake env lean`; and compares each
+function's results on four inputs. A function the core rejects is counted, not compared: rejecting
+is allowed, a different answer is not.
 
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
@@ -51,6 +52,14 @@ def int_lit():
   if r < .9:
     return random.choice(['1u', '255u', '3u', '1ull', '7ll'])
   return '(-%s)' % random.choice(['1', '2', '100', '129', '40000', '0x80000000'])
+
+
+def lit_alone():
+  """A literal stored alone, negated or in parentheses: `-(0x80000000)` is an `unsigned int`."""
+  lit = random.choice(['0x80000000', '0xFFFFFFFF', '0x7FFFFFFF', '0x100000000', '0xFFFFFFFFFFFFFFFF',
+                       '5', '2147483648', '0xff'])
+  return random.choice([f'-{lit}', f'(-{lit})', f'-({lit})', f'-(-{lit})', f'-((-{lit}))',
+                        f'({lit})', f'-(({lit}))'])
 
 
 def const_expr(d):
@@ -176,7 +185,7 @@ def function(i):
   """A random function: (return type, name, [(param type, name)], body, [argument lists], kind,
   helpers it calls)."""
   kind = random.choice(['expr', 'expr', 'expr', 'bool', 'bits', 'float', 'store', 'bitstore',
-                        'call'])
+                        'litstore', 'call'])
   helpers = ''
   fam = random.choice(FAMILIES)
   ts = [random.choice(fam) for _ in range(random.choice([1, 2, 2, 3]))]
@@ -202,6 +211,9 @@ def function(i):
     params = [('double', 'u'), ('float', 'w')] + params[:2]
     rt = 'double'
     body = f'return {float_expr(depth(), ["u", "w"], vs[:2])};'
+  elif kind == 'litstore':
+    rt = random.choice(list(INTS))
+    body = f'{rt} r = {lit_alone()}; return r;'
   elif kind == 'store':
     rt = random.choice(['uint8_t', 'int8_t', 'uint16_t', 'int16_t'])
     op = random.choice(['+=', '-=', '*=', '&=', '|=', '^=', '<<=', '>>=', '/=', '%=', '='])

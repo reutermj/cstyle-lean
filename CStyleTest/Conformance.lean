@@ -381,6 +381,39 @@ bool negated_unsigned_narrow(uint16_t a) {
 #guard negated_unsigned_narrow 2
 #guard !negated_unsigned_narrow 1
 
+-- In parentheses, or negated twice, it is still negated as an `unsigned int`, and then converted.
+uint64_t negated_unsigned_paren(void) {
+  uint64_t x = -(0x80000000);
+  return x;
+}
+uint64_t negated_unsigned_twice(void) {
+  uint64_t x = -(-0x80000000);
+  return x;
+}
+uint64_t negated_unsigned_max(void) {
+  uint64_t x = -(0xFFFFFFFF);
+  return x;
+}
+int64_t negated_unsigned_wide(void) {
+  int64_t x = -(0x80000000);
+  return x;
+}
+uint8_t negated_unsigned_byte(void) {
+  uint8_t x = -(0xFFFFFFFF);
+  return x;
+}
+-- A signed literal negates as it would at the wider type.
+uint64_t negated_signed_paren(void) {
+  uint64_t x = -(5);
+  return x;
+}
+#guard negated_unsigned_paren == 2147483648
+#guard negated_unsigned_twice == 2147483648
+#guard negated_unsigned_max == 1
+#guard negated_unsigned_wide == 2147483648
+#guard negated_unsigned_byte == 1
+#guard negated_signed_paren == 18446744073709551611
+
 -- 256 is an `int`, which no `uint8_t` equals.
 bool literal_int(void) {
   uint8_t x = 0;
