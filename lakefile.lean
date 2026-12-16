@@ -7,9 +7,21 @@ package cstyle
 -- the macros and elaborators in its interpreter: files that import CStyle compile faster, after a
 -- slower first build. `-Kprecompile=false`, or `options = {precompile = "false"}` on a project's
 -- `[[require]]`, turns it off.
+def precompile : Bool := get_config? precompile != some "false"
+
+-- The translator: its code runs only while Lean compiles C-style code, so its generated C is
+-- compiled at -O0, in a fifteenth of the time -O3 takes, keeping most of the speedup. Without NDEBUG,
+-- because with it `lean.h` forces its helpers inline, which triples the time -O0 takes.
 @[default_target]
 lean_lib CStyle where
-  precompileModules := get_config? precompile != some "false"
+  precompileModules := precompile
+  moreLeancArgs := #["-O0", "-UNDEBUG"]
+
+-- The modules whose functions compiled C-style programs call, at the default -O3. Lake builds a
+-- module with the last library declared that contains it, so these come out of `CStyle`.
+lean_lib CStyleRuntime where
+  roots := #[`CStyle.Runtime, `CStyle.Words, `CStyle.Laws]
+  precompileModules := precompile
 
 -- The Lake build checks the tests that run at compile time; the C layout and FFI tests need the C
 -- toolchain and run under Bazel.
