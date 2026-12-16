@@ -49,6 +49,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.BuiltinSimprocs.Util",
+        "@rules_lean//lean/stdlib:Lean.Elab.App",
     ],
     module = "CStyle.Syntax",
     public_deps = [
@@ -56,6 +57,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         ":Runtime",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.BuiltinSimprocs.Util",
+        "@rules_lean//lean/stdlib:Lean.Elab.App",
     ],
     visibility = ["//:__subpackages__"],
 )
