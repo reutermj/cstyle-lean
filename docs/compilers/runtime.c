@@ -76,6 +76,24 @@ __attribute__((noinline)) static int32_t read_uninit(int32_t c) {
 static long long uninitialized_read(void) { return read_uninit(v_zero); }
 static long long null_read(void) { return *v_null; }
 
+// Unspecified: the order of calls that write what the other reads.
+__attribute__((noinline)) static int32_t next_value(int32_t *s) { *s = *s * 5 + 1; return *s; }
+__attribute__((noinline)) static int32_t pair_of(int32_t a, int32_t b) { return a * 1000 + b; }
+static long long order_of_operands(void) {
+  int32_t s = v_one;
+  return next_value(&s) * 1000 + next_value(&s);
+}
+static long long order_of_compared(void) { int32_t s = v_one; return next_value(&s) < next_value(&s); }
+static long long order_in_initializer(void) {
+  int32_t s = v_one;
+  struct { int32_t a, b; } p = { next_value(&s), next_value(&s) };
+  return p.a * 1000 + p.b;
+}
+static long long order_of_arguments(void) {
+  int32_t s = v_one;
+  return pair_of(next_value(&s), next_value(&s));
+}
+
 #pragma GCC diagnostic ignored "-Wshift-count-overflow"
 #pragma GCC diagnostic ignored "-Wdiv-by-zero"
 #pragma GCC diagnostic ignored "-Woverflow"
@@ -100,6 +118,8 @@ static const struct { const char *name; long long (*f)(void); } cases[] = {
   CASE(shift_by_33), CASE(shift_by_minus1), CASE(shift64_by_64), CASE(double_1e20_to_int32),
   CASE(double_m1e20_to_int32), CASE(nan_to_int32), CASE(minus1_to_uint32),
   CASE(double_1e20_to_uint64), CASE(uninitialized_read), CASE(null_read),
+  CASE(order_of_operands), CASE(order_of_compared), CASE(order_in_initializer),
+  CASE(order_of_arguments),
   CASE(folded_shift_by_32), CASE(folded_double_1e20_to_int32), CASE(folded_signed_overflow),
   CASE(folded_div_by_zero),
 };

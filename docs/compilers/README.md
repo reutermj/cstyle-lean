@@ -2,8 +2,9 @@
 
 The programs behind the "GCC and Clang" table in [../core.md](../core.md#gcc-and-clang).
 
-- `runtime.c`: implementation-defined and undefined cases computed at run time, each in a child
-  process so a trap shows as its signal. Inputs are `volatile`; the `folded_` cases use constants.
+- `runtime.c`: implementation-defined and undefined cases, and unspecified orders of calls, computed
+  at run time, each in a child process so a trap shows as its signal. Inputs are `volatile`; the
+  `folded_` cases use constants.
 - `facts.c`: sizes, signedness, bit-field and packed layout, character constants, read from a
   compiled array, so Clang can report them for ARM64 without an ARM64 machine.
 - `run.sh`: builds both with GCC and Clang at `-O0` and `-O2`, and prints a table of the results.
