@@ -6,11 +6,11 @@
 Run from the repository root, after `lake build`. Writes COUNT random functions, each returning one
 expression, storing them to a narrow variable or a bit field, storing a negated or parenthesized
 literal alone, or calling a function that writes through the pointers it is passed (`&x`, array
-elements and members, while its other arguments read the same variables) and returning its result
-and every variable after, as a C file and a Lean file; compiles the C with GCC (-fwrapv, so signed
-overflow wraps as in the core) and elaborates the Lean with `lake env lean`; and compares each
-function's results on four inputs. A function the core rejects is counted, not compared: rejecting
-is allowed, a different answer is not.
+elements and members, while its other arguments read the same variables, or a call of it as an
+argument of another) and returning its result and every variable after, as a C file and a Lean
+file; compiles the C with GCC (-fwrapv, so signed overflow wraps as in the core) and elaborates the
+Lean with `lake env lean`; and compares each function's results on four inputs. A function the
+core rejects is counted, not compared: rejecting is allowed, a different answer is not.
 
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
@@ -162,16 +162,29 @@ def call(i, t):
   # The objects a pointer may reach, and the values the caller reads.
   targets = ['x', 'y', 'a[0]', 'a[1]', 'a[2]', 's.m', 's.n', 'h->m', 'h->n']
   vs = targets + ['z']
-  chosen = random.sample(targets, np)
-  def value():
+  def value(vs):
     e = call_expr(random.choice([0, 1, 2]), vs, t)
     return f'f{i}_v({e})' if random.random() < .2 else e
-  args = {f'p{k}': f'&{chosen[k]}' for k in range(np)}
-  args.update({f'v{k}': value() for k in range(nv)})
-  callexpr = f'f{i}_h({", ".join(args[pn] for _, pn in hparams)})'
+  def address(target):
+    return random.choice([f'&{target}', f'&{target}', f'(&{target})', f'&({target})'])
+  def helper_call(vs, nested):
+    """A call of the helper whose values read `vs`, one of them perhaps a call of the helper too,
+    made before the others are computed: they read none of what it writes, whose order against
+    the call C leaves open."""
+    chosen = random.sample(targets, np)
+    args = {f'p{k}': address(chosen[k]) for k in range(np)}
+    if nested:
+      inner, written = helper_call(vs, False)
+      vs = [v for v in vs if v not in written]
+    vals = [inner] if nested else []
+    vals += [value(vs) for _ in range(nv - len(vals))]
+    random.shuffle(vals)
+    args.update({f'v{k}': vals[k] for k in range(nv)})
+    return f'f{i}_h({", ".join(args[pn] for _, pn in hparams)})', chosen
+  callexpr, _ = helper_call(vs, random.random() < .3)
   stmt = random.choice([f'{t} r = {callexpr};',
                         f'{t} r = 0; r = {callexpr};',
-                        f'{t} r = 0; if ({callexpr} > {value()}) {{ r = 1; }}'])
+                        f'{t} r = 0; if ({callexpr} > {value(vs)}) {{ r = 1; }}'])
   body = (f'{t} x = px; {t} y = py; {t} z = pz; {t} a[3] = {{ px, py, 7 }}; '
           f'struct S{i} s = {{ py, pz }}; struct S{i} *h = malloc(sizeof(struct S{i})); '
           f'h->m = pz; h->n = px; {stmt} return ' +
