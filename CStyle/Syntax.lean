@@ -1275,10 +1275,23 @@ meta partial def tokenText (s : Syntax) : String :=
 /-- `c_alias% f j k "how" (m*) a b`: `()`, for a call of `f` whose arguments `j` and `k`, `a` and
 `b`, reach the same object, which is an error if `f` writes through either. `how` says how they
 overlap: `static`, a static variable `f` uses and a pointer to it; `within`, one within the other;
-`maybe`, elements whose indexes may be equal. Each of `m`, a member passed without `&`, reaches the
+`maybe`, elements whose indexes may be equal; `union`, different members of the object `u` reads,
+which overlap if it is a union. Each of `m`, a member passed without `&`, reaches the
 object only if `f` declares that parameter a pointer or an array: as any other value, it is
 otherwise copied when the call is made, as C copies it. -/
-syntax (name := cAlias) "c_alias%" ident num num str "(" num* ")" cexpr cexpr : term
+syntax (name := cAlias) "c_alias%" ident num num str "(" num* ")" cexpr cexpr (term:max)? : term
+
+/-- Whether the value `e` is a C union, or points to one: its type's layout (`T.cLayout`, whose
+first line is `Layout.encode`'s `size align isUnion repr`) says so. -/
+meta def isUnionValue (e : Syntax) : Lean.Elab.Term.TermElabM Bool := do
+  let v ← Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTerm e none)
+  let ty ← instantiateMVars (← Lean.Meta.inferType v)
+  let ty ← Lean.Meta.whnfR ((← ptrTarget? ty).getD ty)
+  let some n := ty.getAppFn.constName? | return false
+  let some (.defnInfo d) := (← getEnv).find? (n ++ `cLayout) | return false
+  let .lit (.strVal s) := d.value.consumeMData | return false
+  let fields := ((s.splitOn "\n").head?.getD "").splitOn " "
+  return fields[2]? == some "true"
 
 @[term_elab cAlias] meta def elabCAlias : Lean.Elab.Term.TermElab := fun stx _ => do
   let refs ← refsOf stx[1]
@@ -1286,6 +1299,14 @@ syntax (name := cAlias) "c_alias%" ident num num str "(" num* ")" cexpr cexpr : 
   let byValue := stx[6].getArgs.any fun m => !decls.contains (m.isNatLit?.getD 0)
   unless !byValue && [stx[2], stx[3]].any fun k => refs.contains (k.isNatLit?.getD 0) do
     return .const ``Unit.unit []
+  let how := stx[4].isStrLit?.getD ""
+  if how == "union" then
+    -- Read for its type only, where nothing has been taken from it yet.
+    let some u := stx[10].getOptional? | return .const ``Unit.unit []
+    let saved ← saveState
+    let isUnion ← try isUnionValue u catch _ => pure false
+    saved.restore
+    unless isUnion do return .const ``Unit.unit []
   -- The arguments as written, before static variables became parameters.
   let source := (← getFileMap).source
   let text (a : Syntax) : String := match a.getPos?, a.getTailPos? with
@@ -1293,12 +1314,14 @@ syntax (name := cAlias) "c_alias%" ident num num str "(" num* ")" cexpr cexpr : 
     | _, _ => tokenText a
   let (f, a, b) := (stx[1].getId, text stx[8], text stx[9])
   let tail := "a write through one would not be seen through the other"
-  let msg := match stx[4].isStrLit?.getD "" with
+  let msg := match how with
     | "static" => s!"`{f}` uses the static variable `{tokenText stx[8]}`, so it cannot also be passed a pointer \
       to it where it writes either: the two would be separate, and {tail}"
     | "maybe" => s!"`{b}` and `{a}`, both passed to `{f}`, which writes through one of them, may \
       be the same element: their indexes may be equal, and {tail}. Copy the elements to locals, \
       pass those, and store them back"
+    | "union" => s!"`{b}` and `{a}`, both passed to `{f}`, which writes through one of them, are \
+      members of one union, which share its storage: {tail}"
     | _ =>
       let what := if a == b then s!"`{b}` is passed to `{f}` twice"
         else s!"`{b}` overlaps `{a}`, both passed to `{f}`"
@@ -1964,7 +1987,12 @@ meta partial def argPath? (e : Syntax) : Option (Name × Array PathStep) :=
     match x.components with
     | root :: ms => some (root, ms.toArray.map (.member ·.toString))
     | [] => none
-  | ``eMember | ``eArrow => (argPath? e[0]).map fun (x, s) => (x, s.push (.member (tokenText e[2])))
+  -- `p->u.a` is the member `u.a`, one identifier: the member `u`, then its `a`.
+  | ``eMember | ``eArrow => (argPath? e[0]).map fun (x, s) =>
+    let m := e[2]
+    let ms := if m.isIdent && !m.getId.hasMacroScopes then m.getId.components.map (·.toString)
+      else [tokenText m]
+    (x, s ++ ms.toArray.map .member)
   | ``eIndex => (argPath? e[0]).map fun (x, s) => (x, s.push (indexStep e[2]))
   | ``eDeref | ``eAddr => argPath? e[1]
   | _ => none
@@ -1973,6 +2001,33 @@ meta partial def argPath? (e : Syntax) : Option (Name × Array PathStep) :=
 part at a step. -/
 meta def pathsOverlap (a b : Name × Array PathStep) : Bool :=
   a.1 == b.1 && (a.2.zip b.2).all fun (s, t) => !s.apart t
+
+/-- The number of steps the paths `a` and `b` share before they part at different members, if
+that is where they first part: the members of a union overlap. -/
+meta def membersApartAt? (a b : Name × Array PathStep) : Option Nat := do
+  guard (a.1 == b.1)
+  let i ← (a.2.zip b.2).findIdx? fun (s, t) => s.apart t
+  let some (.member _) := a.2[i]? | none
+  return i
+
+/-- The part of the argument `e` whose path has `n` steps, `e` itself or the object of one of its
+members or elements: `s.u` of `s.u.a`. -/
+meta partial def pathPrefix? (e : Syntax) (n : Nat) : Option Syntax := do
+  let e := unparen e
+  let (_, steps) ← argPath? e
+  if steps.size == n then return e
+  let joined (m : Syntax) (k : Nat) :=
+    mkIdentFrom m ((m.getId.components.take k).foldl (· ++ ·) .anonymous)
+  match e.getKind with
+  | ``eMember | ``eArrow =>
+    let (_, inner) ← argPath? e[0]
+    -- Within a member named by one identifier, `p->u.a`: `p->u`.
+    if inner.size < n then return e.setArg 2 (joined e[2] (n - inner.size))
+    pathPrefix? e[0] n
+  | ``eIndex => pathPrefix? e[0] n
+  | ``eDeref | ``eAddr => pathPrefix? e[1] n
+  | ``eVar => return Syntax.node .none ``eVar #[joined e[0] (n + 1)]
+  | _ => none
 
 /-- Whether the paths `a` and `b`, which may overlap, surely do: one is within the other. -/
 meta def pathsWithin (a b : Name × Array PathStep) : Bool :=
@@ -1993,13 +2048,18 @@ meta def aliasChecks (f : Ident) (args : Array Syntax) (byRef member : Syntax �
     for h' : j in [i + 1:paths.size] do
       let (a, k, p) := paths[i]
       let (b, l, q) := paths[j]
-      unless pathsOverlap p q do continue
-      let how := if isStatic a then "static" else if pathsWithin p q then "within" else "maybe"
+      -- Different members are apart unless they are of a union, which only its type tells.
+      let union? := if pathsOverlap p q then none else (membersApartAt? p q).bind (pathPrefix? b ·)
+      unless pathsOverlap p q || union?.isSome do continue
+      let how := if union?.isSome then "union" else if isStatic a then "static"
+        else if pathsWithin p q then "within" else "maybe"
+      let u ← union?.mapM fun u => transExpr ⟨u⟩
       let members := #[(a, k), (b, l)].filterMap fun (x, n) =>
         if member x then some (Syntax.mkNumLit (toString n)) else none
       let num (n : Nat) := Syntax.mkNumLit (toString n)
       let check := Syntax.node .none ``cAlias #[mkAtom "c_alias%", f, num k, num l,
-        Syntax.mkStrLit how, mkAtom "(", mkNullNode members, mkAtom ")", a, b]
+        Syntax.mkStrLit how, mkAtom "(", mkNullNode members, mkAtom ")", a, b,
+        mkNullNode (u.map (·.raw)).toArray]
       checks := checks.push (← `(doElem| let _ : Unit := $(⟨check⟩)))
   return checks
 
