@@ -220,6 +220,15 @@ bool bit_field_promoted(void) {
 }
 #guard bit_field_promoted
 
+-- Stored to a bit field narrower than `int`, the `int` result keeps the field's bits.
+uint32_t bit_field_store(void) {
+  struct small_bits s = { 5, 0 };
+  s.a = s.a - 7;
+  s.a += 6;
+  return s.a;
+}
+#guard bit_field_store == 4
+
 int32_t switch_promoted(uint8_t x) {
   switch (x) {
     case 256:
