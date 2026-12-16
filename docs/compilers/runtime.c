@@ -94,6 +94,39 @@ static long long order_of_arguments(void) {
   return pair_of(next_value(&s), next_value(&s));
 }
 
+// Unspecified: whether a variable is read before or after a call in another operand that writes it.
+__attribute__((noinline)) static int32_t add_to(int32_t *a, int32_t b) { *a += b; return *a; }
+static long long read_beside_call(void) { int32_t x = v_one; return x + add_to(&x, 1); }
+static long long read_beside_call_compared(void) { int32_t x = v_one; return x < add_to(&x, 1); }
+static long long read_beside_call_scaled(void) { int32_t x = v_one; return x * 1000 + add_to(&x, 1); }
+static long long call_beside_read_scaled(void) { int32_t x = v_one; return add_to(&x, 1) * 1000 + x; }
+static long long read_beside_call_assigned(void) {
+  int32_t x = v_one;
+  x = x + add_to(&x, 1);
+  return x;
+}
+static long long read_beside_call_compound(void) {
+  int32_t x = v_one;
+  x += add_to(&x, 1);
+  return x;
+}
+static long long read_beside_call_argument(void) { int32_t x = v_one; return pair_of(x, add_to(&x, 1)); }
+static long long read_beside_call_initializer(void) {
+  int32_t x = v_one;
+  struct { int32_t a, b; } p = { x, add_to(&x, 1) };
+  return p.a * 1000 + p.b;
+}
+static long long read_beside_call_index(void) {
+  int32_t x = v_one;
+  int32_t a[3] = { 0, 0, 0 };
+  a[x] = add_to(&x, 1);
+  return a[1] * 10 + a[2];
+}
+static long long read_in_argument_beside_call(void) {
+  struct { int32_t x, y; } s = { v_one, v_one };
+  return add_to(&s.y, s.x) * 1000 + add_to(&s.x, 7);
+}
+
 #pragma GCC diagnostic ignored "-Wshift-count-overflow"
 #pragma GCC diagnostic ignored "-Wdiv-by-zero"
 #pragma GCC diagnostic ignored "-Woverflow"
@@ -119,7 +152,10 @@ static const struct { const char *name; long long (*f)(void); } cases[] = {
   CASE(double_m1e20_to_int32), CASE(nan_to_int32), CASE(minus1_to_uint32),
   CASE(double_1e20_to_uint64), CASE(uninitialized_read), CASE(null_read),
   CASE(order_of_operands), CASE(order_of_compared), CASE(order_in_initializer),
-  CASE(order_of_arguments),
+  CASE(order_of_arguments), CASE(read_beside_call), CASE(read_beside_call_compared),
+  CASE(read_beside_call_scaled), CASE(call_beside_read_scaled), CASE(read_beside_call_assigned),
+  CASE(read_beside_call_compound), CASE(read_beside_call_argument),
+  CASE(read_beside_call_initializer), CASE(read_beside_call_index), CASE(read_in_argument_beside_call),
   CASE(folded_shift_by_32), CASE(folded_double_1e20_to_int32), CASE(folded_signed_overflow),
   CASE(folded_div_by_zero),
 };

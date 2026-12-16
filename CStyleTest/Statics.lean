@@ -184,7 +184,8 @@ uint32_t deepen<uint32_t k>(uint32_t x) {
 }
 
 uint32_t deepened(void) {
-  return deepen<2>(3) + depth;
+  uint32_t r = deepen<2>(3);
+  return r + depth;
 }
 
 example : uint32_t → uint32_t → uint32_t → uint32_t × uint32_t := deepen
@@ -216,6 +217,18 @@ uint32_t hides_local(void) {
 #guard_msgs in
 uint32_t ticks_twice(void) {
   return tick() + tick();
+}
+
+-- A static variable read beside a call that writes it, here or in its own compound assignment.
+/--
+error: `depth` is read beside the call of `deepen`, which writes the static variable `depth`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+---
+error: `depth` is read beside the call of `deepen`, which writes the static variable `depth`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+-/
+#guard_msgs in
+uint32_t depth_beside_deepen(void) {
+  depth += deepen<1>(1);
+  return deepen<2>(3) + depth;
 }
 
 bool is_even(uint32_t n);
