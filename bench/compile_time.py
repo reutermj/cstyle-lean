@@ -182,6 +182,8 @@ CASES = {
                      [10, 20, 40], False),
   "bit fields": (lambda n: "struct P {\n" + lines(n, lambda i: f"  uint32_t m{i} : 5;\n") + "};\n",
                  [10, 20, 40], False),
+  "array members": (lambda n: "struct P {\n" + lines(n, lambda i: f"  uint32_t m{i}[3];\n") + "};\n",
+                    [5, 10, 20], False),
   "struct writes": (lambda n: "struct P { uint32_t x; uint32_t y; uint32_t z; };\nstruct P f(struct P p) {\n"
                     + lines(n, lambda i: f"  p.{'xyz'[i % 3]} = p.{'yzx'[i % 3]} + 1;\n")
                     + "  return p;\n}\n", [20, 40, 80], True),
