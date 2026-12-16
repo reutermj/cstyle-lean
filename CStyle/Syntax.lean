@@ -1803,9 +1803,12 @@ meta partial def pathRoot? (e : Syntax) : Option Name :=
 
 /-- `t`, the translation of the C expression `e`, as a value stored: `c_store% x` where `e` is a
 plain identifier (see `c_store%`), and `t` itself otherwise. -/
-meta def storedAs (e : Syntax) (t : Term) : MacroM Term :=
+meta partial def storedAs (e : Syntax) (t : Term) : MacroM Term :=
   let e := unparen e
-  if e.isOfKind ``eVar && e[0].getId.isAtomic && e[0].getId != `NULL && t.raw.isIdent then
+  -- `(x)` translates to `(x)`, and stores as `x` does.
+  let rec unparenTerm (t : Syntax) : Syntax :=
+    if t.isOfKind ``Lean.Parser.Term.paren then unparenTerm t[1] else t
+  if e.isOfKind ``eVar && e[0].getId.isAtomic && e[0].getId != `NULL && (unparenTerm t).isIdent then
     `(c_store% $(⟨e[0]⟩))
   else pure t
 

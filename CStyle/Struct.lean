@@ -2468,7 +2468,9 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
   let ty ← instantiateMVars (← inferType base)
   let s ← exprToSyntax base
   if steps.isEmpty then
-    return (← elabTermEnsuringType (← `($g $s)) ty).headBeta
+    -- `g` knowing the type it returns: a value stored through a pointer, `*p = A`, converts to
+    -- it as one stored to a variable does.
+    return (mkApp (← elabTermEnsuringType g (← mkArrow ty ty)) base).headBeta
   if steps matches .deref :: _ | .index _ :: _ then checkNotHandle base
   if let .deref :: rest := steps then
     -- A write through a pointer updates its object, and does nothing to `NULL`.
