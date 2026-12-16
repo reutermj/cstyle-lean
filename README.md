@@ -871,9 +871,22 @@ lake build           # the library and the compile-time tests
 ./bazel test //...   # also the C layout and FFI tests; ./bazel is a pinned bazelisk
 ./bazel run //:gazelle  # after adding or changing imports
 bench/run.py         # time C-style Lean against the same kernels compiled as C
+bench/compile_time.py --check  # fail if compiling got more than 10% slower
 ```
 
 `bench/kernels/` holds small programs that are both C-style Lean and C (or give their C in a
 `.cref` file). `bench/run.py` builds them with Bazel in `-c opt`, as Lean and with the same Clang
 as C, and prints each one's time relative to C. `--lean fork=/path/to/lean4` also builds them
 with a Lean compiler from a local checkout.
+
+`bench/compile_time.py` measures how long Lean takes to compile C-style code: generated files at
+a few sizes (long functions, nested expressions, structs, switches, API specs with their
+refinement proofs and so on), every test module and every library module. It counts the
+instructions `lean` runs with `perf stat`, which barely change with machine load, and compares
+them with `bench/compile_time.tsv`. `--check` fails if a case is more than 10% over its baseline,
+or if a case that should grow linearly with its size grows faster. Run it before committing a
+change to how C-style code elaborates or to the library's proofs; it takes under a minute.
+`--record` re-records the baseline, after a change that makes compiling faster or is worth being
+slower. The counts need `perf`: without it, the script reports wall time and does not fail on it.
+Since the counts depend a little on the machine, it is not part of `./bazel test`, and a baseline
+recorded elsewhere should be re-recorded from the commit before your change.
