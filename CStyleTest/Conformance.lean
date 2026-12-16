@@ -116,6 +116,26 @@ int32_t paren_minus(int32_t x, int32_t y) {
 }
 #guard paren_minus 5 3 == 2
 
+-- So are `(x) & y` and `(x) * y` a bitwise and and a product, and the operators that bind
+-- tighter than them take `y` as their left operand.
+int32_t paren_and(int32_t x, int32_t y) {
+  int32_t r = (x) & y;
+  return r + ((x) & y + 1) + ((x) * y);
+}
+-- 12 & 10 = 8; 12 & 11 = 8; 12 * 10 = 120
+#guard paren_and 12 10 == 136
+uint32_t paren_and_mixed(uint32_t x, uint32_t y, uint32_t z) {
+  return (x) & y << z | (x) * y * z - (x) - y * z;
+}
+-- (7 & (3 << 1)) | (7 * 3 * 1 - 7 - 3 * 1) = 6 | 11
+#guard paren_and_mixed 7 3 1 == 15
+-- A prefix operator applies to `x`: `-(x) - y` is `(-x) - y`.
+int32_t paren_prefix(int32_t x, int32_t y) {
+  return -(x) - y + ~(x) * y;
+}
+-- -5 - 3 + -6 * 3
+#guard paren_prefix 5 3 == -26
+
 /-! ## Integer arithmetic C defines -/
 
 int32_t div_trunc(int32_t a, int32_t b) {

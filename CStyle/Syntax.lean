@@ -1903,6 +1903,87 @@ meta def modelCallAsCall (e : Syntax) : Syntax :=
   Syntax.node .none ``eCall #[e[0], mkAtomFrom e[4] "(", mkNullNode (mkSepArray args (mkAtom ",")),
     mkAtomFrom e[6] ")"]
 
+/-- The precedence of binary operator `op`, as the `cexpr` syntax gives it. -/
+meta def binaryPrec? (op : String) : Option Nat :=
+  match op with
+  | "*" | "/" | "%" => some 70
+  | "+" | "-" => some 65
+  | "<<" | ">>" => some 60
+  | "<" | "<=" | ">" | ">=" => some 55
+  | "==" | "!=" => some 50
+  | "&" => some 45
+  | "^" => some 40
+  | "|" => some 35
+  | "&&" => some 30
+  | "||" => some 25
+  | _ => none
+
+/-- Whether `e` is a binary operator's expression, and the operator's precedence. -/
+meta def binaryPrecOf? (e : Syntax) : Option Nat := binaryOp? ⟨e⟩ >>= binaryPrec?
+
+/-- C's `(x) - y`, `(x) & y` and `(x) * y` parse as casts of `-y`, `&y` and `*y` to `x`, which is
+right only if `x` names a type. For such a cast, `x` and the operator's atom. -/
+meta def misreadCast? (e : Syntax) : Option (Syntax × Syntax) := do
+  guard <| e.isOfKind ``eCast && e[1].isOfKind ``tyName && (scalarName? ⟨e[1]⟩).isNone
+  let u := e[3]
+  guard <| u.isOfKind ``eNeg || u.isOfKind ``eAddr || u.isOfKind ``eDeref
+  return (e[1][0], u[0])
+
+/-- Which argument of a prefix operator's expression (`-e`, `(T)e`, ...) is its operand. -/
+meta def prefixOperand? (e : Syntax) : Option Nat :=
+  if [``eNeg, ``eNot, ``eCompl, ``eDeref, ``eAddr].any e.isOfKind then some 1
+  else if e.isOfKind ``eCast then some 3
+  else if e.isOfKind ``ePtrCast then some 5
+  else none
+
+/-- `e` as its operands and the binary operators between them, reading each cast that
+`misreadCast?` finds as `x` and a binary operator: `(x) - y * z` as `x`, `-`, `y`, `*`, `z`. A
+prefix operator applies to the first operand of its own: `-(x) - y` is `-x`, `-`, `y`. Third, the
+operators read so. -/
+meta partial def flatten (e : Syntax) : Array Syntax × Array Syntax × Array String :=
+  if (binaryPrecOf? e).isSome then
+    let (xs, ops, m) := flatten e[0]
+    let (ys, ops', m') := flatten e[2]
+    (xs ++ ys, ops.push e[1] ++ ops', m ++ m')
+  else if let some (x, op) := misreadCast? e then
+    let (ys, ops, m) := flatten e[3][1]
+    (#[Syntax.node .none ``eVar #[x]] ++ ys, #[op] ++ ops, #[op.getAtomVal] ++ m)
+  else if let some i := prefixOperand? e then
+    let (xs, ops, m) := flatten e[i]
+    if ops.isEmpty then (#[e], #[], #[]) else (xs.modify 0 (e.setArg i ·), ops, m)
+  else (#[e], #[], #[])
+
+/-- The expression that operands `xs` and the binary operators `ops` between them make, with C's
+precedence and associativity: the inverse of `flatten`. -/
+meta def unflatten (xs ops : Array Syntax) : Syntax := Id.run do
+  let prec (op : Syntax) := (binaryPrec? op.getAtomVal).getD 0
+  let apply (vals : Array Syntax) (op : Syntax) : Array Syntax :=
+    let (a, b) := (vals[vals.size - 2]!, vals.back!)
+    (vals.pop.pop).push (.node .none (.str `CStyle s!"cexpr_{op.getAtomVal}_") #[a, op, b])
+  let mut vals := #[xs[0]!]
+  -- Operators waiting for their right operand, each binding tighter than the one before.
+  let mut waiting : Array Syntax := #[]
+  for i in [0:ops.size] do
+    while waiting.back?.any (prec · ≥ prec ops[i]!) do
+      vals := apply vals waiting.back!
+      waiting := waiting.pop
+    waiting := waiting.push ops[i]!
+    vals := vals.push xs[i + 1]!
+  for op in waiting.reverse do
+    vals := apply vals op
+  return vals[0]!
+
+/-- `e` with each cast that `flatten` reads otherwise marked to be translated as the cast it
+parsed as (`eParsedCast`). -/
+meta partial def keepCasts (e : Syntax) : Syntax :=
+  if (binaryPrecOf? e).isSome then (e.setArg 0 (keepCasts e[0])).setArg 2 (keepCasts e[2])
+  else if (misreadCast? e).isSome then
+    match e.setArg 3 (e[3].setArg 1 (keepCasts e[3][1])) with
+    | .node info _ args => .node info `CStyle.eParsedCast args
+    | e => e
+  else if let some i := prefixOperand? e then e.setArg i (keepCasts e[i])
+  else e
+
 mutual
 
 /-- `{ .x = 1, .y = 2 }` of type `ty`: the default value, with the members given. -/
@@ -1975,6 +2056,12 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     let others := (raw.getArgs.zip alts).filter (!·.1.isOfKind ``eCast) |>.map (·.2)
     let some first := (casts ++ others)[0]? | Macro.throwUnsupported
     return ← (casts ++ others)[1:].foldlM (fun acc t => `(c_first% $acc $t)) first
+  let (xs, ops, misread) := flatten raw
+  if !misread.isEmpty then
+    let asOperators ← transExpr ⟨unflatten xs ops⟩
+    -- `&y` is a value only as a call's argument, so `(x) & y` is never a cast.
+    if misread.contains "&" then return asOperators
+    return ← `(c_first% $(← transExpr ⟨keepCasts raw⟩) $asOperators)
   match raw.getKind with
   | ``eVar =>
     if raw[0].getId == `NULL then `(c_null%)
@@ -2024,25 +2111,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     let vals ← raw[1].getSepArgs.mapM fun a => do storedAs a (← transExpr ⟨a⟩)
     `(c_pinit% [$vals,*])
   | ``eCompound => designatedInit (← transType ⟨raw[1]⟩) raw[4].getSepArgs
-  | ``eCast =>
-    let operand := raw[3]
-    -- `(T){ .x = 1 }` also parses as a cast of `{ .x = 1 }`: a compound literal either way.
-    if operand.isOfKind ``eBraceInit then
-      return ← designatedInit (← transType ⟨raw[1]⟩) operand[1].getSepArgs
-    -- A literal has no type of its own until it is used, so casting it just gives it the type.
-    let literal := operand.isOfKind ``eNum || operand.isOfKind ``eSci || operand.isOfKind ``eChar ||
-      (operand.isOfKind ``eNeg && (operand[1].isOfKind ``eNum || operand[1].isOfKind ``eSci))
-    if literal && (raw[1].isOfKind ``tyWords || (scalarName? ⟨raw[1]⟩).isSome) then
-      return ← `(($(← transExpr ⟨operand⟩) : $(← transType ⟨raw[1]⟩)))
-    let cast ← `((CCast.cast $(← transExpr ⟨raw[3]⟩) : $(← transType ⟨raw[1]⟩)))
-    -- `(x) - y` parses as a cast of `-y` to `x`, which is right only if `x` names a type.
-    let t := raw[1]
-    if t.isOfKind ``tyName && (scalarName? ⟨t⟩).isNone && raw[3].isOfKind ``eNeg then
-      let lhs ← varTerm t[0]
-      let difference ← transBinary "-" lhs (← transExpr ⟨raw[3][1]⟩)
-      `(c_first% $cast $difference)
-    else
-      return cast
+  | ``eCast | `CStyle.eParsedCast => transCast raw
   | ``ePtrCast =>
     let ty ← `(c_ptrty% ($(← transType ⟨raw[2]⟩)))
     if isNull raw[5] then return ← `((c_null% : $ty))
@@ -2067,15 +2136,6 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
       if op == "&&" || op == "||" then
         let (a, b) := (← transCond a, ← transCond b)
         return ← if op == "&&" then `($a && $b) else `($a || $b)
-      -- `(x) - y * z` parses as `((x)(-y)) * z`; as a subtraction it is `x - (y * z)`.
-      let l := a.raw
-      if (op == "*" || op == "/" || op == "%") && l.isOfKind ``eCast && l[1].isOfKind ``tyName &&
-          (scalarName? ⟨l[1]⟩).isNone && l[3].isOfKind ``eNeg then
-        let cast ← `((CCast.cast $(← transExpr ⟨l[3]⟩) : $(← transType ⟨l[1]⟩)))
-        let x ← varTerm l[1][0]
-        let asCast ← transBinary op cast (← transExpr b)
-        let asDifference ← transBinary "-" x (← transBinary op (← transExpr ⟨l[3][1]⟩) (← transExpr b))
-        return ← `(c_first% $asCast $asDifference)
       -- `f<m>(x)` where the API pattern is not open is C's comparisons `(f < m) > (x)`, an error
       -- about `f` when it has model parameters, which comes before any other in them.
       let lt? (x : Syntax) := x.getNumArgs == 3 && x[1].isAtom && x[1].getAtomVal == "<" &&
@@ -2093,6 +2153,19 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
       withRef raw <| transBinary op (← transExpr a) (← transExpr b)
     else
       Macro.throwErrorAt e "unsupported C expression"
+
+/-- The cast `(T)e`. -/
+meta partial def transCast (raw : Syntax) : MacroM Term := do
+  let operand := raw[3]
+  -- `(T){ .x = 1 }` also parses as a cast of `{ .x = 1 }`: a compound literal either way.
+  if operand.isOfKind ``eBraceInit then
+    return ← designatedInit (← transType ⟨raw[1]⟩) operand[1].getSepArgs
+  -- A literal has no type of its own until it is used, so casting it just gives it the type.
+  let literal := operand.isOfKind ``eNum || operand.isOfKind ``eSci || operand.isOfKind ``eChar ||
+    (operand.isOfKind ``eNeg && (operand[1].isOfKind ``eNum || operand[1].isOfKind ``eSci))
+  if literal && (raw[1].isOfKind ``tyWords || (scalarName? ⟨raw[1]⟩).isSome) then
+    return ← `(($(← transExpr ⟨operand⟩) : $(← transType ⟨raw[1]⟩)))
+  `((CCast.cast $(← transExpr ⟨operand⟩) : $(← transType ⟨raw[1]⟩)))
 
 /-- A chain of member accesses and subscripts: the expression it starts from, and the steps. -/
 meta partial def transPath (e : TSyntax `cexpr) :
