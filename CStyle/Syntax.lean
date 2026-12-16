@@ -2024,13 +2024,18 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
 meta partial def transPath (e : TSyntax `cexpr) :
     MacroM (Term × Array (TSyntax ``cpathStep)) := do
   let raw := e.raw
+  -- `p->u.a` is the member `u.a`, one identifier: the member `u`, then its `a`. Each part keeps
+  -- its own source position.
+  let members (m : Syntax) : MacroM (Array (TSyntax ``cpathStep)) :=
+    let parts := if !m.isIdent || m.getId.hasMacroScopes then [m] else m.identComponents
+    parts.toArray.mapM fun f => `(cpathStep| . $(⟨f⟩):ident)
   match raw.getKind with
   | ``eMember =>
     let (base, steps) ← transPath ⟨raw[0]⟩
-    return (base, steps.push (← `(cpathStep| . $(⟨raw[2]⟩):ident)))
+    return (base, steps ++ (← members raw[2]))
   | ``eArrow =>
     let (base, steps) ← transPath ⟨raw[0]⟩
-    return (base, steps ++ #[← `(cpathStep| ^), ← `(cpathStep| . $(⟨raw[2]⟩):ident)])
+    return (base, steps ++ #[← `(cpathStep| ^)] ++ (← members raw[2]))
   | ``eDeref =>
     let (base, steps) ← transPath ⟨raw[1]⟩
     return (base, steps.push (← `(cpathStep| ^)))
