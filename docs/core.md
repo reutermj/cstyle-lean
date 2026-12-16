@@ -68,7 +68,7 @@ follows.
 | `bool`, `true`, `false` | `Bool` | Same (C23) |
 | `float`, `double` | IEEE single and double | Same, with NaN payloads not kept (see choices) |
 | `void` | `Unit` | Same |
-| `enum E` | `uint32_t` when no enumerator is negative, `int32_t` otherwise; its enumerators constants of that type, which are `int`s in arithmetic: `A - 1` is -1 | Choice, as GCC and Clang: `enum E e = -1; e < 0` is false (MSVC makes every enum `int`). An enumerator is an `int` constant, as in C: stored alone to another type, `int32_t n = A;`, it converts as a literal does, and expressions of enumerators, `R | W`, are constants. An enum and its own enumerators need no casts. A variable of enum type stored to another type, `int32_t n = e;`, is an error naming the cast, as for any variable: restriction |
+| `enum E` | `uint32_t` when no enumerator is negative, `int32_t` otherwise; its enumerators constants of that type, which are `int`s in arithmetic: `A - 1` is -1 | Choice, as GCC and Clang: `enum E e = -1; e < 0` is false (MSVC makes every enum `int`). An enumerator is an `int` constant, as in C: stored alone to another type, `int32_t n = A;`, it converts as a literal does, and expressions of enumerators, `R | W`, are constants. An enum and its own enumerators need no casts. A variable of enum type stored to another type converts by its enum's type, as any variable does: `int64_t n = e;` converts, and `int32_t n = e;` for an `unsigned int` enum is an error naming the cast: restriction |
 | `struct T`, `union T` | C's layout; see the README's "Structs" | Same |
 | `struct __attribute__((packed)) T { ... }`, `struct T { ... } __attribute__((packed))` | GCC's packed layout | Same. After a typedef's name, where GCC and Clang ignore it, `packed` is an error; any other attribute is an error |
 | `struct T;` | An incomplete struct, whose pointers are handles | Same; `T v;` and `malloc(sizeof(T))` are errors, as in C |
@@ -98,6 +98,7 @@ names a type, as in C.
 | Operands of different types, `u8 + u32`, `i64 + i32`, `f == 0.1` for a `float f` | Converted to a common type by C's usual arithmetic conversions: `uint32_t`, `int64_t`, `double` | Same where the conversion keeps the operand's value. Where C would change it, `i32 < u32` (`-1` becomes 4294967295) or `i64 + d`, an error: restriction, which keeps C's surprising signed/unsigned comparisons out. A constant converts as C converts it: `u32 < -1` compares with 4294967295, as C does |
 | `-x` on unsigned, `~x` | As C, after promotion | Same |
 | An arithmetic result stored (an initializer, an assignment, an argument, `return`) to another type | Converted as C converts it, from `int` to a type narrower than it (`uint8_t c = a + b`), from `double` to `float`, where the value is kept (`int64_t n = i + 1`), and for a constant (`double d = 1 / 2` is 0.0) | Same. Any other, `uint32_t u = i + 1` for an `int32_t i`, an error naming the cast: restriction |
+| Any other value stored to another type: a variable, a member, an element, `*p`, a call's result, a cast's (`int32_t r = m;`, `return p->m;`, `g(a[i])`, `int64_t n = f();`) | Converted where the type stored to holds every value of the value's type: an unsigned type to a wider one, a signed type to a wider signed one, an integer to a `float` or `double` that holds it exactly (`uint8_t` or `int16_t` to `float`, `int32_t` or `uint32_t` to `double`), `float` to `double`. A bit field holds the values of its width, so a 3-bit `uint32_t` converts to a `uint16_t`. A constant, `int64_t n = 5u;` or `uint8_t b = (int32_t)300;`, converts as C converts it | Same. Any other, `uint32_t u = i;` for an `int32_t i`, `int32_t n = l;` for an `int64_t l`, `float f = i;`, `float f = d;`, an error naming the cast: restriction. A pointer does not convert, nor does a variable passed by `&` |
 | `=`, `+=` and the other compound assignments | Statements | Same. As expressions (`a = b = 0`, `while ((c = f()))`): restriction |
 | `x++`, `++x` | An error | Restriction, since `--` cannot be supported (see [Lexical](#lexical)); write `x += 1` |
 | `x--`, `--x` | See [Lexical](#lexical) | |
@@ -115,8 +116,10 @@ names a type, as in C.
 
 Casts convert. Implicitly, operands convert to their common type and arithmetic results to the
 type they are stored to, as [Expressions](#expressions) says, and a literal converts to the type its
-context expects. A variable does not convert where it is stored, `uint32_t u = i;` for an
-`int32_t i`: an error, a restriction.
+context expects. Any other value converts where it is stored to a type that holds every value of
+its own, `int32_t r = m;` for a `uint8_t m` or `double d = f;` for a `float f`; where C's conversion
+would change some value, `uint32_t u = i;` for an `int32_t i`, it is an error that names the cast, a
+restriction.
 
 | C | Core | Status |
 |---|---|---|

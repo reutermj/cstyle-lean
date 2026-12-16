@@ -636,7 +636,8 @@ meta partial def isConstTerm (s : Syntax) : Bool :=
   if (litLeaf? s).isSome then true
   else if let some f := opFacts? s then f.const
   else match s.getKind with
-    | ``Lean.Parser.Term.paren | ``Lean.Parser.Term.typeAscription => isConstTerm s[1]
+    | ``Lean.Parser.Term.paren | ``Lean.Parser.Term.typeAscription | `CStyle.cStore =>
+      isConstTerm s[1]
     | ``cArith => isConstTerm s[2] && (s[3].getNumArgs == 0 || isConstTerm s[3][0])
     | `«term-_» => isConstTerm s[1]
     -- `ok ? 1 : 0`: a value of the literals.
@@ -988,50 +989,61 @@ open Lean Elab Term Meta in
   let const := ops.all (·.const)
   return markEnumConst (← storeConvert result target? const) (const && ops.any (·.enumerator))
 
-/-- Whether the type `ty` names is an enum (`E.cEnum`), through typedefs and `enum Tag`. -/
-meta partial def isEnumType (env : Environment) (ty : Expr) : Bool :=
-  match ty.consumeMData with
-  | .const n _ => env.contains (n ++ `cEnum) || match env.find? n with
-    | some (.defnInfo d) => isEnumType env d.value
-    | _ => false
-  | _ => false
+/-- `t` with parentheses taken off. -/
+meta partial def unparenTerm (t : Syntax) : Syntax :=
+  if t.isOfKind ``Lean.Parser.Term.paren then unparenTerm t[1] else t
 
-/-- `c_store% x`: the C variable or enumerator `x` where it is stored, as an initializer, an
-assignment, an argument, a `return` value, a member or a `const`'s value. -/
-syntax (name := cStore) "c_store%" ident : term
+/-- `c_store% v`: the C value `v` where it is stored, as an initializer, an assignment, an
+argument, a `return` value, a member, an element or a `const`'s value. -/
+syntax (name := cStore) "c_store%" term:max : term
 
 open Lean Elab Term Meta in
-/-- `c_store% x` is `x`, elaborated as Lean elaborates it, but where an arithmetic type other than
-its own is expected. An enumerator is an `int` constant in C, so stored alone, `int32_t n = A;` for
-an `unsigned int` enum, it converts as a literal does, to its value as a literal of the type
-expected; a local variable of its name hides it, as Lean resolves it first. A variable of enum
-type does not convert, as no variable does, and the error names the cast. -/
+/-- `c_store% v` is `v`, elaborated as Lean elaborates it, but where an arithmetic type other than
+its own is expected: there C converts it. It converts where the type expected holds every value it
+can have (`ArithTy.fitsIn`, by a bit field's width, to a bit field's width), or where it is a
+constant; anywhere else C would change some values, and the error names the cast, as for an
+operator's operands. A variable of enum type converts by its enum's type. An enumerator is an `int`
+constant in C, so stored alone, `int32_t n = A;` for an `unsigned int` enum, it converts as a
+literal does, to its value as a literal of the type expected; a local variable of its name hides
+it, as Lean resolves it first. -/
 @[term_elab cStore] meta def elabCStore : TermElab := fun stx expected? => do
-  let x := stx[1]
-  let e ← elabTerm x expected?
+  let v := unparenTerm stx[1]
+  -- A path's read checks its type against the one expected, which here may differ.
+  let e ← elabTerm v (if v.isOfKind `CStyle.cPath then none else expected?)
   let some expected := expected? | return e
-  let env ← getEnv
-  match e with
-  | .const c _ =>
-    let some v := enumeratorValue? env c | return e
-    -- A struct member's type is known once the struct's is: `{ .c = BAD }`.
-    if (← whnfR (← instantiateMVars expected)).getAppFn.isMVar then tryPostpone; return e
-    let (some t, some ct) := (← arithTy? expected, ← arithTy? (← inferType e)) | return e
-    if ct.name == t.name then return e
-    let lit ← if v < 0 then `(c_ilit% - $(Syntax.mkNumLit (toString (-v))):num)
-      else `(c_ilit% $(Syntax.mkNumLit (toString v)):num)
-    elabTermEnsuringType lit expected
-  | .fvar fv =>
-    -- An enum variable where another arithmetic type is expected: Lean's type mismatch, said as
-    -- C would say it.
-    let ty ← fv.getType
-    unless isEnumType env ty do return e
-    if let (some t, some vt) := (← arithTy? expected, ← arithTy? ty) then
-      if vt.name != t.name then
-        throwError "`{x.getId}` is an enum variable, a `{vt.cName}`, and a variable does not \
-          convert where it is stored: cast it, `({t.cName}){x.getId}`"
+  let ty ← instantiateMVars (← inferType e)
+  let expected ← instantiateMVars expected
+  -- Most values are stored to their own type: those cost one comparison.
+  if ty == expected then return e
+  -- A member's type is known once the struct's is: `{ .c = BAD }`.
+  if (← whnfR expected).getAppFn.isMVar then
+    if (← arithTy? ty).isSome then tryPostpone
     return e
-  | _ => return e
+  let (_, some t) ← storeTarget (some expected) | return e
+  let some vt ← arithTy? ty | return e
+  if vt.name == t.name then return e
+  if let .const c _ := e then
+    if let some n := enumeratorValue? (← getEnv) c then
+      let lit ← if n < 0 then `(c_ilit% - $(Syntax.mkNumLit (toString (-n))):num)
+        else `(c_ilit% $(Syntax.mkNumLit (toString n)):num)
+      return ← elabTermEnsuringType lit expected
+  -- A bit field holds the values of its width; so does a variable bound to one before an
+  -- assignment (`transAssignTerm`).
+  let lctx ← getLCtx
+  let read := match e with
+    | .fvar fv => (lctx.find? fv).bind (·.value?) |>.getD e
+    | _ => e
+  let range := match read with
+    | .mdata d _ => match d.find bitFieldKey with
+      | some (.ofNat w) => { vt with bits := w }
+      | _ => vt
+    | _ => vt
+  if isConstTerm v || range.fitsIn t then return ← castTo e t
+  let shown := if v.isIdent && !v.getId.hasMacroScopes then toString v.getId else "(...)"
+  let target := if t.bits == (← arithTy? expected).get!.bits then s!"`{t.cName}`"
+    else s!"a {t.bits}-bit `{t.cName}` bit field"
+  throwError "C converts this `{vt.cName}` to {target}, which changes some of its values: \
+    cast it, `({t.cName}){shown}`"
 
 /-- `c_enumval% e`: the value of an enumerator, `e : int32_t`, computed when elaborating, as a
 literal (see `c_ilit%`): `RUNNING = IDLE + 1` would otherwise be computed at startup and read
@@ -1597,11 +1609,11 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
   if (← Lean.Meta.whnfR pt).getAppFn.isMVar then return ← Lean.Elab.Term.elabTerm e expected?
   -- Most arguments are of the parameter's type, and literals need it.
   let saved ← saveState
-  try
+  let err ← try
     -- Only the argument's own pending elaboration is settled: others wait for their types.
     return ← Lean.Elab.Term.withoutErrToSorry do
       Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTermEnsuringType e pt)
-  catch _ => saved.restore
+  catch ex => saved.restore; pure ex
   let v ← Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTerm e none)
   let ty ← instantiateMVars (← Lean.Meta.inferType v)
   let (p, a) := ((← ptrTarget? pt).isSome, (← ptrTarget? ty).isSome)
@@ -1609,7 +1621,11 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
     return ← Lean.Elab.Term.elabTermEnsuringType (← `(CPtr.new $e)) pt
   if a && !p then
     return ← Lean.Elab.Term.elabTermEnsuringType (← `(CPtr.get $e)) pt
-  Lean.Elab.Term.ensureHasType expected? v
+  -- Neither a pointer for a value nor a value for a pointer: why it is not of the parameter's
+  -- type, such as a conversion that changes values (`c_store%`), is the error, unless elaborating
+  -- it alone reported one.
+  try Lean.Elab.Term.ensureHasType expected? v
+  catch ex => throw (if (← instantiateMVars v).hasSyntheticSorry then ex else err)
 
 @[term_elab cPtr] meta def elabCPtr : Lean.Elab.Term.TermElab := fun stx expected? => do
   let α ← Lean.Elab.Term.elabType stx[2]
@@ -1826,16 +1842,21 @@ meta partial def pathRoot? (e : Syntax) : Option Name :=
   | ``eDeref | ``eParen => pathRoot? e[1]
   | _ => none
 
-/-- `t`, the translation of the C expression `e`, as a value stored: `c_store% x` where `e` is a
-plain identifier (see `c_store%`), and `t` itself otherwise. -/
+/-- `t`, the translation of the C expression `e`, as a value stored: `c_store% t` (see `c_store%`)
+where `e` is a value that may need converting, a variable, a call, a member, an element, a cast or
+a suffixed literal; `t` itself otherwise. A literal and an operator's result convert by
+themselves, and a pointer or `NULL` does not convert. -/
 meta partial def storedAs (e : Syntax) (t : Term) : MacroM Term :=
   let e := unparen e
-  -- `(x)` translates to `(x)`, and stores as `x` does.
-  let rec unparenTerm (t : Syntax) : Syntax :=
-    if t.isOfKind ``Lean.Parser.Term.paren then unparenTerm t[1] else t
-  if e.isOfKind ``eVar && e[0].getId.isAtomic && e[0].getId != `NULL && (unparenTerm t).isIdent then
-    `(c_store% $(⟨e[0]⟩))
-  else pure t
+  let kinds := [``eVar, ``eCall, ``ApiRule.eModelCall, ``eIndex, ``eMember, ``eArrow, ``eDeref,
+    ``eCast, ``eSuffixed]
+  -- `(x) - y`, a cast or a difference, is left to its translation.
+  if !kinds.any e.isOfKind || (e.isOfKind ``eVar && e[0].getId == `NULL) ||
+      t.raw.isOfKind ``cFirst then
+    pure t
+  -- `(x)` translates to `(x)`, and stores as `x` does. An error converting it is at the value.
+  else if (unparenTerm t).isIdent then withRef e `(c_store% $(⟨unparenTerm t⟩):ident)
+  else withRef e `(c_store% ($t))
 
 /-- Whether `e` is `NULL`. -/
 meta partial def isNull (e : Syntax) : Bool :=
@@ -2151,10 +2172,15 @@ meta def transAssignTerm (lv : TSyntax `cexpr) (rhs : Term) (g : Term → Term �
   -- A constant reads nothing. Bound first, it would take the type of where it is used, the
   -- member's, before `g` computes with it, where C computes with its own.
   -- A stored identifier other than the root of `lv` reads nothing the update changes.
-  let other := rhs.raw.isOfKind ``cStore && pathRoot? lv.raw != some rhs.raw[1].getId
+  let other := rhs.raw.isOfKind ``cStore && rhs.raw[1].isIdent &&
+    pathRoot? lv.raw != some rhs.raw[1].getId
   if isPlainVar lv || isConstTerm rhs || other then
     return #[← transUpdate lv (g · rhs)]
   let v ← `(rhs)
+  -- Bound with its own type, and converted where it is stored.
+  if rhs.raw.isOfKind ``cStore then
+    let stored ← withRef rhs `(c_store% $(⟨v⟩):ident)
+    return #[← `(doElem| let $(⟨v⟩):ident := $(⟨rhs.raw[1]⟩)), ← transUpdate lv (g · stored)]
   return #[← `(doElem| let $(⟨v⟩):ident := $rhs), ← transUpdate lv (g · v)]
 
 /-- What statement translation knows about the function it is in. -/

@@ -92,7 +92,7 @@ and depend on `@cstyle_lean//:CStyle`.
 | Arrays: `T a[N];`, `T a[N] = {…};`, parameters `T a[]` | `Array T`. Reading out of bounds logs a panic and yields `0`; writing out of bounds does nothing. |
 | String literals: `"hello"`, `char s[] = "hi";`, `char name[8] = "bob";`, `strlen(s)` | A `char` array of the UTF-8 bytes and a terminating zero, of the element type the context expects (`uint8_t` too). A declared size pads with zeros. A `T a[]` parameter takes a literal. `strlen` counts the elements before the first zero. |
 | `(T)x` casts | Truncation and extension follow C's rules for integers. Converting a float to an integer saturates. |
-| Expressions | C's operators and precedence, and C's types: an operand narrower than `int` is promoted to `int`, and operands of different types convert to a common type, so `uint8_t a = 200, b = 56; a + b` is 256. A condition can be an integer, which is true when nonzero. |
+| Expressions | C's operators and precedence, and C's types: an operand narrower than `int` is promoted to `int`, and operands of different types convert to a common type, so `uint8_t a = 200, b = 56; a + b` is 256. A value stored to a type that holds all its values converts as in C, `int32_t r = a;`; one C would change needs a cast. A condition can be an integer, which is true when nonzero. |
 
 ## Structs
 
@@ -745,8 +745,9 @@ C's meaning, what it rejects, the choices it makes where C leaves one, and the k
 - **Implicit conversions only where they keep the value.** Operands convert to their common type
   as in C, and a result to the type it is stored to, but where C's conversion would change a
   value, `int32_t` compared with `uint32_t` or an `int32_t` result stored to a `uint32_t`, a cast
-  is needed. A variable stored to another type needs one too. See
-  [docs/core.md](docs/core.md#expressions).
+  is needed. The same goes for a variable, a member or a call's result stored to another type:
+  `int32_t r = m;` for a `uint8_t m` converts, `uint32_t u = i;` for an `int32_t i` needs a cast.
+  See [docs/core.md](docs/core.md#expressions).
 - **Defined overflow.** Every integer operation wraps, including signed ones, division by zero
   gives 0, and remainder by zero gives the dividend.
 - **Comments are Lean's** `--` and `/- -/`. As a result there is no `--`, and so no `++` either:
