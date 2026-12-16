@@ -239,6 +239,48 @@ int32_t switch_promoted(uint8_t x) {
 }
 #guard switch_promoted 0 == 0
 
+-- Parentheses keep a bit field's width: `(b.a) - 3` is a subtraction in `int`.
+bool bit_field_parenthesized(void) {
+  struct small_bits s = { 2, 0 };
+  return (s.a) - 3 < 0 && ((s.a)) - 3 < 0;
+}
+#guard bit_field_parenthesized
+
+/-! ## `?:`
+
+The arms convert to their common type, promoted, whichever is taken. -/
+
+int32_t cond_common(uint8_t a) {
+  return ((a < a) ? a : 0xFFFF) / 10;
+}
+#guard cond_common 3 == 6553
+
+uint64_t cond_unsigned(uint8_t a) {
+  return (uint32_t)(a ^ a) + ((a <= 0) ? a : 0x80000000);
+}
+#guard cond_unsigned 4 == 2147483648
+
+bool cond_compare(int8_t a) {
+  return (a / 3) > ((-100 <= 300) ? 255 : a);
+}
+#guard !cond_compare 127
+
+bool cond_promoted(uint8_t a, uint8_t b) {
+  return (((b & a) > b) ? a : (b - 127)) < (b % 3);
+}
+#guard cond_promoted 98 0
+
+double cond_double(bool k) {
+  return (k ? 1 : 2.5) / 2;
+}
+#guard cond_double true == 0.5
+
+bool cond_bit_field(bool k) {
+  struct small_bits s = { 0, 0 };
+  return (k ? s.a : s.a) - 1 < 0;
+}
+#guard cond_bit_field true
+
 /-! ## Usual arithmetic conversions -/
 
 uint32_t mixed_unsigned(uint8_t a, uint32_t b) {
@@ -286,6 +328,16 @@ uint64_t literal_unsigned(void) {
   return x;
 }
 #guard literal_unsigned == 0
+
+-- Negating an `unsigned int` literal gives an `unsigned int`: `-0x80000000` is 2147483648.
+int64_t negated_unsigned(void) {
+  return -0x80000000;
+}
+bool negated_unsigned_compare(int16_t a) {
+  return (int64_t)(-2 - a) > (-0x80000000);
+}
+#guard negated_unsigned == 2147483648
+#guard !negated_unsigned_compare (-32768)
 
 -- 256 is an `int`, which no `uint8_t` equals.
 bool literal_int(void) {
@@ -699,4 +751,34 @@ uint32_t store_converted(int32_t a) {
 #guard_msgs in
 uint64_t too_large(uint64_t x) {
   return x + 18446744073709551615;
+}
+
+-- A floating constant computes in `double`, as `a * 0.5` does, which C then converts to the
+-- `uint8_t`: an error, as for any `double` stored to an integer.
+/--
+error: C converts this `double` to `uint8_t`, which changes some of its values: cast it, `(uint8_t)(...)`
+-/
+#guard_msgs in
+uint8_t floating_constant(uint8_t a) {
+  uint8_t r = a * (1.0 / 2.0);
+  return r;
+}
+
+/--
+error: C converts this `double` to `uint8_t`, which changes some of its values: cast it, `(uint8_t)(...)`
+-/
+#guard_msgs in
+uint8_t floating_compound(uint8_t x) {
+  x *= 1.0 / 2.0;
+  return x;
+}
+
+/--
+error: C converts this `double` to `uint32_t`, which changes some of its values: cast it, `(uint32_t)(...)`
+-/
+#guard_msgs in
+uint32_t floating_bit_field(void) {
+  struct small_bits s = { 5, 0 };
+  s.a *= 1.0 / 2.0;
+  return s.a;
 }

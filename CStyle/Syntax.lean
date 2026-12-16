@@ -311,6 +311,17 @@ syntax (name := cIntLit) "c_ilit%" ("-")? num : term
 @[term_elab cIntLit] meta def elabCIntLit : Lean.Elab.Term.TermElab := fun stx expected? => do
   let neg := stx[1].getNumArgs > 0
   let n := stx[2].isNatLit?.getD 0
+  -- A hex or binary literal that only an unsigned type holds is unsigned in C, and negating it
+  -- gives an unsigned value: `-0x80000000` is 2147483648.
+  let text := if stx[2][0].isAtom then stx[2][0].getAtomVal else ""
+  let hex := text.startsWith "0x" || text.startsWith "0X" || text.startsWith "0b" ||
+    text.startsWith "0B"
+  let unsignedBits : Nat :=
+    if !hex then 0 else if 2 ^ 31 ≤ n && n < 2 ^ 32 then 32
+    else if 2 ^ 63 ≤ n && n < 2 ^ 64 then 64 else 0
+  if neg && unsignedBits > 0 then
+    let v := (2 ^ unsignedBits - n) % 2 ^ unsignedBits
+    return ← Lean.Elab.Term.elabTermEnsuringType (← `(c_ilit% $(Syntax.mkNumLit (toString v)):num)) expected?
   if let some ty ← Lean.Elab.Term.tryPostponeIfHasMVars? expected? then
     let ty ← Lean.Meta.whnfR ty
     let signed : List (Name × Name × Name × Nat) := [
@@ -341,6 +352,10 @@ narrower than `int`, which C computes in `int` and the store narrows. -/
 /-- `c_arith% "+" a b`: C's `a + b`, and so for every binary operator but `&&` and `||`;
 `c_arith% "-" a` and `c_arith% "~" a`: the unary operators. -/
 syntax (name := cArith) "c_arith%" str term:max (term:max)? : term
+
+/-- `c_cond% c a b`: C's `c ? a : b`, where `c` is a `Bool`. The arms convert to their common
+type, promoted, as a binary operator's operands do. -/
+syntax (name := cCond) "c_cond%" term:max term:max term:max : term
 
 /-- An arithmetic type: its Lean type, and how C sees it. -/
 meta structure ArithTy where
@@ -413,13 +428,6 @@ meta partial def litLeaf? (s : Syntax) : Option Syntax :=
       s.isOfKind scientificLitKind then some s
   else none
 
-/-- A literal's value, if it is an integer. -/
-meta def litValue? (leaf : Syntax) : Option Int :=
-  if leaf.isOfKind ``cIntLit then
-    let n : Int := leaf[2].isNatLit?.getD 0
-    some (if leaf[1].getNumArgs > 0 then -n else n)
-  else leaf.isNatLit?.map fun n => (n : Int)
-
 /-- An unsuffixed literal's type in C: `int`, then `long`, by its value; a hex or binary literal
 also `unsigned int` and `unsigned long`; `double` for a floating one. -/
 meta def litTy (leaf : Syntax) : Except String ArithTy := do
@@ -438,6 +446,17 @@ meta def litTy (leaf : Syntax) : Except String ArithTy := do
   if !decimal && n < 2 ^ 64 then return mk ``uint64_t ``UInt64 false 64
   throw s!"`{text}` does not fit a `long`{if decimal then "; write it in hex, or with `ull`" else ""}"
 
+/-- A literal's value in C, if it is an integer: `-0x80000000` negates an `unsigned int`, and is
+2147483648. -/
+meta def litValue? (leaf : Syntax) : Option Int :=
+  if leaf.isOfKind ``cIntLit then
+    let n : Int := leaf[2].isNatLit?.getD 0
+    if leaf[1].getNumArgs == 0 then some n
+    else match litTy leaf with
+      | .ok t => some (if t.signed then -n else (-n) % 2 ^ t.bits)
+      | .error _ => some (-n)
+  else leaf.isNatLit?.map fun n => (n : Int)
+
 /-- Whether `s` is a constant: literals, and operators and casts on them. -/
 meta partial def isConstTerm (s : Syntax) : Bool :=
   if (litLeaf? s).isSome then true
@@ -447,6 +466,7 @@ meta partial def isConstTerm (s : Syntax) : Bool :=
     | `«term-_» => isConstTerm s[1]
     -- `ok ? 1 : 0`: a value of the literals.
     | ``termIfThenElse => isConstTerm s[3] && isConstTerm s[5]
+    | ``cCond => isConstTerm s[2] && isConstTerm s[3]
     | ``Lean.Parser.Term.app =>
       s[0].isIdent && s[0].getId == `CCast.cast && s[1].getArgs.all isConstTerm
     | _ => false
@@ -483,7 +503,7 @@ meta def comparisonOps : List String := ["<", "<=", ">", ">=", "==", "!="]
 /-- The key under which a bit field's read records its width (see `elabPathRead`). -/
 meta def bitFieldKey : Name := `cstyleBitField
 
-/-- An operand of `c_arith%`, elaborated. -/
+/-- An operand of `c_arith%` or an arm of `c_cond%`, elaborated. -/
 meta structure ArithOperand where
   stx : Term
   /-- The operand, unless it is a literal: a literal is elaborated once its type is known. -/
@@ -495,6 +515,22 @@ meta structure ArithOperand where
   lit? : Option Syntax := none
   const : Bool
   deriving Inhabited
+
+/-- The operand's type after the integer promotions. -/
+meta def ArithOperand.promoted (o : ArithOperand) : ArithTy :=
+  if o.ty.float || o.ty.name == ``Int32 || !o.range.fitsIn .int then o.ty else .int
+
+/-- Whether `s` holds a floating literal anywhere. -/
+meta partial def hasFloatLeaf (s : Syntax) : Bool :=
+  s.isOfKind ``cFloatLit || s.isOfKind scientificLitKind || s.getArgs.any hasFloatLeaf
+
+/-- Whether every literal in `s` is an `int` in C. -/
+meta partial def intLiteralsOnly (s : Syntax) : Bool :=
+  if s.isOfKind ``cIntLit || s.isOfKind numLitKind then
+    match litTy s with
+    | .ok t => t.name == ``Int32
+    | .error _ => false
+  else !(s.isOfKind ``cFloatLit || s.isOfKind scientificLitKind) && s.getArgs.all intLiteralsOnly
 
 open Lean Elab Term Meta in
 /-- `e` converted to `t` (a cast where the types differ). -/
@@ -511,11 +547,9 @@ meta def operandAs (o : ArithOperand) (t : ArithTy) : TermElabM Expr := do
   castTo o.e t
 
 open Lean Elab Term Meta in
-@[term_elab cArith] meta def elabCArith : TermElab := fun stx expected? => do
-  let some op := stx[1].isStrLit? | throwUnsupportedSyntax
-  let args : Array Term := #[⟨stx[2]⟩] ++ (if stx[3].getNumArgs == 0 then #[] else #[⟨stx[3][0]⟩])
-  let unary := args.size == 1
-  -- A bit field narrower than `int` is stored to as a type of its width would be.
+/-- What the expected type of `c_arith%` or `c_cond%` asks for: the arithmetic type a result is
+stored to, if any. A bit field narrower than `int` is stored to as a type of its width would be. -/
+meta def storeTarget (expected? : Option Expr) : TermElabM (Option Expr × Option ArithTy) := do
   let width? := match expected? with
     | some (.mdata d _) => match d.find bitFieldKey with
       | some (.ofNat w) => some w
@@ -523,42 +557,38 @@ open Lean Elab Term Meta in
     | _ => none
   -- No expected type is no conversion: the result has C's type.
   let expected? ← if expected?.isSome then tryPostponeIfHasMVars? expected? else pure none
-  let target? ← match expected? with
-    | some t => pure <| (← arithTy? t).map fun t => match width? with
-      | some w => { t with bits := w }
-      | none => t
-    | none => pure none
-  -- `-1.5` where a `float` is expected: rounding commutes with negation, so negating the literal
-  -- at the expected type gives C's value, as a constant.
-  if unary && op == "-" then
-    if let some leaf := litLeaf? args[0]! then
-      if let some t := target? then
-        return ← elabTermEnsuringType (← `(-$(⟨leaf⟩))) t.ty
-  -- Stored to a type narrower than `int`: for an operator whose low bits depend only on its
-  -- operands' low bits, C's result computed in `int` and narrowed is the result computed in the
-  -- narrow type, where the operands are of that type.
-  if let some t := target? then
-    if !t.float && t.bits < 32 then
-      let lowBits := if unary then op == "-" || op == "~"
-        else ["+", "-", "*", "&", "|", "^"].contains op ||
-          (op == "<<" && ((litLeaf? args[1]!).bind litValue? |>.any (fun v => 0 ≤ v && v < (t.bits : Int))))
-      if lowBits then
-        let saved ← saveState
-        let narrow ← try
-            withoutErrToSorry do
-              let es ← args.mapM fun a => do
-                let e ← elabTerm a t.ty
-                synthesizeSyntheticMVarsNoPostponing
-                let some et ← arithTy? (← inferType e) | throwError "not arithmetic"
-                unless et.name == t.name do throwError "another type"
-                exprToSyntax e
-              let r ← liftMacroM <| if unary then leanUnary op es[0]! else leanBinary op es[0]! es[1]!
-              some <$> elabTermEnsuringType r t.ty
-          catch _ => saved.restore; pure none
-        if let some r := narrow then return r
-  -- The operands. One whose type nothing fixes, such as `ok ? 1 : 0`, is made of literals: it
-  -- takes the other operand's type, or `int`, as the literals would.
-  let beforeOperands ← saveState
+  let some t := expected? | return (none, none)
+  return (expected?, (← arithTy? t).map fun t => match width? with
+    | some w => { t with bits := w }
+    | none => t)
+
+open Lean Elab Term Meta in
+/-- `build` of the operands elaborated as values of `t`, an integer type narrower than `int`, if
+each of them is one. For an operator whose low bits depend only on its operands' low bits, C's
+result computed in `int` and narrowed to `t` is the result computed in `t`. Only where every
+operand is an integer: a floating constant would be truncated first. -/
+meta def narrowAt? (t : ArithTy) (args : Array Term) (build : Array Term → MacroM Term) :
+    TermElabM (Option Expr) := do
+  if args.any (hasFloatLeaf ·.raw) then return none
+  let saved ← saveState
+  try
+    withoutErrToSorry do
+      let es ← args.mapM fun a => do
+        let e ← elabTerm a t.ty
+        synthesizeSyntheticMVarsNoPostponing
+        let some et ← arithTy? (← inferType e) | throwError "not arithmetic"
+        unless et.name == t.name do throwError "another type"
+        exprToSyntax e
+      some <$> elabTermEnsuringType (← liftMacroM (build es)) t.ty
+  catch _ => saved.restore; return none
+
+open Lean Elab Term Meta in
+/-- The operands, elaborated, or `none` where one is not arithmetic (a `bool`, a handle, a
+struct), with the state before them restored. An operand whose type nothing fixes, such as
+`ok ? 1 : 0` or a `fun` binder, is made of literals: once nothing more can fix it, it takes the
+other operand's type, or `int`, as the literals would. -/
+meta def elabOperands (args : Array Term) : TermElabM (Option (Array ArithOperand)) := do
+  let before ← saveState
   let mut elabs : Array (Option Expr) := #[]
   for a in args do
     if (litLeaf? a).isSome then elabs := elabs.push none; continue
@@ -575,12 +605,13 @@ open Lean Elab Term Meta in
       if ← untyped e then anyUntyped := true
       else if let some t ← arithTy? (← inferType e) then
         fixed? := some (if !t.float && t.bits < 32 then mkConst ``int32_t else t.ty)
-  -- An operand's type may yet be fixed by its context, as a `fun` binder's is by its argument.
+      else
+        before.restore
+        return none
   if anyUntyped && (← read).mayPostpone then
-    beforeOperands.restore
+    before.restore
     tryPostpone
   let mut ops : Array ArithOperand := #[]
-  let mut others := false
   for (a, e?) in args.zip elabs do
     let mut const := isConstTerm a
     let some e := e? | match litTy (litLeaf? a).get! with
@@ -591,69 +622,112 @@ open Lean Elab Term Meta in
       const := true
     if (← instantiateMVars (← inferType e)).hasExprMVar then synthesizeSyntheticMVarsNoPostponing
     let e ← instantiateMVars e
-    match ← arithTy? (← inferType e) with
-    | none =>
-      others := true
-      ops := ops.push { stx := ← exprToSyntax e, e, ty := default, range := default, const }
-    | some ty =>
-      -- A bit field narrower than `int` is promoted as a type of its width would be.
-      let range := match e with
-        | .mdata d _ => match d.find bitFieldKey with
-          | some (.ofNat w) => { ty with bits := w }
-          | _ => ty
+    let some ty ← arithTy? (← inferType e) | before.restore; return none
+    -- A bit field narrower than `int` is promoted as a type of its width would be.
+    let range := match e with
+      | .mdata d _ => match d.find bitFieldKey with
+        | some (.ofNat w) => { ty with bits := w }
         | _ => ty
-      ops := ops.push { stx := ← exprToSyntax e, e := e.consumeMData, ty, range, const }
-  -- Not arithmetic (a `bool`, a handle, a struct): Lean's operator, the literals taking the other
-  -- operand's type.
-  if others then
-    let ts := ops.map (·.stx)
-    let r ← liftMacroM <| if unary then leanUnary op ts[0]! else leanBinary op ts[0]! ts[1]!
-    return ← elabTermEnsuringType r expected?
-  let promote (o : ArithOperand) : ArithTy :=
-    if o.ty.float || o.ty.name == ``Int32 || !o.range.fitsIn .int then o.ty else .int
-  let result ← if unary then
-      let t := promote ops[0]!
-      let r ← liftMacroM <| leanUnary op (← exprToSyntax (← operandAs ops[0]! t))
-      elabTermEnsuringType r t.ty
-    else
-      let (a, b) := (ops[0]!, ops[1]!)
-      let (ta, tb) ← if op == "<<" || op == ">>" then
-          -- A shift has its left operand's promoted type; the count, taken modulo the width,
-          -- is converted to it.
-          let t := promote a
-          if b.ty.float then throwErrorAt b.stx "a shift count is an integer"
-          pure (t, t)
-        else if comparisonOps.contains op && a.lit?.isNone && b.lit?.isNone && a.ty.name == b.ty.name then
-          -- Both promoted alike: comparing in their own type gives the same answer.
-          pure (a.ty, a.ty)
-        else if comparisonOps.contains op && a.lit?.isNone != b.lit?.isNone then
-          let (v, l) := if a.lit?.isNone then (a, b) else (b, a)
-          match l.lit?.bind litValue? with
-          | some k => if !v.ty.float && v.ty.holds k then pure (v.ty, v.ty) else
-              let t := (promote a).common (promote b); pure (t, t)
-          | none => let t := (promote a).common (promote b); pure (t, t)
-        else
-          let t := (promote a).common (promote b)
-          pure (t, t)
-      -- C would change the value of a variable it converts.
-      unless op == "<<" || op == ">>" do
-        for (o, other) in [(a, b), (b, a)] do
-          unless o.const || o.range.fitsIn ta do
-            throwErrorAt stx m!"`{o.ty.cName}` and `{other.ty.cName}` operands: C converts the \
-              `{o.ty.cName}` to `{ta.cName}`, which changes some of its values. Cast one of them"
-      let (ea, eb) := (← operandAs a ta, ← operandAs b tb)
-      let r ← liftMacroM <| leanBinary op (← exprToSyntax ea) (← exprToSyntax eb)
-      elabTermEnsuringType r none
-  -- The store's conversion.
-  let some t := target? | return result
+      | _ => ty
+    ops := ops.push { stx := ← exprToSyntax e, e := e.consumeMData, ty, range, const }
+  return some ops
+
+open Lean Elab Term Meta in
+/-- Checks that converting the operands to `t` keeps the values of those that are not constants:
+where C would change one, the code is an error. -/
+meta def checkConversions (ops : Array ArithOperand) (t : ArithTy) : TermElabM Unit := do
+  for o in ops do
+    unless o.const || o.range.fitsIn t do
+      let other := (ops.find? (·.ty.name != o.ty.name)).getD o
+      throwError m!"`{o.ty.cName}` and `{other.ty.cName}` operands: C converts the \
+        `{o.ty.cName}` to `{t.cName}`, which changes some of its values. Cast one of them"
+
+open Lean Elab Term Meta in
+/-- `result` converted to `t`, the type it is stored to, where C's conversion is one the core
+makes implicitly: from a constant, from `int` to a narrower type, from `double` to `float`, or
+keeping the value. -/
+meta def storeConvert (result : Expr) (t? : Option ArithTy) (const : Bool) : TermElabM Expr := do
+  let some t := t? | return result
   let some rt ← arithTy? (← inferType result) | return result
   if rt.name == t.name then return result
-  let const := ops.all (·.const)
   if const || (rt.name == ``Int32 && !t.float && t.bits < 32) || rt.fitsIn t ||
       (rt.float && t.float) then
     return ← castTo result t
   throwError "C converts this `{rt.cName}` to `{t.cName}`, which changes some of its values: \
     cast it, `({t.cName})(...)`"
+
+open Lean Elab Term Meta in
+@[term_elab cArith] meta def elabCArith : TermElab := fun stx expected? => do
+  let some op := stx[1].isStrLit? | throwUnsupportedSyntax
+  let args : Array Term := #[⟨stx[2]⟩] ++ (if stx[3].getNumArgs == 0 then #[] else #[⟨stx[3][0]⟩])
+  let unary := args.size == 1
+  let build (ts : Array Term) : MacroM Term :=
+    if unary then leanUnary op ts[0]! else leanBinary op ts[0]! ts[1]!
+  let (expected?, target?) ← storeTarget expected?
+  -- `-1.5` where a `float` is expected: rounding commutes with negation, so negating the literal
+  -- at the expected type gives C's value, as a constant.
+  if unary && op == "-" then
+    if let some leaf := litLeaf? args[0]! then
+      if let some t := target? then
+        return ← elabTermEnsuringType (← `(-$(⟨leaf⟩))) t.ty
+  if let some t := target? then
+    if !t.float && t.bits < 32 then
+      let lowBits := if unary then op == "-" || op == "~"
+        else ["+", "-", "*", "&", "|", "^"].contains op ||
+          (op == "<<" && ((litLeaf? args[1]!).bind litValue? |>.any (fun v => 0 ≤ v && v < (t.bits : Int))))
+      if lowBits then
+        if let some r ← narrowAt? t args build then return r
+  let some ops ← elabOperands args
+    | return ← elabTermEnsuringType (← liftMacroM (build args)) expected?
+  let result ← if unary then
+      let t := ops[0]!.promoted
+      elabTermEnsuringType (← liftMacroM (build #[← exprToSyntax (← operandAs ops[0]! t)])) t.ty
+    else
+      let (a, b) := (ops[0]!, ops[1]!)
+      let t ← if op == "<<" || op == ">>" then
+          -- A shift has its left operand's promoted type; the count, taken modulo the width,
+          -- is converted to it.
+          if b.ty.float then throwErrorAt b.stx "a shift count is an integer"
+          pure a.promoted
+        else
+          let t := a.promoted.common b.promoted
+          -- A comparison of operands of one type, or with a literal that type holds, gives the
+          -- same answer in that type as promoted.
+          let same (v l : ArithOperand) : Bool := v.lit?.isNone && !v.ty.float &&
+            match l.lit? with
+            | none => l.ty.name == v.ty.name
+            | some leaf => (litValue? leaf).any v.ty.holds
+          let t := if comparisonOps.contains op && (same a b || same b a) then
+              if a.lit?.isNone then a.ty else b.ty
+            else t
+          checkConversions ops t
+          pure t
+      let (ea, eb) := (← operandAs a t, ← operandAs b t)
+      elabTermEnsuringType (← liftMacroM (build #[← exprToSyntax ea, ← exprToSyntax eb])) none
+  storeConvert result target? (ops.all (·.const))
+
+open Lean Elab Term Meta in
+@[term_elab cCond] meta def elabCCond : TermElab := fun stx expected? => do
+  let c : Term := ⟨stx[1]⟩
+  let args : Array Term := #[⟨stx[2]⟩, ⟨stx[3]⟩]
+  let build (ts : Array Term) : MacroM Term := `(if $c then $(ts[0]!) else $(ts[1]!))
+  -- Arms of `int` constants, `ok ? 1 : 0`: converting each to the type the context gives is
+  -- converting their `int` result to it.
+  if args.all fun a => isConstTerm a && intLiteralsOnly a then
+    return ← elabTermEnsuringType (← liftMacroM (build args)) expected?
+  let (expected?, target?) ← storeTarget expected?
+  -- Stored to an integer type no wider than `int`, which every promoted type is at least: the
+  -- common type's value narrowed is each arm's narrowed, where both are integers.
+  if let some t := target? then
+    if !t.float && t.bits ≤ 32 then
+      if let some r ← narrowAt? t args build then return r
+  let some ops ← elabOperands args
+    | return ← elabTermEnsuringType (← liftMacroM (build args)) expected?
+  let t := ops[0]!.promoted.common ops[1]!.promoted
+  checkConversions ops t
+  let arms ← ops.mapM fun o => do exprToSyntax (← operandAs o t)
+  let result ← elabTermEnsuringType (← liftMacroM (build arms)) t.ty
+  storeConvert result target? (ops.all (·.const))
 
 /-- `c_enumval% e`: the value of an enumerator, `e : int32_t`, computed when elaborating, as a
 literal (see `c_ilit%`): `RUNNING = IDLE + 1` would otherwise be computed at startup and read
@@ -1289,6 +1363,10 @@ meta partial def normalizeNames (s : Syntax) : Syntax :=
     | .node info k args => .node info k (args.map normalizeNames)
     | _ => s
 
+/-- The variable `x`, as `eVar` translates it: `s.a.b` is a path, read where it is. -/
+meta def varTerm (x : Syntax) : MacroM Term :=
+  if x.getId.components.length > 1 then `(c_path% $(⟨x⟩)) else pure ⟨x⟩
+
 meta partial def unparen (e : Syntax) : Syntax := if e.isOfKind ``eParen then unparen e[1] else e
 
 /-- The variable a path of members, subscripts and dereferences starts from. -/
@@ -1450,7 +1528,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     -- `(x) - y` parses as a cast of `-y` to `x`, which is right only if `x` names a type.
     let t := raw[1]
     if t.isOfKind ``tyName && (scalarName? ⟨t⟩).isNone && raw[3].isOfKind ``eNeg then
-      let lhs : Term := ⟨t[0]⟩
+      let lhs ← varTerm t[0]
       let difference ← transBinary "-" lhs (← transExpr ⟨raw[3][1]⟩)
       `(c_first% $cast $difference)
     else
@@ -1466,7 +1544,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   | ``eCompl => withRef raw `(c_arith% "~" $(← transExpr ⟨raw[1]⟩))
   | ``eCond =>
     let (c, a, b) := (← transCond ⟨raw[0]⟩, ← transExpr ⟨raw[2]⟩, ← transExpr ⟨raw[4]⟩)
-    `(if $c then $a else $b)
+    withRef raw `(c_cond% ($c) $a $b)
   | _ =>
     if let some op := binaryOp? e then
       let (a, b) := (⟨raw[0]⟩, ⟨raw[2]⟩)
@@ -1484,7 +1562,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
       if (op == "*" || op == "/" || op == "%") && l.isOfKind ``eCast && l[1].isOfKind ``tyName &&
           (scalarName? ⟨l[1]⟩).isNone && l[3].isOfKind ``eNeg then
         let cast ← `((CCast.cast $(← transExpr ⟨l[3]⟩) : $(← transType ⟨l[1]⟩)))
-        let x : Term := ⟨l[1][0]⟩
+        let x ← varTerm l[1][0]
         let asCast ← transBinary op cast (← transExpr b)
         let asDifference ← transBinary "-" x (← transBinary op (← transExpr ⟨l[3][1]⟩) (← transExpr b))
         return ← `(c_first% $asCast $asDifference)
@@ -1596,7 +1674,9 @@ meta def compoundOp (op : String) (a b : Term) : MacroM Term :=
 struct being assigned does not keep a second reference to it while it is updated. -/
 meta def transAssignTerm (lv : TSyntax `cexpr) (rhs : Term) (g : Term → Term → MacroM Term) :
     MacroM (Array (TSyntax `doElem)) := do
-  if isPlainVar lv then
+  -- A constant reads nothing. Bound first, it would take the type of where it is used, the
+  -- member's, before `g` computes with it, where C computes with its own.
+  if isPlainVar lv || isConstTerm rhs then
     return #[← transUpdate lv (g · rhs)]
   let v ← `(rhs)
   return #[← `(doElem| let $(⟨v⟩):ident := $rhs), ← transUpdate lv (g · v)]

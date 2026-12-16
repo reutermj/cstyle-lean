@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Compares the core's answers with GCC's on random C functions.
+
+  docs/compilers/fuzz.py SEED COUNT [--keep DIR]
+
+Run from the repository root, after `lake build`. Writes COUNT random functions, each returning one
+expression or storing them to a narrow variable or a bit field, as a C file and a Lean file;
+compiles the C with GCC (-fwrapv, so signed overflow wraps as in the core) and elaborates the Lean
+with `lake env lean`; and compares each function's results on four inputs. A function the core
+rejects is counted, not compared: rejecting is allowed, a different answer is not.
+
+The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
+literals, no floating value converted to an integer.
+"""
+import argparse
+import collections
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+
+INTS = {
+    'uint8_t': (0, 255), 'int8_t': (-128, 127), 'uint16_t': (0, 65535), 'int16_t': (-32768, 32767),
+    'uint32_t': (0, 2**32 - 1), 'int32_t': (-2**31 + 1, 2**31 - 1), 'uint64_t': (0, 2**64 - 1),
+    'int64_t': (-2**63 + 1, 2**63 - 1),
+}
+FAMILIES = [
+    ['uint8_t'], ['int8_t'], ['uint8_t', 'int8_t'], ['int16_t', 'uint16_t'], ['uint8_t', 'uint32_t'],
+    ['int32_t', 'uint8_t'], ['int64_t', 'int32_t'], ['uint64_t', 'uint32_t'], ['uint8_t', 'uint16_t'],
+    list(INTS),
+]
+# Bit fields: member, type, width.
+FIELDS = [('a', 'uint32_t', 3), ('b', 'uint64_t', 5), ('c', 'int32_t', 4), ('d', 'uint8_t', 2),
+          ('e', 'uint16_t', 12)]
+BITS_STRUCT = 'struct BF { ' + ' '.join(f'{t} {m} : {w};' for m, t, w in FIELDS) + ' };\n'
+FLOAT_LITS = ['0.5', '2.5', '1.0', '0.25', '3.0', '0.1', '0.5f', '1.5f']
+FLOAT_ARGS = ['0.5', '-3.25', '100.0', '0.1', '7.0', '-0.0', '1e10', '2.5']
+
+
+def int_lit():
+  r = random.random()
+  if r < .6:
+    return str(random.choice([0, 1, 2, 3, 7, 8, 15, 100, 127, 128, 200, 255, 256, 300, 1000, 65535,
+                              65536]))
+  if r < .8:
+    return random.choice(['0xff', '0x80', '0xFFFF', '0xFFFFFFFF', '0x80000000', '0x7FFFFFFF'])
+  if r < .9:
+    return random.choice(['1u', '255u', '3u', '1ull', '7ll'])
+  return '(-%s)' % random.choice(['1', '2', '100', '129', '40000', '0x80000000'])
+
+
+def int_expr(d, vs):
+  """An integer expression over the variables `vs`."""
+  if d == 0 or random.random() < .15:
+    return random.choice(vs) if random.random() < .65 else int_lit()
+  r = random.random()
+  sub = lambda: int_expr(d - 1, vs)
+  if r < .5:
+    return f'({sub()} {random.choice(["+", "-", "*", "&", "|", "^"])} {sub()})'
+  if r < .62:
+    return f'({sub()} {random.choice(["<<", ">>"])} {random.choice("01234567")})'
+  if r < .72:
+    return f'({sub()} {random.choice("/%")} {random.choice([2, 3, 7, 10, 256])})'
+  if r < .82:
+    return f'({random.choice("-~")}{sub()})'
+  if r < .9:
+    return f'(({random.choice(list(INTS))}){sub()})'
+  return f'(({sub()} {random.choice(["<", ">", "==", "<=", "!="])} {sub()}) ? {sub()} : {sub()})'
+
+
+def float_expr(d, fvs, ivs):
+  """A floating expression over the floating variables `fvs` and integer ones `ivs`."""
+  if d == 0 or random.random() < .15:
+    r = random.random()
+    if r < .45 and fvs:
+      return random.choice(fvs)
+    if r < .7:
+      return random.choice(FLOAT_LITS)
+    return int_expr(1, ivs)
+  r = random.random()
+  sub = lambda: float_expr(d - 1, fvs, ivs)
+  if r < .6:
+    return f'({sub()} {random.choice("+-*")} {sub()})'
+  if r < .7:
+    return f'({sub()} / {random.choice(["2", "4.0", "0.5", "3"])})'
+  if r < .8:
+    return f'(-{sub()})'
+  if r < .9:
+    return f'(({random.choice(["double", "float"])}){sub()})'
+  return f'(({sub()} {random.choice(["<", ">", "==", "!="])} {sub()}) ? {sub()} : {sub()})'
+
+
+def rand_int(t):
+  lo, hi = INTS[t]
+  return random.choice([lo, hi, random.randint(lo, hi), random.randint(0, 9), hi // 2 + 1])
+
+
+def function(i):
+  """A random function: (return type, name, [(param type, name)], body, [argument lists], kind)."""
+  kind = random.choice(['expr', 'expr', 'expr', 'bool', 'bits', 'float', 'store', 'bitstore'])
+  fam = random.choice(FAMILIES)
+  ts = [random.choice(fam) for _ in range(random.choice([1, 2, 2, 3]))]
+  params = list(zip(ts, 'xyz'))
+  vs = [v for _, v in params]
+  depth = lambda: random.choice([1, 2, 2, 3])
+  if kind in ('expr', 'bool'):
+    rt = random.choice(fam + ['int32_t', 'int64_t']) if kind == 'expr' else 'bool'
+    e = int_expr(depth(), vs)
+    if kind == 'bool':
+      e = f'{e} {random.choice(["<", ">", "==", "!="])} {int_expr(1, vs)}'
+    body = f'return {e};'
+  elif kind == 'bits':
+    params = [(t, f'p{m}') for m, t, _ in FIELDS] + params[:1]
+    fvs = [f's.{m}' for m, _, _ in FIELDS] + [f'(s.{m})' for m, _, _ in FIELDS] + vs[:1]
+    rt = random.choice(['int32_t', 'int64_t', 'uint32_t', 'bool'])
+    e = int_expr(depth(), fvs)
+    if rt == 'bool':
+      e = f'{e} {random.choice(["<", ">", "==", "!="])} {int_expr(1, fvs)}'
+    init = ', '.join(f'p{m}' for m, _, _ in FIELDS)
+    body = f'struct BF s = {{ {init} }}; return {e};'
+  elif kind == 'float':
+    params = [('double', 'u'), ('float', 'w')] + params[:2]
+    rt = 'double'
+    body = f'return {float_expr(depth(), ["u", "w"], vs[:2])};'
+  elif kind == 'store':
+    rt = random.choice(['uint8_t', 'int8_t', 'uint16_t', 'int16_t'])
+    op = random.choice(['+=', '-=', '*=', '&=', '|=', '^=', '<<=', '>>=', '/=', '%=', '='])
+    rhs = (str(random.choice([1, 3, 7, 9])) if op in ('<<=', '>>=', '/=', '%=') else
+           int_expr(depth(), vs) if op not in ('+=', '-=', '*=', '=') or random.random() < .7 else
+           random.choice(['1.0 / 2.0', f'{random.choice(vs)} * {random.choice(["(1.0 / 2.0)", "0.5"])}']))
+    body = f'{rt} r = {int_expr(depth(), vs)}; r {op} {rhs}; return r;'
+  else:
+    m, rt, _ = random.choice(FIELDS)
+    op = random.choice(['+=', '-=', '*=', '&=', '|=', '^=', '<<=', '='])
+    rhs = (str(random.choice([1, 3, 7])) if op == '<<=' else
+           int_expr(depth(), vs + [f's.{m}']) if op not in ('+=', '-=', '*=', '=') or random.random() < .7
+           else '1.0 / 2.0')
+    params = [(t, f'p{n}') for n, t, _ in FIELDS] + params
+    init = ', '.join(f'p{n}' for n, _, _ in FIELDS)
+    body = f'struct BF s = {{ {init} }}; s.{m} {op} {rhs}; return s.{m};'
+  args = []
+  for _ in range(4):
+    args.append([random.choice(FLOAT_ARGS) if t in ('double', 'float') else rand_int(t)
+                 for t, _ in params])
+  return rt, f'f{i}', params, body, args, kind
+
+
+def c_arg(t, v):
+  if t == 'float':
+    return f'{v}f'
+  if t == 'double':
+    return v
+  return f'{v}ull' if v >= 2**63 else f'({v}ll)'
+
+
+def lean_arg(t, v):
+  if t in ('float', 'double'):
+    return f'({v} : {"Float32" if t == "float" else "Float"})'
+  return f'({v})'
+
+
+def main():
+  ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  ap.add_argument('seed', type=int)
+  ap.add_argument('count', type=int)
+  ap.add_argument('--keep', help='write the C and Lean files here, and keep them')
+  args = ap.parse_args()
+  random.seed(args.seed)
+  out = args.keep or tempfile.mkdtemp(prefix='cstyle-fuzz-')
+  os.makedirs(out, exist_ok=True)
+  fs = [function(i) for i in range(args.count)]
+
+  c = '#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <string.h>\n' + BITS_STRUCT
+  lean = 'module\npublic import CStyle\nmeta import CStyle\nset_option linter.all false\n' + BITS_STRUCT
+  line_of = {}
+  for rt, name, params, body, _, _ in fs:
+    sig = f'{rt} {name}({", ".join(f"{t} {v}" for t, v in params)}) {{ {body} }}\n'
+    c += sig
+    lean += sig
+    line_of[lean.count('\n')] = int(name[1:])
+  c += 'int main(void) {\n  uint64_t bits;\n'
+  for i, (rt, name, params, _, argss, _) in enumerate(fs):
+    c += f'  printf("R {i}");\n'
+    for a in argss:
+      call = f'{name}({", ".join(c_arg(t, v) for (t, _), v in zip(params, a))})'
+      if rt == 'double':
+        c += f'  {{ double d = {call}; memcpy(&bits, &d, 8); printf(" %llu", (unsigned long long)bits); }}\n'
+      elif rt.startswith('u'):
+        c += f'  printf(" %llu", (unsigned long long){call});\n'
+      else:
+        c += f'  printf(" %lld", (long long){call});\n'
+    c += '  puts("");\n'
+  c += '}\n'
+  for i, (rt, name, params, _, argss, _) in enumerate(fs):
+    calls = []
+    for a in argss:
+      call = f'({name} {" ".join(lean_arg(t, v) for (t, _), v in zip(params, a))})'
+      calls.append(f'(if {call} then "1" else "0")' if rt == 'bool' else
+                   f'toString {call}.toBits' if rt == 'double' else f'toString {call}')
+    lean += f'#eval "R {i} " ++ " ".intercalate [{", ".join(calls)}]\n'
+
+  cpath, lpath, exe = (os.path.join(out, f'fuzz{args.seed}{x}') for x in ('.c', '.lean', ''))
+  open(cpath, 'w').write(c)
+  open(lpath, 'w').write(lean)
+  r = subprocess.run(['gcc', '-std=c2x', '-w', '-O0', '-fwrapv', cpath, '-o', exe],
+                     capture_output=True, text=True)
+  if r.returncode:
+    sys.exit(r.stderr[:2000])
+  gcc = {int(m[1]): m[2].split() for m in re.finditer(r'^R (\d+)(.*)$',
+         subprocess.run([exe], capture_output=True, text=True).stdout, re.M)}
+  o = subprocess.run(['lake', 'env', 'lean', '-DmaxErrors=1000000', lpath], capture_output=True,
+                     text=True).stdout
+  rejected = {}
+  for m in re.finditer(r'^\S*\.lean:(\d+):\d+: error\S*: (.*)$', o, re.M):
+    if int(m[1]) in line_of:
+      rejected.setdefault(line_of[int(m[1])], m[2])
+  core = {int(m[1]): m[2].split() for m in re.finditer(r'"R (\d+)((?: [^ "]+)*)"', o)}
+  if not core:
+    sys.exit('no results from Lean; does `lake build` pass?\n' + o[:2000])
+
+  same = differ = 0
+  for i, f in enumerate(fs):
+    if i in rejected:
+      continue
+    if i not in core:
+      print('NO RESULT', f[:4])
+      differ += 1
+    elif core[i] != gcc[i]:
+      differ += 1
+      print('DIFF', f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}',
+            f[4], 'gcc', gcc[i], 'core', core[i])
+    else:
+      same += 1
+  print(f'seed {args.seed}: {same} same, {differ} differ, {len(rejected)} rejected')
+  kinds = collections.Counter(f[5] for f in fs)
+  kept = collections.Counter(f[5] for i, f in enumerate(fs) if i not in rejected)
+  print('  compared by kind: ' + ', '.join(f'{k} {kept[k]}/{kinds[k]}' for k in sorted(kinds)))
+  reasons = collections.Counter(re.sub(r'`[^`]*`', '_', e)[:100] for e in rejected.values())
+  for reason, n in reasons.most_common(6):
+    print(f'  {n:5} {reason}')
+  sys.exit(1 if differ else 0)
+
+
+if __name__ == '__main__':
+  main()
