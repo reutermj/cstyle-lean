@@ -914,11 +914,13 @@ open Lean Elab Term Meta in
     if unary then leanUnary op ts[0]! else leanBinary op ts[0]! ts[1]!
   let (expected?, target?) ← storeTarget expected?
   -- `-1.5` where a `float` is expected: rounding commutes with negation, so negating the literal
-  -- at the expected type gives C's value, as a constant.
+  -- at the expected type gives C's value, as a constant. So does wrapping, for a signed literal.
+  -- Not for an unsigned one: `-(0x80000000)` is an `unsigned int`, 2147483648 in any wider type.
   if unary && op == "-" then
     if let some leaf := litLeaf? args[0]! then
       if let some t := target? then
-        return ← elabTermEnsuringType (← `(-$(⟨leaf⟩))) t.ty
+        if (litTy leaf).toOption.all (fun lt => lt.float || lt.signed) then
+          return ← elabTermEnsuringType (← `(-$(⟨leaf⟩))) t.ty
   if let some t := target? then
     if !t.float && t.bits < 32 then
       let lowBits := if unary then op == "-" || op == "~"
