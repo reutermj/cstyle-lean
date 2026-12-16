@@ -339,7 +339,9 @@ list, is the function's own, and the call moves it. A pointer member or element 
 `bump(n->next)`, `bump(buckets[h])`, is written back too: it is taken out of its struct or array for
 the call, so the callee writes it in place. A call that writes back may be part of an expression,
 `if (!bump(p))`, `if (take(&a) && take(&b))`, `while (take(&a))`, running when C would run it,
-except in a branch of `?:`.
+except in a branch of `?:`. Since each argument is its own value, two that reach one object,
+`f(&x, &x)`, `f(&s, &s.x)` or `&g` for a `static` variable `g` that `f` also uses, are an error
+where `f` writes through either.
 
 **Out-parameters.** A `T **p` parameter is a reference to the caller's pointer, as C APIs return
 the objects they make: `int claim(Core **out)` called `claim(&c)`. The function reads it as `*p`,

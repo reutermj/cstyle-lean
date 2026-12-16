@@ -107,7 +107,7 @@ names a type, as in C.
 | `(struct T){ .x = 1 }`, `{ .x = 1 }` in context | The struct, unnamed members zero | Same |
 | Comma operator, unary `+`, `_Generic`, `alignof` | Not accepted | Restriction |
 | `==`, `!=` on structs | **Compared member by member** | **Bug**: C rejects comparing structs |
-| `f(&x, &x)`, `g(xs, xs)`: one object passed to two pointer or array parameters | **Two separate copies** | **Bug**: in C a write through one is seen through the other |
+| `f(&x, &x)`, `g(xs, xs)`, `f(&s, &s.x)`: one object reached by two pointer or array arguments | One object | Same where `f` writes through neither. Where it writes through either, an error: restriction, since each is passed as its own value. Elements at two different literal indices, `&xs[0]` and `&xs[1]`, are two objects; at an index that is not a literal they may be one |
 
 ## Conversions
 
@@ -175,16 +175,16 @@ is a heap object or `NULL`, freed when its last reference goes. In summary:
 
 - **Restrictions.** No pointer arithmetic; pointers compare only with `NULL`, except handles; no
   `free` or `realloc`; `&` only on a call's argument; `T **` only as a parameter; assigning a
-  pointer moves it, and using the moved-from variable is an error.
+  pointer moves it, and using the moved-from variable is an error; two arguments of a call that
+  reach one object, `f(&x, &x)` or a `static` variable `g` passed as `&g` to a function that also
+  uses `g`, where the function writes through either.
 - **Same.** `malloc`/`calloc` of a `T` or of `n` of them, `p->x`, `*p`, `p[i]`, `p == NULL`, writes
   through a `T *p` or `T a[]` parameter seen by the caller, out-parameters `T **out`.
 - **Choices.** `malloc` returns zeroed memory (reading uninitialized memory is undefined in C) and
   never `NULL` (allocation failure aborts). A handle is an integer identity with `NULL` as 0.
 - **Choices** where C is undefined: a read through `NULL` gives zero and a write does nothing.
 - **Known differences**, bugs listed below: a `const T *` view is a snapshot, so a write to the
-  object after the view was taken is not seen through it; one object passed to two pointer
-  parameters of a call, or a `static` variable passed as `&g` to a function that also uses `g`, is
-  two copies.
+  object after the view was taken is not seen through it.
 
 ## Choices
 
@@ -298,8 +298,6 @@ fixed separately; `Conformance.lean` gains a test as each is fixed.
 |---|---|---|
 | `return 010;` | 10 | 8: octal |
 | `'\xff'`, `"\xff"` | 255; two bytes, `c3 bf` | -1 where `char` is signed; one byte, `ff` |
-| `f(&x, &x)` where `f` writes `*b` and reads `*a` | `*a` is the old value | `*a` is the new value |
-| `static int32_t g;` and `r(&g)`, where `r` does `g = 5; return *p;` | 0: `p` and `g` are two copies | 5: one variable |
 | `const struct P *v = p; p->x = 5;` then `v->x` | The old value: the view is a snapshot | 5 |
 | `struct P p, q; p == q` | Compares members | Error |
 | `int a[2], b[2]; a = b;` | Copies | Error |
