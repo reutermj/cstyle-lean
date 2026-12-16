@@ -704,7 +704,12 @@ meta partial def intLiteralsOnly (s : Syntax) : Bool :=
 meta def withOpFacts (op : Term) : Term :=
   let s := op.raw
   let bit (b : Bool) := if b then 1 else 0
-  let n := bit (isConstTerm s) + 2 * bit (intLiteralsOnly s) + 4 * bit (hasFloatLeaf s)
+  -- `isConstTerm s`, `intLiteralsOnly s` and `hasFloatLeaf s`, from the operands'.
+  let operands := if s.isOfKind ``cCond then #[s[2], s[3]]
+    else if s[3].getNumArgs == 0 then #[s[2]] else #[s[2], s[3][0]]
+  let all := if s.isOfKind ``cCond then operands.push s[1] else operands
+  let n := bit (operands.all isConstTerm) + 2 * bit (all.all intLiteralsOnly) +
+    4 * bit (all.any hasFloatLeaf)
   ⟨s.setArg 4 (mkNullNode #[mkAtom "c_facts%", Syntax.mkNumLit (toString n)])⟩
 
 open Lean Elab Term Meta in
