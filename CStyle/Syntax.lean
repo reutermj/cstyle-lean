@@ -762,6 +762,24 @@ meta def narrowAt? (t : ArithTy) (args : Array Term) (build : Array Term → Mac
       some <$> elabTermEnsuringType (← liftMacroM (build es)) t.ty
   catch _ => saved.restore; return none
 
+/-- Whether `s`, a constant of `int` literals elaborated where its type is a metavariable and
+elaboration may postpone, keeps that type unknown: its literals and operators wait for the type.
+A `c_cond%` in it has constant arms of `int` literals too, so it elaborates as an `if`. -/
+meta partial def waitsForType (s : Syntax) : Bool :=
+  if s.isOfKind ``cIntLit || s.isOfKind numLitKind || s.isOfKind ``cArith then true
+  else match s.getKind with
+    | ``Lean.Parser.Term.paren => waitsForType s[1]
+    | ``cCond => waitsForType s[2] && waitsForType s[3]
+    | ``termIfThenElse => waitsForType s[3] && waitsForType s[5]
+    | _ => false
+
+/-- Whether `s`, elaborated with no expected type where elaboration may postpone, has a type that
+is still a metavariable: `ok ? 1 : 0`. -/
+meta partial def untypedConst (s : Syntax) : Bool :=
+  if s.isOfKind ``Lean.Parser.Term.paren then untypedConst s[1]
+  else s.isOfKind ``cCond && #[s[2], s[3]].all fun a =>
+    isConstTerm a && intLiteralsOnly a && waitsForType a
+
 open Lean Elab Term Meta in
 /-- The operands, elaborated, or `none` where one is not arithmetic (a `bool`, a handle, a
 struct), with the state before them restored. An operand whose type nothing fixes, such as
@@ -769,9 +787,15 @@ struct), with the state before them restored. An operand whose type nothing fixe
 other operand's type, or `int`, as the literals would. -/
 meta def elabOperands (args : Array Term) : TermElabM (Option (Array ArithOperand)) := do
   let before ← saveState
+  let mayPostpone := (← read).mayPostpone
   let mut elabs : Array (Option Expr) := #[]
+  let mut skipped := false
   for a in args do
     if (litLeaf? a).isSome then elabs := elabs.push none; continue
+    -- An operand that comes out untyped postpones the operator below, which restores the state
+    -- and elaborates it again: elaborating it now would be wasted, and nested, it multiplies.
+    if mayPostpone && untypedConst a then
+      skipped := true; elabs := elabs.push none; continue
     let e ← elabTerm a none
     if (← instantiateMVars (← inferType e)).hasExprMVar then
       synthesizeSyntheticMVars (postpone := .yes)
@@ -788,7 +812,7 @@ meta def elabOperands (args : Array Term) : TermElabM (Option (Array ArithOperan
       else
         before.restore
         return none
-  if anyUntyped && (← read).mayPostpone then
+  if (anyUntyped || skipped) && mayPostpone then
     before.restore
     tryPostpone
   let mut ops : Array ArithOperand := #[]
