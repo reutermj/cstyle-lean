@@ -2434,6 +2434,13 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
   -- path into a nested struct reads it, updates it and writes it back.
   if let some (_, layout) ← layoutOf? base then
     if let [.field f] := steps then
+      -- A bit field's new value is elaborated knowing the width it is stored to: C narrows an
+      -- `int` result to a bit field narrower than `int` as to a narrower type (see `c_arith%`).
+      if let some m := layout.members.find? (·.name == f.getId.eraseMacroScopes.toString) then
+        if m.isBitField then
+          let α ← inferType (← elabTerm (← `($s |>.$f:ident)) none)
+          let g ← exprToSyntax (← elabTermEnsuringType g (← mkArrow α (bitFieldRead m α)))
+          return ← elabTermEnsuringType (← `($s |>.$(modifyName f):ident $g)) ty
       return ← elabTermEnsuringType (← `($s |>.$(modifyName f):ident $g)) ty
     let (part, rest, mk) ← match steps with
       -- A typed struct's array member is a fixed array, updated through `modify_f` like any.

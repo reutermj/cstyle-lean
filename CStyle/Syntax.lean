@@ -363,7 +363,7 @@ meta def ArithTy.int : ArithTy := { ty := mkConst ``int32_t, name := ``Int32, si
 
 /-- `ty` as an arithmetic type, if it is one. -/
 meta def arithTy? (ty : Expr) : MetaM (Option ArithTy) := do
-  let ty ← instantiateMVars ty
+  let ty := (← instantiateMVars ty).consumeMData
   let some name := (← Lean.Meta.whnfR ty).constName? | return none
   let mk (float signed : Bool) (bits : Nat) : Option ArithTy := some { ty, name, float, signed, bits }
   return match name with
@@ -515,10 +515,18 @@ open Lean Elab Term Meta in
   let some op := stx[1].isStrLit? | throwUnsupportedSyntax
   let args : Array Term := #[⟨stx[2]⟩] ++ (if stx[3].getNumArgs == 0 then #[] else #[⟨stx[3][0]⟩])
   let unary := args.size == 1
+  -- A bit field narrower than `int` is stored to as a type of its width would be.
+  let width? := match expected? with
+    | some (.mdata d _) => match d.find bitFieldKey with
+      | some (.ofNat w) => some w
+      | _ => none
+    | _ => none
   -- No expected type is no conversion: the result has C's type.
   let expected? ← if expected?.isSome then tryPostponeIfHasMVars? expected? else pure none
   let target? ← match expected? with
-    | some t => arithTy? t
+    | some t => pure <| (← arithTy? t).map fun t => match width? with
+      | some w => { t with bits := w }
+      | none => t
     | none => pure none
   -- `-1.5` where a `float` is expected: rounding commutes with negation, so negating the literal
   -- at the expected type gives C's value, as a constant.
