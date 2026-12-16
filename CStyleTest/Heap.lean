@@ -146,7 +146,9 @@ void raw() {
 }
 
 /-! Moves: a pointer assigned, kept by a call or returned is moved, and cannot be used until it is
-assigned again. A `const` view copies nothing. -/
+assigned again. A `const` view copies nothing, and is read only where a write since would not be
+missed: `list->next = NULL` leaves `v->value` alone, and after `keep`, which may write `list`, `v`
+is taken again. -/
 
 Node *keep(Node *n) {
   return n;
@@ -158,14 +160,16 @@ i32 views() {
   i32 first = v->value;
   Node *rest = list->next;
   list->next = NULL;
+  i32 still = v->value;
   list = keep(list);
   list->next = rest;
-  return first + total(list) + v->value;
+  v = list;
+  return first + still + total(list) + v->value;
 }
 
-#guard views == 2 + 3 + 2
+#guard views == 2 + 2 + 3 + 2
 
-/-- error: `a->value` cannot be used here: `a` was moved at line 172. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
+/-- error: `a->value` cannot be used here: `a` was moved at line 176. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
 #guard_msgs in
 i32 copied() {
   Node *a = push(NULL, 1);
@@ -174,7 +178,7 @@ i32 copied() {
   return a->value;
 }
 
-/-- error: `a->value` cannot be used here: `a` was moved at line 181. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
+/-- error: `a->value` cannot be used here: `a` was moved at line 185. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
 #guard_msgs in
 i32 kept() {
   Node *a = push(NULL, 1);
@@ -182,7 +186,7 @@ i32 kept() {
   return a->value;
 }
 
-/-- error: `list` cannot be used here: `list->next`, part of it, was moved at line 189. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
+/-- error: `list` cannot be used here: `list->next`, part of it, was moved at line 193. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
 #guard_msgs in
 i32 partly() {
   Node *list = push(push(NULL, 1), 2);
@@ -190,7 +194,7 @@ i32 partly() {
   return total(list) + rest->value;
 }
 
-/-- error: `list->value` cannot be used here: `list` was moved at line 197. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
+/-- error: `list->value` cannot be used here: `list` was moved at line 201. Assign it a new value first, or copy from it into a `const` view instead of moving it -/
 #guard_msgs in
 i32 cursor() {
   Node *list = push(push(NULL, 1), 2);

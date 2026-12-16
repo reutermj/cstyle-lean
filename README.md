@@ -351,8 +351,9 @@ records the parameters it keeps (`f.cConsumes`), so passing a pointer to one tha
 moves nothing.
 
 **`const` views.** `const T *v = p` copies nothing and moves nothing, and nothing can be written
-through it: it is how a loop walks a structure. A view is a snapshot: a write to the object it was
-copied from after the copy is not seen through it.
+through it: it is how a loop walks a structure. A view is a copy, so reading it after the object it
+points to was written, where C's view would see the write, is an error: take the view again after
+the write.
 
 **References.** A `T *p` parameter used only through `p->x`, `*p` and `p[i]` takes the value
 itself, and one written through is a reference: the function returns it with its result, as

@@ -37,7 +37,7 @@ In Rust's terms:
 |---|---|
 | `Box<T>`: an owned pointer; assigning it moves it | `T *` |
 | `Rc<T>` with `Rc::make_mut`: shared, cloned on write unless unique | every Lean value; how `T *` is stored |
-| `&T`: a shared read-only borrow, checked with lifetimes | `const T *`: a read-only snapshot, nothing to check |
+| `&T`: a shared read-only borrow, checked with lifetimes | `const T *`: a read-only copy, read only where no write since would be missed |
 | `&mut T`: an exclusive borrow, checked with lifetimes | references (`T *p` parameters written through), which cannot escape a call, so need no lifetimes |
 | `#[repr(C)]` with generated drop code | C layout, with each pointer member's count kept by the compiler (see "Layout") |
 | An `Rc` allocation: counts, then `T` | Lean's 8-byte object header, then `T`'s C layout |
@@ -126,10 +126,15 @@ dataflow over one function's structured statements, with no lifetimes.
 `const T *p` is a read-only view. A view can be copied freely, cannot be written through, and
 does not move what it was copied from. This is how a loop walks a structure, like `p` in `sum`.
 
-A view is a snapshot. If the object it was copied from is written while the view is in use, the
-view still sees the old value; in C it would see the new one. Code that mutates a structure
-while reading it through another pointer is rare. A precise check needs liveness tracking, and
-waits until real code needs it.
+A view is a copy: if the object it was copied from is written after, the view still holds the old
+value, where C's would see the new one. So the move check also follows where each view points,
+the path it was taken from (`list`, `list->next`), through other views and moves, and reading the
+part of a view that a write has changed since is an error naming the write: take the view again
+after it. A write `p->x = v` changes `x` of what views of `p` point to, so `v->y` can still be
+read; `*p = s`, `p[i] = v`, or a call that writes through or keeps `p`, changes everything the
+views reach from `p`. Joined at branches and iterated over loops, a write at the end of a loop's
+body reaches a read at its start. A cursor, `c = c->next`, may point to any object below where it
+started, so any write there outdates it.
 
 ### References
 
