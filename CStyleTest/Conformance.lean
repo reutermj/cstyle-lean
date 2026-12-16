@@ -439,22 +439,28 @@ bool high_char_compare(char c) {
 #guard high_char_compare (-1)
 
 int8_t high_string(void) {
-  char s[] = "\xff\x80a";
+  char s[] = "\xff\x80g";
   return s[0];
 }
 #guard high_string == -1
 
 int8_t high_string_next(void) {
-  char s[] = "\xffA";
+  char s[] = "\xffg";
   return s[1] + s[2];
 }
-#guard high_string_next == 65 + 0
+#guard high_string_next == 103 + 0
 
 uint8_t high_string_unsigned(void) {
   uint8_t s[] = "\xff";
   return s[0];
 }
 #guard high_string_unsigned == 255
+
+int32_t split_hex_escape(void) {
+  char s[] = "\x41\x34g";
+  return s[0] + s[1] + s[2] + s[3];
+}
+#guard split_hex_escape == 0x41 + 0x34 + 103 + 0
 
 -- Other characters are stored as UTF-8, in a string and through `\u`.
 int32_t utf8_string(void) {
@@ -859,6 +865,21 @@ int32_t wide_char(void) {
 #guard_msgs in
 int32_t wide_char_escape(void) {
   return '\u00e9';
+}
+
+-- C reads every hex digit after `\x`, so `"\x414"` is one escape, where Lean reads `\x41` and `4`.
+/-- error: C reads every hex digit after `\x` as part of the escape, so `\x414` is one escape, not `\x41` and `4`: write the next character as an escape too, `\x41\x34` -/
+#guard_msgs in
+int8_t long_hex_escape(void) {
+  char s[] = "\x414";
+  return s[0];
+}
+
+/-- error: C reads every hex digit after `\x` as part of the escape, so `\x41b` is one escape, not `\x41` and `b`: write the next character as an escape too, `\x41\x62` -/
+#guard_msgs in
+int8_t long_hex_escape_sized(void) {
+  char s[8] = "\x41bc";
+  return s[0];
 }
 
 /-- error: falling through to the next case is not supported; end the case with `break` -/
