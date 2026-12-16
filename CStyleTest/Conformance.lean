@@ -617,6 +617,38 @@ uint32_t array_parameter(void) {
 -- An array parameter is the caller's array.
 #guard array_parameter == 7 + 2 + 0
 
+int32_t sum_both(int32_t *a, int32_t *b) {
+  return *a + *b;
+}
+
+void bump_both(int32_t *a, int32_t *b) {
+  *a += 1;
+  *b += 10;
+}
+
+int32_t shared_arguments(void) {
+  int32_t x = 3;
+  int32_t xs[2] = { 1, 2 };
+  int32_t r = sum_both(&x, &x);
+  bump_both(&xs[0], &xs[1]);
+  return r + xs[0] + xs[1];
+}
+-- One object may be passed twice where nothing is written through it, and the elements at two
+-- literal indices are two objects.
+#guard shared_arguments == 6 + 2 + 12
+
+static int32_t counted = 4;
+
+static int32_t plus_counted(int32_t *p) {
+  return *p + counted;
+}
+
+static int32_t read_static_twice(void) {
+  return plus_counted(&counted);
+}
+-- A function may read a static variable that it is also passed a pointer to.
+#guard read_static_twice 4 == (8, 4)
+
 /-! ## Choices the core makes where C leaves one
 
 Implementation-defined in C, made as Clang and GCC make them on the supported targets. -/
@@ -876,4 +908,78 @@ uint32_t floating_bit_field(void) {
   struct small_bits s = { 5, 0 };
   s.a *= 1.0 / 2.0;
   return s.a;
+}
+
+-- Arguments passed by pointer are each passed as their own value, so two that reach the same
+-- object, where the callee writes through either, would not see each other's writes.
+int32_t write_b_read_a(int32_t *a, int32_t *b) {
+  *b = 2;
+  return *a;
+}
+
+/--
+error: `&x` is passed to `write_b_read_a` twice, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+-/
+#guard_msgs in
+int32_t same_variable_twice(void) {
+  int32_t x = 0;
+  return write_b_read_a(&x, &x);
+}
+
+void copy_first(int32_t a[], int32_t b[]) {
+  a[0] = b[1];
+}
+
+/--
+error: `xs` is passed to `copy_first` twice, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+-/
+#guard_msgs in
+void same_array_twice(void) {
+  int32_t xs[2] = { 1, 2 };
+  copy_first(xs, xs);
+}
+
+void set_x_from(struct point *p, int32_t *v) {
+  p->x = *v;
+}
+
+/--
+error: `&p.y` overlaps `&p`, both passed to `set_x_from`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+-/
+#guard_msgs in
+void struct_and_member(void) {
+  struct point p = { 1, 2 };
+  set_x_from(&p, &p.y);
+}
+
+-- An index that is not a literal may be the other one.
+/--
+error: `&xs[1]` overlaps `&xs[i]`, both passed to `write_b_read_a`, which writes through one of them: arguments passed by pointer must not overlap, since a write through one would not be seen through the other
+-/
+#guard_msgs in
+int32_t element_and_element(uint32_t i) {
+  int32_t xs[2] = { 1, 2 };
+  return write_b_read_a(&xs[i], &xs[1]);
+}
+
+-- A function takes the static variables it uses as arguments too, those its callees use included.
+static int32_t tally = 0;
+
+static int32_t set_tally_read_p(int32_t *p) {
+  tally = 5;
+  return *p;
+}
+
+static int32_t via_callee(int32_t *p) {
+  return set_tally_read_p(p);
+}
+
+/--
+error: `set_tally_read_p` uses the static variable `tally`, so it cannot also be passed a pointer to it where it writes either: the two would be separate, and a write through one would not be seen through the other
+---
+error: `via_callee` uses the static variable `tally`, so it cannot also be passed a pointer to it where it writes either: the two would be separate, and a write through one would not be seen through the other
+-/
+#guard_msgs in
+static int32_t static_and_pointer(void) {
+  return set_tally_read_p(&tally) + via_callee(&tally);
 }

@@ -1317,6 +1317,16 @@ meta def refTerm (refs : Array Nat) (j : Nat) (r : Term) : Lean.Elab.Term.TermEl
   let k := stx[2].isNatLit?.getD 0
   Lean.Elab.Term.elabTerm (if (← refsOf stx[1]).contains k then stx[4] else stx[3]) expected?
 
+/-- `c_alias% f j k "msg"`: `()`, for a call of `f` whose arguments `j` and `k` reach the same
+object, which is the error `msg`, where the literal is, if `f` writes through either. -/
+syntax (name := cAlias) "c_alias%" ident num num str : term
+
+@[term_elab cAlias] meta def elabCAlias : Lean.Elab.Term.TermElab := fun stx _ => do
+  let refs ← refsOf stx[1]
+  if [stx[2], stx[3]].any fun k => refs.contains (k.isNatLit?.getD 0) then
+    throwErrorAt stx[4] (stx[4].isStrLit?.getD "")
+  return .const ``Unit.unit []
+
 @[term_elab cRes] meta def elabCRes : Lean.Elab.Term.TermElab := fun stx expected? => do
   let r : Term := ⟨stx[2]⟩
   if (← refsOf stx[1]).isEmpty then Lean.Elab.Term.elabTerm r expected?
@@ -1917,6 +1927,70 @@ meta def stringArrayLength? (init : Option Syntax) : Option Nat := do
   let s ← i[0].isStrLit?
   return s.toUTF8.size + 1
 
+/-- The text of the tokens of `s`, without whitespace. -/
+meta partial def tokenText (s : Syntax) : String :=
+  match s with
+  | .ident _ _ n _ => n.toString
+  | .atom _ v => v
+  | .node _ _ args => args.foldl (· ++ tokenText ·) ""
+  | .missing => ""
+
+/-- The object an argument passed by reference reaches: its variable, and the members and elements
+on the way, `.m` or `[3]`, or `[?]` for an index that is not a literal. -/
+meta partial def argPath? (e : Syntax) : Option (Name × Array String) :=
+  let e := unparen e
+  match e.getKind with
+  | ``eVar =>
+    let x := e[0].getId
+    -- A hygienic name is one variable; `p.x.y` is the variable `p`, then members.
+    if x.hasMacroScopes then some (x, #[]) else
+    match x.components with
+    | root :: ms => some (root, ms.toArray.map (s!".{·}"))
+    | [] => none
+  | ``eMember | ``eArrow => (argPath? e[0]).map fun (x, s) => (x, s.push s!".{tokenText e[2]}")
+  | ``eIndex =>
+    let i := unparen e[2]
+    let step := if i.isOfKind ``eNum then s!"[{i[0].isNatLit?.getD 0}]" else "[?]"
+    (argPath? e[0]).map fun (x, s) => (x, s.push step)
+  | ``eDeref | ``eAddr => argPath? e[1]
+  | _ => none
+
+/-- Whether the objects at the paths `a` and `b` may overlap: one within the other, unless an
+element at a literal index differs. -/
+meta def pathsOverlap (a b : Name × Array String) : Bool :=
+  a.1 == b.1 && (a.2.zip b.2).all fun (s, t) => s == t || s == "[?]" || t == "[?]"
+
+/-- The checks, before a call of `f` with the arguments `args`, that `f` writes through no two that
+reach the same object: each is passed as its own value, so a write through one would not be seen
+through the other. `byRef` says which arguments are passed by reference. A static variable `f`
+uses is an argument too (`staticArgs`), at `f`'s own position. -/
+meta def aliasChecks (f : Ident) (args : Array Syntax) (byRef : Syntax → Bool) :
+    MacroM (Array (TSyntax `doElem)) := do
+  let paths := args.zipIdx.filterMap fun (a, k) =>
+    if byRef a then (argPath? a).map (a, k, ·) else none
+  let isStatic (a : Syntax) := a.isOfKind ``eVar && a[0].getPos?.isSome && a[0].getPos? == f.raw.getPos?
+  let text (a : Syntax) := tokenText (unparen a)
+  let mut checks := #[]
+  for h : i in [0:paths.size] do
+    for h' : j in [i + 1:paths.size] do
+      let (a, k, p) := paths[i]
+      let (b, l, q) := paths[j]
+      unless pathsOverlap p q do continue
+      let msg := if isStatic a then
+          s!"`{f.getId}` uses the static variable `{p.1}`, so it cannot also be passed a pointer to \
+            it where it writes either: the two would be separate, and a write through one would \
+            not be seen through the other"
+        else
+          let what := if text a == text b then s!"`{text b}` is passed to `{f.getId}` twice"
+            else s!"`{text b}` overlaps `{text a}`, both passed to `{f.getId}`"
+          s!"{what}, which writes through one of them: arguments passed by pointer must not \
+            overlap, since a write through one would not be seen through the other"
+      let lit : TSyntax `str := ⟨Syntax.mkStrLit msg (SourceInfo.fromRef b)⟩
+      let k := Syntax.mkNumLit (toString k)
+      let l := Syntax.mkNumLit (toString l)
+      checks := checks.push (← `(doElem| let _ : Unit := c_alias% $f $k $l $lit))
+  return checks
+
 /-- A call passing `&lvalue`s or arrays: the call, then the arguments written back, and its value.
 `none` for other expressions. -/
 meta def hoistCall? (ctx : Ctx) (e : Syntax) :
@@ -1954,6 +2028,7 @@ meta def hoistCall? (ctx : Ctx) (e : Syntax) :
       let v ← transExpr ⟨a⟩
       vals := vals.push (← `(c_arg% $f $kLit $v))
   let call ← if vals.isEmpty then pure (f : Term) else `($f $vals*)
+  pre := pre ++ (← aliasChecks f args fun a => a.isOfKind ``eAddr || isMember a || isRef a)
   let mut items := pre.push (← `(doElem| let $(⟨r⟩):ident := $call))
   for (k, lv) in taken do
     let kLit := Syntax.mkNumLit (toString k)
