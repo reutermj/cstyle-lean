@@ -60,9 +60,10 @@ syntax:max (name := eSci) scientific : cexpr
 /-- A literal with a suffix, `1u`, `10UL`, `1.5f`, has the suffix's type: `u` is `uint32_t`, `l`
 and `ll` are `int64_t`, `ul` and `ull` are `uint64_t`, `f` is `float`. -/
 syntax:max (name := eSuffixed) (num <|> scientific) noWs ident : cexpr
-/-- A character literal is its code, as in C. -/
+/-- A character constant is the value of its `char`, as in C: `'a'` is 97, `'\xff'` is -1. -/
 syntax:max (name := eChar) char : cexpr
-/-- A string literal is a `char` array: its UTF-8 bytes and a terminating zero. -/
+/-- A string literal is a `char` array: its bytes, a `\x` escape as one byte and any other
+character as UTF-8, and a terminating zero. -/
 syntax:max (name := eStr) str : cexpr
 syntax:max (name := eVar) cname : cexpr
 syntax:max (name := eParen) "(" cexpr ")" : cexpr
@@ -995,12 +996,53 @@ syntax (name := cCase) "c_case%" term:max term:max : term
           (← `(($s).tag == $(Syntax.mkNumLit (toString k)))) expected?
   Lean.Elab.Term.elabTerm (← `(c_arith% "==" $s $(⟨label⟩))) expected?
 
-/-- `c_str% "s"`: the array of the UTF-8 bytes of `s` and a zero, of the element type the context
-expects, `char` (`int8_t`) when it expects none. -/
+/-- The bytes a string literal stores, as in C: a `\x` escape is that one byte, and any other
+character its UTF-8 bytes. Lean's own decoding reads `\xff` as the character U+00FF, two bytes. -/
+meta partial def strLitBytes (stx : Syntax) : Option (List UInt8) := do
+  let raw ← stx.isLit? strLitKind
+  -- A raw string, `r"..."`, has no escapes.
+  if raw.startsWith "r" then return (← Syntax.decodeStrLit raw).toUTF8.toList
+  let hex (c : Char) : Option Nat :=
+    if c.isDigit then some (c.toNat - '0'.toNat)
+    else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+    else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+    else none
+  let utf8 (c : Char) := c.toString.toUTF8.toList
+  let rec go : List Char → Option (List UInt8)
+    | [] | ['"'] => some []
+    | '\\' :: 'x' :: h₁ :: h₂ :: cs => do
+      return (16 * (← hex h₁) + (← hex h₂)).toUInt8 :: (← go cs)
+    | '\\' :: 'u' :: h₁ :: h₂ :: h₃ :: h₄ :: cs => do
+      let n := 16 * (16 * (16 * (← hex h₁) + (← hex h₂)) + (← hex h₃)) + (← hex h₄)
+      return utf8 (Char.ofNat n) ++ (← go cs)
+    | '\\' :: c :: cs =>
+      if c.isWhitespace then go (cs.dropWhile Char.isWhitespace)  -- a string gap
+      else do
+        let e ← match c with
+          | 'n' => some '\n' | 't' => some '\t' | 'r' => some '\r'
+          | '\\' => some '\\' | '"' => some '"' | '\'' => some '\''
+          | _ => none
+        return utf8 e ++ (← go cs)
+    | c :: cs => return utf8 c ++ (← go cs)
+  go (raw.toList.drop 1)
+
+/-- The value of a character constant, as in C: its `char`, which is signed, so `'\xff'` is -1.
+A character outside one byte, such as `'é'`, is an error, as in Clang. -/
+meta def charLitValue (stx : Syntax) : MacroM Int := do
+  let some c := stx.isCharLit? | Macro.throwErrorAt stx "bad character literal"
+  let raw := (stx.isLit? charLitKind).getD ""
+  if raw.startsWith "'\\x" then
+    return if c.toNat < 128 then c.toNat else c.toNat - 256
+  if c.toNat < 128 then return c.toNat
+  Macro.throwErrorAt stx s!"the character constant {raw} does not fit a `char`, which holds one \
+    byte: write a character outside ASCII in a string literal"
+
+/-- `c_str% "s"`: the array of the bytes of `s` (see `strLitBytes`) and a zero, of the element type
+the context expects, `char` (`int8_t`) when it expects none. -/
 syntax (name := cStr) "c_str%" str : term
 
 @[term_elab cStr] meta def elabCStr : Lean.Elab.Term.TermElab := fun stx expected? => do
-  let some s := stx[1].isStrLit? | Lean.Elab.throwUnsupportedSyntax
+  let some bytes := strLitBytes stx[1] | Lean.Elab.throwUnsupportedSyntax
   Lean.Elab.Term.tryPostponeIfHasMVars? expected? |> discard
   let elem ← match expected? with
     | some e =>
@@ -1017,7 +1059,7 @@ syntax (name := cStr) "c_str%" str : term
           pure (← Lean.Elab.Term.exprToSyntax (← instantiateMVars α))
         else throwError "a string literal is a `char` array, but `{e}` is expected"
     | none => pure (← `(int8_t))
-  let bytes := s.toUTF8.toList.map (·.toNat) ++ [0]
+  let bytes := bytes.map (·.toNat) ++ [0]
   let lits : Array Term := bytes.toArray.map fun b => ⟨(Syntax.mkNumLit (toString b)).raw⟩
   Lean.Elab.Term.elabTerm (← `((#[$lits,*] : Array $elem))) expected?
 
@@ -1774,8 +1816,9 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
       else pure ⟨raw[0]⟩
     `(($lit : $(mkCIdentFrom raw[1] ty)))
   | ``eChar =>
-    let some c := raw[0].isCharLit? | Macro.throwErrorAt raw[0] "bad character literal"
-    return ⟨(Syntax.mkNumLit (toString c.toNat)).raw⟩
+    let v ← charLitValue raw[0]
+    if v < 0 then `(c_ilit% - $(Syntax.mkNumLit (toString (-v))):num)
+    else return ⟨(Syntax.mkNumLit (toString v)).raw⟩
   | ``eStr => `(c_str% $(⟨raw[0]⟩))
   | ``eParen => `(($(← transExpr ⟨raw[1]⟩)))
   | ``eCall =>
@@ -1989,12 +2032,11 @@ structure Ctx where
   /-- Local arrays of pointers, `T *xs[N]`: passing an element passes the pointer. -/
   ptrArrays : Array Name := #[]
 
-/-- The length of an array `T x[] = "..."`: the string's UTF-8 bytes and a zero. -/
+/-- The length of an array `T x[] = "..."`: the string's bytes and a zero. -/
 meta def stringArrayLength? (init : Option Syntax) : Option Nat := do
   let i ← init
   guard (i.isOfKind ``eStr)
-  let s ← i[0].isStrLit?
-  return s.toUTF8.size + 1
+  return (← strLitBytes i[0]).length + 1
 
 /-- A step of the path to the object an argument reaches. -/
 inductive PathStep where
