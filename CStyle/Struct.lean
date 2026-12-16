@@ -2364,6 +2364,11 @@ meta def isCArrayParam (e : Expr) : TermElabM Bool := do
   | some name => elabTermEnsuringType (← `($(mkIdent (name ++ `ofArray)) $(⟨stx[3]⟩))) expected?
   | none => elabTermEnsuringType stx[3] expected?
 
+/-- A read of member `m`: a bit field's records its width, which C's arithmetic promotes by (see
+`c_arith%`). -/
+meta def bitFieldRead (m : Member) (e : Expr) : Expr :=
+  if m.isBitField then .mdata (KVMap.empty.insert bitFieldKey (.ofNat m.bits)) e else e
+
 /-- `base` with the steps applied, as a C rvalue. -/
 meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr := do
   if steps.isEmpty then return base
@@ -2384,10 +2389,16 @@ meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr
     -- member of a typed struct, which is a field.
     if let .field f :: rest := steps then
       if rest.isEmpty || layout.isTyped then
-        return ← elabPathRead (← elabTerm (← `($s |>.$f:ident)) none) rest
+        let e ← elabTerm (← `($s |>.$f:ident)) none
+        if rest.isEmpty then
+          if let some m := layout.members.find? (·.name == f.getId.eraseMacroScopes.toString) then
+            return bitFieldRead m e
+        return ← elabPathRead e rest
     let (some place, rest) ← walk (← getEnv) layout steps
       | throwError "a struct can only be followed by `.member`"
-    return ← elabPathRead (← elabTerm (← readPlace s place) none) rest
+    let e ← elabTerm (← readPlace s place) none
+    if rest.isEmpty then return bitFieldRead place.member e
+    return ← elabPathRead e rest
   match steps with
   | .field f :: rest => elabPathRead (← elabTerm (← `($s |>.$f:ident)) none) rest
   | .index i :: rest =>
