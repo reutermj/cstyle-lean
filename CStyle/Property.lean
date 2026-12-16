@@ -1,7 +1,8 @@
 module
 
 public meta import Lean.Elab.Command
-public meta import Lean.Elab.Tactic
+public meta import Lean.Elab.Tactic.Basic
+public meta import Lean.Meta.Tactic.Simp.Main
 public import CStyle.Syntax
 
 /-!
