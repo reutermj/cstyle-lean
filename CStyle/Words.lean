@@ -52,6 +52,24 @@ instance [Words σ] : CStorage σ :=
   { readBits := getWordBits,
     writeBits := setWordBits }
 
+/-! What the compiler sees for `Words.get` and `Words.set`. The instance's methods are an `if` per
+word. At a literal word index, as for a scalar member, they fold to one word, so they must inline
+there. At an index the compiler does not know, as in `s.m[i]`, they compile to a branch per word,
+and `set`'s join points each carry the words chosen before it: code quadratic in the number of
+words, in every function that reads or writes an array element of a struct. So past `inlineWords`
+words, the compiled methods inline only at a literal index, and otherwise call one copy compiled
+with the storage. Up to it, they inline everywhere: the code is still small, and an element's
+access is faster inline than through a call.
+
+The compiler inlines an `inline_if_reduce` function only where the value it matches on is a
+constructor. `getAt` and `setAt` match on `i == i`, which folds to `true` exactly where `i` is a
+literal. Both arms are the instance's method: the `true` arm as its `if`s, which inline, and the
+`false` arm, never taken, through the instance, so that the two arms differ and the compiler keeps
+the match. -/
+
+/-- The most words whose `Words` methods the compiler inlines at any index. -/
+meta def inlineWords : Nat := 8
+
 /-- `words_storage n`: the structure `Words<n>` of `n` words and its `Words` instance. Under a
 compiler with `@[unboxed_struct]` the structure is a value, as a struct of the same bytes is in C,
 rather than a heap object. -/
@@ -60,7 +78,9 @@ syntax (name := wordsStorage) "words_storage" num : command
 @[command_elab wordsStorage] meta def elabWordsStorage : Lean.Elab.Command.CommandElab := fun stx => do
   let unboxed := Lean.isAttribute (← Lean.getEnv) `unboxed_struct
   for cmd in ← Lean.Elab.liftMacroM (wordsStorageCmds ⟨stx[1]⟩ unboxed) do
-    Lean.Elab.Command.elabCommand cmd
+    Lean.Elab.Command.withScope (fun sc => { sc with
+        opts := sc.opts.setBool `warn.classDefReducibility false }) do
+      Lean.Elab.Command.elabCommand cmd
 where
   wordsStorageCmds (n : Lean.TSyntax `num) (unboxed : Bool) :
       Lean.MacroM (Array (Lean.TSyntax `command)) := do
@@ -80,11 +100,44 @@ where
       else
         `(/-- A struct's storage of $(Lean.quote (toString k)) words. -/
           structure $name where $[$fields:ident : UInt64 := 0]* deriving DecidableEq)
-    return #[struct, ← `(instance : Words $name where
+    let instCmd ← `(instance : Words $name where
         size := $n
         zero := {}
         get := fun $st $i => $get
-        set := fun $st $i $v => ⟨$setFields,*⟩)]
+        set := fun $st $i $v => ⟨$setFields,*⟩)
+    if k ≤ inlineWords then return #[struct, instCmd]
+    let inst := Lean.mkIdent (.mkSimple s!"instWords{name.getId}")
+    let compiled := Lean.mkIdent (.mkSimple s!"instWords{name.getId}Compiled")
+    let sub (n : String) := Lean.mkIdent (name.getId ++ .mkSimple n)
+    let c := Lean.mkIdent `c
+    return #[struct, instCmd,
+      ← `(/-- `Words.get`, inlined where `c` is a constructor. -/
+        @[inline_if_reduce] def $(sub "getAt") ($c : Bool) ($st : $name) ($i : Nat) : UInt64 :=
+          match $c:ident with
+          | true => $get
+          | false => Words.get $st $i),
+      ← `(/-- `Words.set`, inlined where `c` is a constructor. -/
+        @[inline_if_reduce] def $(sub "setAt") ($c : Bool) ($st : $name) ($i : Nat) ($v : UInt64) :
+            $name :=
+          match $c:ident with
+          | true => ⟨$setFields,*⟩
+          | false => Words.set $st $i $v),
+      -- `noinline` and semireducible, unlike an instance: the compiler passes the dictionary as a
+      -- constant to code it does not specialize, rather than building it, both methods inlined,
+      -- in every such function. `specialize` exports its body to other modules, so that its
+      -- methods still inline where they are called.
+      ← `(/-- The `Words` instance as compiled: its methods through `getAt` and `setAt`. -/
+        @[noinline, specialize] def $compiled : Words $name where
+          size := $n
+          zero := {}
+          get := fun $st $i => $(sub "getAt") ($i == $i) $st $i
+          set := fun $st $i $v => $(sub "setAt") ($i == $i) $st $i $v),
+      ← `(@[csimp] theorem $(Lean.mkIdent (.mkSimple s!"instWords{name.getId}_eq_compiled")) :
+            @$inst = @$compiled :=
+          show Words.mk _ _ _ _ = Words.mk _ _ _ _ from
+          congr (congrArg (Words.mk _ _) (funext fun $st => funext fun $i => by
+              cases $i == $i <;> rfl))
+            (funext fun $st => funext fun $i => funext fun $v => by cases $i == $i <;> rfl))]
 
 words_storage 2
 words_storage 3
