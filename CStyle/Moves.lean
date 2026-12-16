@@ -25,6 +25,10 @@ namespace CStyle
 
 open Lean Elab Command Term Meta
 
+-- `s[i]` on `Syntax` leaves the goal `True`; close it before `get_elem_tactic`'s slower rules
+-- (see `CStyle/Syntax.lean`).
+local macro_rules | `(tactic| get_elem_tactic_extensible) => `(tactic| exact True.intro)
+
 /-- The Lean type of the C type `t`, or `Unit` if it has none: the function's own elaboration
 reports that. -/
 meta def quietType (t : Syntax) : TermElabM Expr := do
