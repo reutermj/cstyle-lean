@@ -111,6 +111,7 @@ names a type, as in C.
 | `==`, `!=` on structs | **Compared member by member** | **Bug**: C rejects comparing structs |
 | `f(&x, &x)`, `g(xs, xs)`, `f(&s, &s.x)`, `f(&s, s.v)`, `f(&u.a, &u.b)` for a union `u`: one object reached by two pointer or array arguments | One object | Same where `f` writes through neither. Where it writes through either, an error: restriction, since each is passed as its own value. Elements at two different literal indices, `&xs[0]` and `&xs[1]`, or at one variable plus two different literals, `&xs[i]` and `&xs[i + 1]`, are two objects; at other indexes, `&xs[i]` and `&xs[j]`, they may be one, an error |
 | `h(f(&x), g(&x))`: calls in different arguments of one call passed one object, where either writes through it | The calls in an order C leaves open | An error: restriction, since GCC makes them right to left and Clang left to right (see [GCC and Clang](#gcc-and-clang)). Calls in one argument, `h(f(&x) + g(&x), 1)`, are operands, made left to right (see [Choices](#choices)); the same object passed to a call and to a call in its arguments, `f(&x, g(&x))`, is not an error either, since C makes the inner call first |
+| `x + f(&x, 1)`, `f(&x, 1) * 1000 + x`, `g(x, f(&x, 1))`, `{ x, f(&x, 1) }`, `f(&s.y, s.x) + f(&s.x, 7)`, `a[x] = f(&x, 1)`, `x += f(&x, 1)`: a variable, or an object overlapping it, read in another operand, argument or initializer value than a call that writes it through a pointer, or in the index or pointer reaching an assignment's target, or as the target of a compound assignment | Read before or after the call, as C leaves open | An error: restriction, since GCC and Clang differ on some of them (see [GCC and Clang](#gcc-and-clang)). Accepted where C fixes the order: `f(&x, x)` (the arguments before the call), `f(&x, g(&x))`, the two sides of `&&` and `\|\|`, the condition of `?:` against its arms, and `x = f(&x, 1)`, whose target is only written. A call that only reads is never an error |
 
 ## Conversions
 
@@ -226,9 +227,8 @@ Unspecified in C, fixed here:
 
 | C leaves unspecified | The core |
 |---|---|
-| The order of a call's arguments | Every argument is computed before the call, so `f(&x, x)` passes `x`'s value before `f` writes it, as in C. An argument's own calls that write through a pointer are made before the other arguments read the variable, as in the rest of an expression (below): `f(x, g(&x))` passes `x`'s value after `g` |
+| The order of a call's arguments | Every argument is computed before the call, so `f(&x, x)` passes `x`'s value before `f` writes it, as in C. An argument reading what a call in another argument writes, `f(x, g(&x))`, is an error (see [Expressions](#expressions)) |
 | The order of calls in the operands of an operator, or in the values of a brace initializer, that write what another reads: `next(&s) * 1000 + next(&s)`, `{ next(&s), next(&s) }` | Left to right, as GCC and Clang make them |
-| Whether a call is made before or after the rest of the expression it is in reads a variable the call writes through a pointer, `x * 1000 + f(&x, 1)` or `x += f(&x, 1)` | The call first, then the rest reads the variable's new value. GCC and Clang read it first in `x * 1000 + f(&x, 1)`; for `x = x + f(&x, 1)`, GCC calls first and Clang reads first |
 
 ### Undecided: indexes out of bounds
 
@@ -306,7 +306,8 @@ Division and remainder by zero and float conversions are not: an x86-64 build tr
 ### Unspecified, observed
 
 C leaves the order open, and any order conforms. `next(&s)` sets `s` to `s * 5 + 1` and returns
-it, from `s` 1; `pair(a, b)` is `a * 1000 + b`.
+it, from `s` 1; `pair(a, b)` is `a * 1000 + b`; `add(&x, n)` adds `n` to `x` and returns it, from
+`x` 1, and from `s.x` and `s.y` 1.
 
 | Case | GCC `-O0` | GCC `-O2` | Clang `-O0` | Clang `-O2` | Core |
 |---|---|---|---|---|---|
@@ -314,6 +315,16 @@ it, from `s` 1; `pair(a, b)` is `a * 1000 + b`.
 | `next(&s) < next(&s)` | 1: left to right | 1 | 1 | 1 | 1 |
 | `{ next(&s), next(&s) }`, as `a * 1000 + b` | 6031: left to right | 6031 | 6031 | 6031 | 6031 |
 | ⚠ `pair(next(&s), next(&s))` | 31006: right to left | 31006 | 6031: left to right | 6031 | An error |
+| ⚠ `x + add(&x, 1)` | 4: the call first | 4 | 3: the read first | 3 | An error |
+| ⚠ `x < add(&x, 1)` | 0: the call first | 0 | 1: the read first | 1 | An error |
+| `x * 1000 + add(&x, 1)` | 1002: the read first | 1002 | 1002 | 1002 | An error |
+| `add(&x, 1) * 1000 + x` | 2002: the call first | 2002 | 2002 | 2002 | An error |
+| ⚠ `x = x + add(&x, 1)` | 4: the call first | 4 | 3: the read first | 3 | An error |
+| `x += add(&x, 1)` | 4: the call first | 4 | 4 | 4 | An error |
+| ⚠ `pair(x, add(&x, 1))` | 2002: the call first | 2002 | 1002: the read first | 1002 | An error |
+| `{ x, add(&x, 1) }`, as `a * 1000 + b` | 1002: the read first | 1002 | 1002 | 1002 | An error |
+| ⚠ `a[x] = add(&x, 1)` | `a[1]`: the read first | `a[1]` | `a[2]`: the call first | `a[2]` | An error |
+| `add(&s.y, s.x) * 1000 + add(&s.x, 7)` | 2008: left to right | 2008 | 2008 | 2008 | An error |
 
 ## Known differences
 

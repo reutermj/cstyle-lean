@@ -1493,6 +1493,11 @@ meta partial def tokenText (s : Syntax) : String :=
   | .node _ _ args => args.foldl (· ++ tokenText ·) ""
   | .missing => ""
 
+/-- Whether `a`, an argument of a call of `f`, is a static variable `f` uses, which the call passes
+at `f`'s own position. -/
+meta def isStaticArg (f a : Syntax) : Bool :=
+  a.isOfKind ``eVar && a[0].getPos?.isSome && a[0].getPos? == f.getPos?
+
 /-- `c_alias% f j k "how" (m*) a b`: `()`, for a call of `f` whose arguments `j` and `k`, `a` and
 `b`, reach the same object, which is an error if `f` writes through either. `how` says how they
 overlap: `static`, a static variable `f` uses and a pointer to it; `within`, one within the other;
@@ -1568,6 +1573,29 @@ syntax (name := cOrder) "c_order%" ident num ident num cexpr cexpr : term
     to `{stx[3].getId}`, in different arguments of one call, reach the same object, which one of the \
     calls writes through: C leaves open which argument is computed first, and GCC and Clang differ. \
     Make the calls in separate statements"
+
+/-- `c_readorder% f k a r`: `()`, for a call of `f` passed `a` as its argument `k`, and `r`, which
+another operand or argument reads and which overlaps what `a` reaches; an error if `f` writes
+through `a`: C leaves open whether `r` is read before or after the call. `c_readorder% f k a r u`:
+`r` and `a` are different members of the object `u`, which overlap only if it is a union. -/
+syntax (name := cReadOrder) "c_readorder%" ident num cexpr cexpr (term:max)? : term
+
+@[term_elab cReadOrder] meta def elabCReadOrder : Lean.Elab.Term.TermElab := fun stx _ => do
+  unless (← refsOf stx[1]).contains (stx[2].isNatLit?.getD 0) do return .const ``Unit.unit []
+  let union := stx[5].getOptional?.isSome
+  if let some u := stx[5].getOptional? then
+    -- Read for its type only, as for `c_alias%`.
+    let saved ← saveState
+    let isUnion ← try isUnionValue u catch _ => pure false
+    saved.restore
+    unless isUnion do return .const ``Unit.unit []
+  let text ← sourceText
+  let (f, a, r) := (stx[1].getId, stx[3], text stx[4])
+  let what := if isStaticArg stx[1] a then s!"the static variable `{tokenText a}`"
+    else if union then s!"through `{text a}`, in the same union"
+    else s!"through `{text a}`"
+  throwErrorAt stx[4] s!"`{r}` is read beside the call of `{f}`, which writes {what}: C leaves open \
+    which comes first. Make the call, or the read, in a statement of its own"
 
 @[term_elab cRes] meta def elabCRes : Lean.Elab.Term.TermElab := fun stx expected? => do
   let r : Term := ⟨stx[2]⟩
@@ -2314,7 +2342,7 @@ meta def aliasChecks (f : Ident) (args : Array Syntax) (byRef member : Syntax �
     MacroM (Array (TSyntax `doElem)) := do
   let paths := args.zipIdx.filterMap fun (a, k) =>
     if byRef a then (argPath? a).map (a, k, ·) else none
-  let isStatic (a : Syntax) := a.isOfKind ``eVar && a[0].getPos?.isSome && a[0].getPos? == f.raw.getPos?
+  let isStatic := isStaticArg f
   let mut checks := #[]
   for h : i in [0:paths.size] do
     for h' : j in [i + 1:paths.size] do
@@ -2343,14 +2371,13 @@ meta partial def readsAny (roots : Array Name) (e : Syntax) : Bool :=
 /-- Arguments passed by reference, each with the function it is passed to and its position. -/
 abbrev CallRefs := Array (Ident × Nat × Syntax)
 
-/-- The arguments passed by reference in the call `e` itself: not the static variables a function
-uses, at the function's own position, which `aliasChecks` checks. -/
+/-- The arguments passed by reference in the call `e` itself, and the static variables the function
+uses, at its own position. -/
 meta def ownRefs (ctx : Ctx) (e : Syntax) : CallRefs :=
   if !e.isOfKind ``eCall then #[] else
   e[2].getSepArgs.zipIdx.filterMap fun (a, k) =>
     let a := unparen a
-    let isStatic := a.isOfKind ``eVar && a[0].getPos?.isSome && a[0].getPos? == e[0].getPos?
-    if a.isOfKind ``eAddr || (a.isOfKind ``eVar && ctx.arrays.contains a[0].getId && !isStatic) then
+    if a.isOfKind ``eAddr || (a.isOfKind ``eVar && ctx.arrays.contains a[0].getId) then
       some (⟨e[0]⟩, k, a)
     else none
 
@@ -2360,18 +2387,87 @@ meta partial def callRefs (ctx : Ctx) (e : Syntax) : CallRefs :=
 
 /-- The checks that no two calls in different arguments of one call are passed the same object
 where either writes through it: C leaves open the order the arguments are computed in, and GCC and
-Clang differ on it. `refs` has each argument's arguments passed by reference. -/
+Clang differ on it. `refs` has each argument's arguments passed by reference. Static variables are
+not checked here. -/
 meta def orderChecks (refs : Array CallRefs) : MacroM (Array (TSyntax `doElem)) := do
   let mut checks := #[]
   for h : i in [0:refs.size] do
     for h' : j in [i + 1:refs.size] do
       for (f, k, a) in refs[i] do
+        if isStaticArg f a then continue
         for (g, l, b) in refs[j] do
+          if isStaticArg g b then continue
           let (some p, some q) := (argPath? a, argPath? b) | continue
           unless pathsOverlap p q do continue
           let num (n : Nat) := Syntax.mkNumLit (toString n)
           let check := Syntax.node .none ``cOrder #[mkAtom "c_order%", f, num k, g, num l, a, b]
           checks := checks.push (← `(doElem| let _ : Unit := $(⟨check⟩)))
+  return checks
+
+/-- The objects an expression reads: variables, and members and elements of them, each as written. -/
+abbrev Reads := Array Syntax
+
+/-- Whether `e` is an array or pointer variable on its own: where it points, not what it points to,
+which a call it is passed to reaches by reference. -/
+meta def isBareRef (ctx : Ctx) (e : Syntax) : Bool :=
+  e.isOfKind ``eVar && ctx.arrays.contains e[0].getId
+
+mutual
+
+/-- The objects `e` reads, outside its calls' arguments passed by reference: an lvalue, and what
+its indexes read. `&x` and an array or pointer variable on its own read none of their object. -/
+meta partial def readsOf (ctx : Ctx) (e : Syntax) : Reads :=
+  let e := unparen e
+  if e.isOfKind ``eAddr then pathReads ctx e[1]
+  else if (argPath? e).isSome then (if isBareRef ctx e then #[] else #[e]) ++ pathReads ctx e
+  else e.getArgs.foldl (· ++ readsOf ctx ·) #[]
+
+/-- What the indexes on the path of the lvalue `e` read: `i` of `a[i].x`. -/
+meta partial def pathReads (ctx : Ctx) (e : Syntax) : Reads :=
+  match e.getKind with
+  | ``eIndex => pathReads ctx e[0] ++ readsOf ctx e[2]
+  | ``eMember | ``eArrow => pathReads ctx e[0]
+  | ``eDeref | ``eAddr | ``eParen => pathReads ctx e[1]
+  | _ => #[]
+
+end
+
+/-- The pointers the lvalue `e` is reached through: `p` of `p->x` and of `*p`. -/
+meta partial def pathPointers (e : Syntax) : Reads :=
+  let e := unparen e
+  match e.getKind with
+  | ``eIndex | ``eMember => pathPointers e[0]
+  | ``eArrow => (pathPointers e[0]).push (unparen e[0])
+  | ``eDeref => (pathPointers e[1]).push (unparen e[1])
+  | _ => #[]
+
+/-- The check that the call of `f`, passed `a` as its argument `k`, does not write what `r` reads,
+in another operand: C leaves open whether `r` is read before or after the call. If `ptr`, `r` is a
+pointer an assignment's target is reached through, which only `&r` itself, or `&` of what `r` is
+within, changes: a write through it does not. -/
+meta def readCheck? (r : Syntax) (f : Ident) (k : Nat) (a : Syntax) (ptr := false) :
+    MacroM (Option (TSyntax `doElem)) := do
+  let (some p, some q) := (argPath? r, argPath? a) | return none
+  if ptr && !(a.isOfKind ``eAddr && q.2.size ≤ p.2.size) then return none
+  -- Different members are apart unless they are of a union, which only its type tells.
+  let union? := if pathsOverlap p q || ptr then none else (membersApartAt? p q).bind (pathPrefix? r ·)
+  unless pathsOverlap p q || union?.isSome do return none
+  let u ← union?.mapM fun u => transExpr ⟨u⟩
+  let check := Syntax.node .none ``cReadOrder #[mkAtom "c_readorder%", f,
+    Syntax.mkNumLit (toString k), a, r, mkNullNode (u.map (·.raw)).toArray]
+  return some (← `(doElem| let _ : Unit := $(⟨check⟩)))
+
+/-- The checks that no call in one operand writes what another reads, for operands that read
+`reads` and pass `refs` by reference: C leaves open which comes first. -/
+meta def readChecks (reads : Array Reads) (refs : Array CallRefs) :
+    MacroM (Array (TSyntax `doElem)) := do
+  let mut checks := #[]
+  for h : j in [0:refs.size] do
+    for (f, k, a) in refs[j] do
+      for h' : i in [0:reads.size] do
+        if i == j then continue
+        for r in reads[i] do
+          if let some c ← readCheck? r f k a then checks := checks.push c
   return checks
 
 /-- The argument `a` as the call uses it: without parentheses, also around the operand of `&`. -/
@@ -2381,10 +2477,10 @@ meta def callArg (a : Syntax) : Syntax :=
 
 mutual
 
-/-- A call passing `&lvalue`s or arrays: the call, then the arguments written back, its value, and
-the arguments passed by reference in it. `none` for other expressions. -/
+/-- A call passing `&lvalue`s or arrays: the call, then the arguments written back, its value, the
+arguments passed by reference in it, and what its arguments read. `none` for other expressions. -/
 meta partial def hoistCallRefs? (ctx : Ctx) (e : Syntax) :
-    MacroM (Option (Array (TSyntax `doElem) × Term × CallRefs)) := do
+    MacroM (Option (Array (TSyntax `doElem) × Term × CallRefs × Reads)) := do
   let e := unparen e
   unless e.isOfKind ``eCall do return none
   let f : Ident := ⟨e[0]⟩
@@ -2410,6 +2506,7 @@ meta partial def hoistCallRefs? (ctx : Ctx) (e : Syntax) :
   -- which may write the variable.
   let mut calls := #[]
   let mut refs := #[]
+  let mut seen := #[]
   let mut reads := #[]
   let mut pre := #[]
   let mut vals := #[]
@@ -2425,10 +2522,12 @@ meta partial def hoistCallRefs? (ctx : Ctx) (e : Syntax) :
       vals := vals.push (← `(c_arg% $f $kLit $part))
       taken := taken.push (k, lv)
       refs := refs.push (callRefs ctx lv)
+      seen := seen.push (readsOf ctx a)
     else
-      let (p, a', r) ← hoistNested ctx a
+      let (p, a', r, rd) ← hoistNested ctx a
       calls := calls ++ p
       refs := refs.push r
+      seen := seen.push rd
       let v ← transExpr ⟨a'⟩
       let v ← if isRef a then pure v else storedAs a v
       if !isRef a && readsAny roots a' then
@@ -2437,7 +2536,7 @@ meta partial def hoistCallRefs? (ctx : Ctx) (e : Syntax) :
         vals := vals.push arg
       else
         vals := vals.push (← `(c_arg% $f $kLit $v))
-  pre := (← orderChecks refs) ++ calls ++ reads ++ pre
+  pre := (← orderChecks refs) ++ (← readChecks seen refs) ++ calls ++ reads ++ pre
   let call ← if vals.isEmpty then pure (f : Term) else `($f $vals*)
   pre := pre ++ (← aliasChecks f args (fun a => a.isOfKind ``eAddr || isMember a || isRef a)
     fun a => isMember a && !a.isOfKind ``eAddr)
@@ -2452,29 +2551,32 @@ meta partial def hoistCallRefs? (ctx : Ctx) (e : Syntax) :
     else if isRef a then
       let x : Ident := ⟨a[0]⟩
       items := items.push (← `(doElem| $x:ident := c_ref% $f $kLit $r $x))
-  return some (items, ← `(c_res% $f $r), refs.foldl (· ++ ·) #[] ++ ownRefs ctx e)
+  return some (items, ← `(c_res% $f $r), refs.foldl (· ++ ·) #[] ++ ownRefs ctx e,
+    seen.foldl (· ++ ·) #[])
 
 /-- `e` with the calls passing references that it always evaluates bound first: those not on the
 right of `&&` or `||` or in a branch of `?:`, whose evaluation depends on what comes before. Also
-the arguments passed by reference in `e`'s calls. -/
+the arguments passed by reference in `e`'s calls, and what `e` reads (see `readsOf`). -/
 meta partial def hoistNested (ctx : Ctx) (e : Syntax) :
-    MacroM (Array (TSyntax `doElem) × Syntax × CallRefs) := do
+    MacroM (Array (TSyntax `doElem) × Syntax × CallRefs × Reads) := do
   if e.isOfKind ``eCall then
-    if let some (items, v, refs) ← hoistCallRefs? ctx e then
+    if let some (items, v, refs, reads) ← hoistCallRefs? ctx e then
       let x ← withFreshMacroScope `(__call)
-      return (items.push (← `(doElem| let $(⟨x⟩):ident := $v)), Syntax.node .none ``eVar #[x], refs)
+      return (items.push (← `(doElem| let $(⟨x⟩):ident := $v)), Syntax.node .none ``eVar #[x], refs,
+        reads)
   if e.isOfKind choiceKind || e.isOfKind ``eCond then
     -- `?:` evaluates one branch; a choice is reparsed by its own translation.
     if e.isOfKind ``eCond then
-      let (pre, c, refs) ← hoistNested ctx e[0]
-      return (pre, e.setArg 0 c, refs ++ callRefs ctx e[2] ++ callRefs ctx e[4])
-    return (#[], e, callRefs ctx e)
+      let (pre, c, refs, reads) ← hoistNested ctx e[0]
+      return (pre, e.setArg 0 c, refs ++ callRefs ctx e[2] ++ callRefs ctx e[4],
+        reads ++ readsOf ctx e[2] ++ readsOf ctx e[4])
+    return (#[], e, callRefs ctx e, readsOf ctx e)
   if let some op := binaryOp? ⟨e⟩ then
     if op == "&&" || op == "||" then
       -- The left side is computed first, so its calls and the right side's are in order.
-      let (pre, a, refsA) ← hoistNested ctx e[0]
-      let (preB, b, refsB) ← hoistNested ctx e[2]
-      if preB.isEmpty then return (pre, e.setArg 0 a, refsA ++ refsB)
+      let (pre, a, refsA, readsA) ← hoistNested ctx e[0]
+      let (preB, b, refsB, readsB) ← hoistNested ctx e[2]
+      if preB.isEmpty then return (pre, e.setArg 0 a, refsA ++ refsB, readsA ++ readsB)
       -- The right side runs only when the left does not decide, so its calls do too.
       let r ← withFreshMacroScope `(cond)
       let ca ← transCond ⟨a⟩
@@ -2484,28 +2586,55 @@ meta partial def hoistNested (ctx : Ctx) (e : Syntax) :
       let body ← `(Lean.Parser.Term.doSeq| $[$items:doElem]*)
       let test ← if op == "&&" then `($(⟨r⟩)) else `(!$(⟨r⟩))
       return (pre ++ #[← `(doElem| let mut $(⟨r⟩):ident : Bool := $ca),
-        ← `(doElem| if $test then $body)], Syntax.node .none ``eVar #[r], refsA ++ refsB)
-  -- Operands are computed left to right, as GCC and Clang compute them, so only a call's
-  -- arguments, whose order they differ on, are checked.
+        ← `(doElem| if $test then $body)], Syntax.node .none ``eVar #[r], refsA ++ refsB,
+        readsA ++ readsB)
+  if (argPath? e).isSome then
+    let (pre, e, refs, reads) ← hoistPath ctx e
+    let u := unparen e
+    return (pre, e, refs, (if u.isOfKind ``eAddr || isBareRef ctx u then #[] else #[u]) ++ reads)
+  -- Calls in operands are made left to right, as GCC and Clang make them, so only a call's
+  -- arguments, whose order they differ on, are checked against each other. A read beside a call
+  -- that writes it is checked in both.
   if e.isOfKind ``eCall then
-    let (pre, args, refs) ← hoistParts ctx e[2].getArgs
-    return ((← orderChecks refs) ++ pre, e.setArg 2 (e[2].setArgs args),
-      refs.foldl (· ++ ·) #[] ++ ownRefs ctx e)
-  let (pre, args, refs) ← hoistParts ctx e.getArgs
-  return (pre, e.setArgs args, refs.foldl (· ++ ·) #[])
+    let (pre, args, refs, reads) ← hoistParts ctx e[2].getArgs
+    return ((← orderChecks refs) ++ (← readChecks reads refs) ++ pre, e.setArg 2 (e[2].setArgs args),
+      refs.foldl (· ++ ·) #[] ++ ownRefs ctx e, reads.foldl (· ++ ·) #[])
+  let (pre, args, refs, reads) ← hoistParts ctx e.getArgs
+  return ((← readChecks reads refs) ++ pre, e.setArgs args, refs.foldl (· ++ ·) #[],
+    reads.foldl (· ++ ·) #[])
+
+/-- `hoistNested` of the lvalue `e`: the calls in its indexes bound first. What its indexes read,
+not `e` itself, which is read after them. -/
+meta partial def hoistPath (ctx : Ctx) (e : Syntax) :
+    MacroM (Array (TSyntax `doElem) × Syntax × CallRefs × Reads) := do
+  match e.getKind with
+  | ``eIndex =>
+    let (preA, a, refsA, readsA) ← hoistPath ctx e[0]
+    let (preI, i, refsI, readsI) ← hoistNested ctx e[2]
+    return ((← readChecks #[readsA, readsI] #[refsA, refsI]) ++ preA ++ preI,
+      (e.setArg 0 a).setArg 2 i, refsA ++ refsI, readsA ++ readsI)
+  | ``eMember | ``eArrow =>
+    let (pre, a, refs, reads) ← hoistPath ctx e[0]
+    return (pre, e.setArg 0 a, refs, reads)
+  | ``eDeref | ``eAddr | ``eParen =>
+    let (pre, a, refs, reads) ← hoistPath ctx e[1]
+    return (pre, e.setArg 1 a, refs, reads)
+  | _ => return (#[], e, #[], #[])
 
 /-- `hoistNested` of each of `parts`, left to right. -/
 meta partial def hoistParts (ctx : Ctx) (parts : Array Syntax) :
-    MacroM (Array (TSyntax `doElem) × Array Syntax × Array CallRefs) := do
+    MacroM (Array (TSyntax `doElem) × Array Syntax × Array CallRefs × Array Reads) := do
   let mut pre := #[]
   let mut args := #[]
   let mut refs := #[]
+  let mut reads := #[]
   for a in parts do
-    let (p, a', r) ← hoistNested ctx a
+    let (p, a', r, rd) ← hoistNested ctx a
     pre := pre ++ p
     args := args.push a'
     refs := refs.push r
-  return (pre, args, refs)
+    reads := reads.push rd
+  return (pre, args, refs, reads)
 
 end
 
@@ -2515,13 +2644,20 @@ meta def hoistCall? (ctx : Ctx) (e : Syntax) :
     MacroM (Option (Array (TSyntax `doElem) × Term)) := do
   return (← hoistCallRefs? ctx e).map fun (items, v, _) => (items, v)
 
+/-- `e`, with any call passing references hoisted before it, and the arguments passed by reference
+in its calls. -/
+meta def transValueRefs (ctx : Ctx) (e : Syntax) :
+    MacroM (Array (TSyntax `doElem) × Term × CallRefs) := do
+  match ← hoistCallRefs? ctx e with
+  | some (items, v, refs, _) => return (items, v, refs)
+  | none =>
+    let (pre, e, refs, _) ← hoistNested ctx e
+    return (pre, ← transExpr ⟨e⟩, refs)
+
 /-- `e`, with any call passing references hoisted before it. -/
 meta def transValue (ctx : Ctx) (e : Syntax) : MacroM (Array (TSyntax `doElem) × Term) := do
-  match ← hoistCall? ctx e with
-  | some r => return r
-  | none =>
-    let (pre, e, _) ← hoistNested ctx e
-    return (pre, ← transExpr ⟨e⟩)
+  let (pre, v, _) ← transValueRefs ctx e
+  return (pre, v)
 
 /-- The error for `x++` or `++x`, `s`. -/
 meta def incrError (s : Syntax) : MacroM α :=
@@ -2554,10 +2690,18 @@ meta partial def checkNoIncDec (body : Syntax) (s : Syntax := body) : MacroM Uni
         Macro.throwErrorAt ref (decrMessage lv.trimAscii.toString)
   | _ => s.getArgs.forM (checkNoIncDec body ·)
 
-meta def transAssign (ctx : Ctx) (lv rhs : TSyntax `cexpr) (g : Term → Term → MacroM Term) :
-    MacroM (Array (TSyntax `doElem)) := do
-  let (pre, v) ← transValue ctx rhs
-  return pre ++ (← transAssignTerm lv (← storedAs rhs v) g)
+/-- The assignment `lv = rhs`, or the compound assignment `lv op= rhs` if `compound`. -/
+meta def transAssign (ctx : Ctx) (lv rhs : TSyntax `cexpr) (g : Term → Term → MacroM Term)
+    (compound := false) : MacroM (Array (TSyntax `doElem)) := do
+  let (pre, v, refs) ← transValueRefs ctx rhs
+  -- The target is written after the right side is computed, but what reaches it, its indexes and
+  -- pointers, and in a compound assignment the target itself, are read in an order C leaves open.
+  let reads := if compound then readsOf ctx lv else pathReads ctx (unparen lv)
+  let mut checks ← readChecks #[reads, #[]] #[#[], refs]
+  for p in pathPointers lv do
+    for (f, k, a) in refs do
+      if let some c ← readCheck? p f k a (ptr := true) then checks := checks.push c
+  return checks ++ pre ++ (← transAssignTerm lv (← storedAs rhs v) g)
 
 meta def transSimple (ctx : Ctx) (s : TSyntax `csimple) : MacroM (Array (TSyntax `doElem)) := do
   let raw := s.raw
@@ -2565,7 +2709,7 @@ meta def transSimple (ctx : Ctx) (s : TSyntax `csimple) : MacroM (Array (TSyntax
   | ``assign => transAssign ctx ⟨raw[0]⟩ ⟨raw[2]⟩ fun _ v => pure v
   | ``compoundAssign =>
     let op := if raw[1].isAtom then raw[1].getAtomVal else raw[1][0].getAtomVal
-    transAssign ctx ⟨raw[0]⟩ ⟨raw[2]⟩ (compoundOp op)
+    transAssign ctx ⟨raw[0]⟩ ⟨raw[2]⟩ (compoundOp op) (compound := true)
   | ``postIncr | ``preIncr => incrError raw
   | _ => Macro.throwErrorAt s "unsupported C statement"
 
@@ -2617,7 +2761,7 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
     let mut brace := init.filter fun i => i.getNumArgs == 3 && i[0].isToken "{"
     -- The calls in a brace initializer's values are made first, left to right.
     if let some b := brace then
-      let (pre, b, _) ← hoistNested ctx b
+      let (pre, b, _, _) ← hoistNested ctx b
       out := out ++ pre
       brace := some b
     let designated := brace.filter fun b => b[1].getSepArgs.any (·.isOfKind ``cfieldInit)
@@ -2797,14 +2941,14 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
   -- Each condition is a hypothesis `h` where it holds, from which an array access may prove its
   -- index in bounds (`c_bounds`) and skip the check.
   | ``sIf =>
-    let (pre, cond, _) ← hoistNested ctx raw[2]
+    let (pre, cond, _, _) ← hoistNested ctx raw[2]
     let c ← transCond ⟨cond⟩
     let t ← transBody ctx raw[4]
     match optional? raw[5] with
     | some _ => return pre.push (← `(doElem| if h : $c then $t else $(← transBody ctx raw[5][1])))
     | none => return pre.push (← `(doElem| if h : $c then $t))
   | ``sWhile =>
-    let (pre, cond, _) ← hoistNested ctx raw[2]
+    let (pre, cond, _, _) ← hoistNested ctx raw[2]
     let c ← transCond ⟨cond⟩
     let body ← transBody ctx raw[4]
     unless pre.isEmpty do

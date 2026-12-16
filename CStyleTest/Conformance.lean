@@ -1295,16 +1295,87 @@ size_t sizes(void) {
 
 /-! Unspecified in C. -/
 
-int32_t call_first(void) {
-  int32_t x = 5;
-  int32_t r = x * 1000 + bump_return(&x, 1);
+-- A variable read beside a call that writes it through a pointer, in another operand or argument:
+-- C leaves open whether it is read before or after the call. GCC and Clang read `x` first in
+-- `x * 1000 + f(&x, 1)`, and differ on `x + f(&x, 1)`, `x < f(&x, 1)` and `x = x + f(&x, 1)`.
+/--
+error: `x` is read beside the call of `bump_return`, which writes through `&x`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+-/
+#guard_msgs in
+int32_t read_beside_call(void) {
+  int32_t x = 1;
+  return x * 1000 + bump_return(&x, 1);
+}
+
+-- With the call first too: GCC and Clang agree here, but C leaves it as open.
+/--
+error: `x` is read beside the call of `bump_return`, which writes through `&x`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+-/
+#guard_msgs in
+int32_t call_beside_read(void) {
+  int32_t x = 1;
+  return bump_return(&x, 1) * 1000 + x;
+}
+
+int32_t sum_of(int32_t a, int32_t b) {
+  return a + b;
+}
+
+-- In another argument of a call, another value of a brace initializer, an arm of `?:`, the
+-- argument of another call, and an index of the target of an assignment.
+/--
+error: `x` is read beside the call of `bump_return`, which writes through `&x`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+---
+error: `s.m` is read beside the call of `bump_return`, which writes through `&s.m`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+---
+error: `x` is read beside the call of `bump_return`, which writes through `&x`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+---
+error: `o.in.m` is read beside the call of `bump_return`, which writes through `&o.in.m`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+---
+error: `i` is read beside the call of `bump_return`, which writes through `&i`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+-/
+#guard_msgs in
+int32_t reads_beside_calls(bool c) {
+  int32_t x = 1;
+  int32_t r = sum_of(x, bump_return(&x, 1));
+  struct inner_m s = { 1 };
+  struct outer_m t = { { s.m }, bump_return(&s.m, 1) };
+  r = (c ? x : 0) + bump_return(&x, 1);
+  struct outer_m o = { { 1 }, 2 };
+  r = bump_return(&o.k, o.in.m) + bump_return(&o.in.m, 7);
+  int32_t xs[2] = { 0, 0 };
+  int32_t i = 0;
+  xs[i] = bump_return(&i, 1);
+  return r + t.k;
+}
+
+-- A compound assignment reads its target.
+/--
+error: `y` is read beside the call of `bump_return`, which writes through `&y`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+-/
+#guard_msgs in
+int32_t compound_beside_call(void) {
   int32_t y = 5;
   y += bump_return(&y, y);
-  return r * 100 + y;
+  return y;
 }
--- A call writing through a pointer is made before the rest of its expression reads the variable:
--- 6 * 1000 + 1, where GCC and Clang give 5 * 1000 + 1; `y` is 6 + 5, as GCC and Clang give.
-#guard call_first == 600111
+
+-- C orders these: a call's arguments before the call, the call in an argument before the call
+-- it is passed to, the left of `&&` before the right, the condition of `?:` before its arms, and
+-- the right of `=` before the target is written. A call that only reads is never refused.
+int32_t ordered_reads(void) {
+  int32_t x = 5;
+  int32_t r = bump_return(&x, x);
+  r = r * 10 + bump_return(&x, bump_return(&x, 1));
+  bool b = x > 6 && bump_return(&x, 1) > 0;
+  r = r * 10 + (bump_return(&x, 9) > 5 ? x : 0);
+  x = bump_return(&x, 1) + 1;
+  struct inner_m s = { 3 };
+  s.m = bump_return(&s.m, 4);
+  return r * 1000 + x * 100 + (s.m + read_m(&s)) * 10 + (b ? 1 : 0);
+}
+-- 5, then 1, then 10 after `x` is bumped to 10; `x` is 2 and `s.m` 4.
+#guard ordered_reads == 520000 + 200 + 80 + 1
 
 int32_t next_value(int32_t *s) {
   *s = *s * 5 + 1;
@@ -1640,7 +1711,7 @@ error: `&x`, passed to `bump_return`, and `&x`, passed to `bump_return`, in diff
 #guard_msgs in
 int32_t two_calls_one_object(void) {
   int32_t x = 5;
-  return pair_of(bump_return(&x, x), bump_return(&x, x));
+  return pair_of(bump_return(&x, 1), bump_return(&x, 2));
 }
 
 -- Through the argument of a third call too, and where one of them only reads.
@@ -1658,9 +1729,9 @@ int32_t read_and_write_in_arguments(void) {
 int32_t calls_in_one_argument(void) {
   struct inner_m s = { 5 };
   int32_t x = 5;
-  return pair_of(read_m(&s), read_m(&(s))) * 100000 + pair_of(bump_return(&x, x) + bump_return(&x, x), 1);
+  return pair_of(read_m(&s), read_m(&(s))) * 100000 + pair_of(value_after(&x, 0) + value_after(&x, 0) * 10, 1);
 }
-#guard calls_in_one_argument == 500500000 + 11001
+#guard calls_in_one_argument == 500500000 + 65001
 
 /-- error: `&` is supported only on the argument of a call -/
 #guard_msgs in
@@ -1904,8 +1975,9 @@ error: `&p->i` and `&p->u`, both passed to `write_u_read_i`, which writes throug
 int32_t union_members(union word *p) {
   union word w = {};
   struct tagged_word t = {};
-  return write_u_read_i(&w.u, &w.i) + write_parts_read_i(&w.i, w.parts) +
-    write_u_read_i(&t.w.u, &t.w.i) + write_u_read_i(&p->u, &p->i);
+  int32_t r = write_u_read_i(&w.u, &w.i);
+  r += write_parts_read_i(&w.i, w.parts);
+  return r + write_u_read_i(&t.w.u, &t.w.i) + write_u_read_i(&p->u, &p->i);
 }
 
 int32_t union_members_apart(void) {
@@ -1919,6 +1991,18 @@ int32_t union_members_apart(void) {
 -- Reading two members is reading one object; the members of a struct in a union are apart, as
 -- are members of two elements.
 #guard union_members_apart == 0 + 1 + 10
+
+-- A member of a union read beside a call that writes another member; members of a struct are apart.
+/--
+error: `w.i` is read beside the call of `write_u_read_i`, which writes through `&w.u`, in the same union: C leaves open which comes first. Make the call, or the read, in a statement of its own
+-/
+#guard_msgs in
+int32_t union_read_beside_call(void) {
+  union word w = {};
+  union word v = {};
+  struct outer_m o = { { 1 }, 2 };
+  return w.i + write_u_read_i(&w.u, &v.i) + o.k + bump_return(&o.in.m, 1);
+}
 
 -- A function takes the static variables it uses as arguments too, those its callees use included.
 static int32_t tally = 0;
