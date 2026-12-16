@@ -1044,6 +1044,39 @@ int64_t arguments_first_calls(void) {
 -- `x` and `y` 9 and 9; the condition compares the 1 that `z` held.
 #guard arguments_first_calls == 1050618299
 
+int32_t read_m(const struct inner_m *p) {
+  return p->m;
+}
+
+void set_m(struct inner_m *p, int32_t v) {
+  p->m = v;
+}
+
+int64_t calls_in_arguments(void) {
+  int32_t x = 5;
+  int32_t y = 3;
+  struct inner_m s = { 5 };
+  int64_t r = (int64_t)bump_return(&x, bump_return(&y, y));
+  r = r * 100 + bump_return(&x, bump_return(&x, x) + bump_return(&s.m, 1));
+  set_m(&s, read_m(&s) * 2);
+  r = r * 100 + plus_ten(bump_return(&y, y));
+  return r * 10000 + x * 1000 + y * 100 + s.m;
+}
+-- C makes a call in an argument before the call it is an argument of: `bump_return(&x, x)` passes
+-- 6 and leaves `x` 7, which the outer call then bumps to 8; `s.m` is 6, then doubled.
+#guard calls_in_arguments == 307148512
+
+int32_t address_in_parentheses(void) {
+  int32_t x = 5;
+  struct inner_m s = { 1 };
+  int32_t r = bump_return((&x), 2);
+  r = r * 10 + bump_return(&(x), 3);
+  r = r * 10 + bump_return(&(s.m), 4);
+  r = r * 10 + bump_return(((&(s).m)), 0);
+  return r * 100 + x * 10 + s.m;
+}
+#guard address_in_parentheses == 234073
+
 /-! ## Choices the core makes where C leaves one
 
 Implementation-defined in C, made as Clang and GCC make them on the supported targets. -/
@@ -1313,6 +1346,32 @@ extern uint32_t shared_counter;
 /-- error: a `static const` never changes: declare it `const` -/
 #guard_msgs in
 static const uint32_t LIMIT = 4;
+
+/--
+error: `&x`, passed to `bump_return`, and `&x`, passed to `bump_return`, reach the same object, which one of the calls writes through, and C leaves open which call is made first: make the calls in separate statements
+-/
+#guard_msgs in
+int32_t two_calls_one_object(void) {
+  int32_t x = 5;
+  return bump_return(&x, x) * 10 + bump_return(&x, x);
+}
+
+-- Through the argument of a third call too, and where one of them only reads.
+/--
+error: `&s`, passed to `read_m`, and `&(s.m)`, passed to `bump_return`, reach the same object, which one of the calls writes through, and C leaves open which call is made first: make the calls in separate statements
+-/
+#guard_msgs in
+int32_t read_and_write_in_arguments(void) {
+  struct inner_m s = { 5 };
+  return plus_ten(read_m(&s)) + bump_return(&(s.m), 0);
+}
+
+-- Two calls that only read may be made in either order.
+int32_t two_reads(void) {
+  struct inner_m s = { 5 };
+  return read_m(&s) + read_m(&(s));
+}
+#guard two_reads == 10
 
 /-- error: `&` is supported only on the argument of a call -/
 #guard_msgs in
@@ -1591,5 +1650,6 @@ error: `via_callee` uses the static variable `tally`, so it cannot also be passe
 -/
 #guard_msgs in
 static int32_t static_and_pointer(void) {
-  return set_tally_read_p(&tally) + via_callee(&tally);
+  int32_t r = set_tally_read_p(&tally);
+  return r + via_callee(&tally);
 }
