@@ -7,10 +7,11 @@ Run from the repository root, after `lake build`. Writes COUNT random functions,
 expression, storing them to a narrow variable or a bit field, storing a negated or parenthesized
 literal alone, or calling a function that writes through the pointers it is passed (`&x`, array
 elements and members, while its other arguments read the same variables, or a call of it as an
-argument of another) and returning its result and every variable after, as a C file and a Lean
-file; compiles the C with GCC (-fwrapv, so signed overflow wraps as in the core) and elaborates the
-Lean with `lake env lean`; and compares each function's results on four inputs. A function the
-core rejects is counted, not compared: rejecting is allowed, a different answer is not.
+argument of another) and returning its result and every variable after, or storing values of one
+type to another in each place C stores one, as a C file and a Lean file; compiles the C with GCC
+(-fwrapv, so signed overflow wraps as in the core) and elaborates the Lean with `lake env lean`;
+and compares each function's results on four inputs. A function the core rejects is counted, not
+compared: rejecting is allowed, a different answer is not.
 
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
@@ -194,11 +195,107 @@ def call(i, t):
   return helpers, [(t, 'px'), (t, 'py'), (t, 'pz')], body
 
 
+ARITH = list(INTS) + ['float', 'double']
+BITS = {'uint8_t': 8, 'int8_t': 8, 'uint16_t': 16, 'int16_t': 16, 'uint32_t': 32, 'int32_t': 32,
+        'uint64_t': 64, 'int64_t': 64, 'float': 32, 'double': 64}
+
+
+def fits(o, t):
+  """Whether every value of `o` is a value of `t`, as `ArithTy.fitsIn`: each is (type, bits), the
+  bits a bit field's width."""
+  (ot, ob), (tt, tb) = o, t
+  ofl, tfl = ot in ('float', 'double'), tt in ('float', 'double')
+  osg, tsg = ofl or ot.startswith('int'), tfl or tt.startswith('int')
+  if tfl:
+    return tb >= ob if ofl else ob - osg <= (53 if tb == 64 else 24)
+  if ofl:
+    return False
+  if osg:
+    return tsg and tb >= ob
+  return tb > ob if tsg else tb >= ob
+
+
+def mixed(i):
+  """A function storing values of one type to another in each place C stores: initializers,
+  assignments, arguments, `return`, members, bit fields, elements and `*p`, from variables, members,
+  elements, `*p`, calls, casts and `?:`: (helpers, params, return type, body)."""
+  pts = [random.choice(ARITH) for _ in range(random.choice([2, 3]))]
+  params = [(t, f'x{k}') for k, t in enumerate(pts)]
+  st = [random.choice(ARITH), random.choice(ARITH)]
+  bt = random.choice(list(INTS))
+  bw = random.randint(1, BITS[bt] - 1)
+  at = random.choice(ARITH)
+  qt = random.choice(ARITH)
+  helpers = (f'struct M{i} {{ {st[0]} a; {st[1]} b; {bt} c : {bw}; }};\n' +
+             ''.join(f'{t} g{i}_{t}({t} v) {{ return v; }}\n' for t in ARITH))
+  # What can be read: (expression, (type, bits)).
+  pool = [(v, (t, BITS[t])) for t, v in params]
+  places = [('s.a', st[0], BITS[st[0]]), ('s.b', st[1], BITS[st[1]]), ('s.c', bt, bw),
+            ('h->a', st[0], BITS[st[0]]), ('h->b', st[1], BITS[st[1]]), ('h->c', bt, bw),
+            ('arr[1]', at, BITS[at]), ('*q', qt, BITS[qt])]
+  body = (f'struct M{i} s = {{ 0 }}; struct M{i} *h = malloc(sizeof(struct M{i})); '
+          f'{at} arr[2] = {{ 0 }}; {qt} *q = malloc(sizeof({qt})); ')
+
+  def holds(src, t, b):
+    return src is not None and fits(src, (t, b))
+
+  def target_type(src):
+    # Mostly a type that holds the value, so that most functions are accepted.
+    fit = [t for t in ARITH if holds(src, t, BITS[t])]
+    return random.choice(fit if fit and random.random() < .9 else ARITH)
+
+  def source():
+    e, (t, b) = random.choice(pool)
+    r = random.random()
+    if r < .15:
+      return f'g{i}_{t}({e})', (t, BITS[t])
+    if r < .25:
+      # A cast: between integers, or from a float to a float, which C defines for every value.
+      ct = random.choice(['float', 'double'] if t in ('float', 'double') else list(INTS))
+      return f'(({ct}){e})', (ct, BITS[ct])
+    if r < .3:
+      # Arms of one type: `?:` converts its result as an operator does.
+      e2, (t2, _) = random.choice([p for p in pool if p[1][0] == t])
+      return f'({e2} == {e} ? {e} : {e2})', None
+    return e, (t, b)
+
+  def store(src_e, src_t):
+    nonlocal body
+    r = random.random()
+    if r < .5 or src_t is None:
+      k = len(pool)
+      t = target_type(src_t) if src_t else random.choice(ARITH)
+      if random.random() < .5:
+        body += f'{t} v{k} = {src_e}; '
+      else:
+        body += f'{t} v{k} = 0; v{k} = {src_e}; '
+      pool.append((f'v{k}', (t, BITS[t])))
+    elif r < .65:
+      k = len(pool)
+      t = target_type(src_t)
+      body += f'{t} v{k} = g{i}_{t}({src_e}); '
+      pool.append((f'v{k}', (t, BITS[t])))
+    else:
+      fit = [p for p in places if holds(src_t, p[1], p[2])]
+      place, t, b = random.choice(fit if fit and random.random() < .9 else places)
+      body += f'{place} = {src_e}; '
+      pool.append((place, (t, b)))
+
+  for _ in range(random.choice([2, 3, 4])):
+    store(*source())
+  e, src = source()
+  rts = list(INTS) + ['double']
+  fit = [t for t in rts if holds(src, t, BITS[t])]
+  rt = random.choice(fit if fit and random.random() < .9 else rts)
+  body += f'return {e};'
+  return helpers, params, rt, body
+
+
 def function(i):
   """A random function: (return type, name, [(param type, name)], body, [argument lists], kind,
   helpers it calls)."""
   kind = random.choice(['expr', 'expr', 'expr', 'bool', 'bits', 'float', 'store', 'bitstore',
-                        'litstore', 'call'])
+                        'litstore', 'call', 'mixed', 'mixed'])
   helpers = ''
   fam = random.choice(FAMILIES)
   ts = [random.choice(fam) for _ in range(random.choice([1, 2, 2, 3]))]
@@ -237,6 +334,8 @@ def function(i):
   elif kind == 'call':
     rt = 'uint64_t'
     helpers, params, body = call(i, random.choice(CALL_TYPES))
+  elif kind == 'mixed':
+    helpers, params, rt, body = mixed(i)
   else:
     m, rt, _ = random.choice(FIELDS)
     op = random.choice(['+=', '-=', '*=', '&=', '|=', '^=', '<<=', '='])
