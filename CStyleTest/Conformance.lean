@@ -280,6 +280,43 @@ bool cond_bit_field(bool k) {
 }
 #guard cond_bit_field true
 
+/-! Constant arms keep their own types: a cast or a suffix gives one its type, and the other
+converts to the common type, not to it. -/
+
+bool cond_const_cast(bool k) {
+  return (k ? ((int8_t)3) : 247) < 1;
+}
+#guard !cond_const_cast false
+#guard !cond_const_cast true
+
+int32_t cond_const_cast_sum(bool k) {
+  return (k ? ((uint8_t)3) : (200 + 100)) + 1;
+}
+#guard cond_const_cast_sum false == 301
+#guard cond_const_cast_sum true == 4
+
+int32_t cond_const_cast_return(bool k) {
+  return k ? ((int8_t)3) : 247;
+}
+#guard cond_const_cast_return false == 247
+#guard cond_const_cast_return true == 3
+
+uint64_t cond_const_suffix(uint8_t z) {
+  return (((0 - 127) > (z * (-100))) ? (0xFFFF + 0xFFFF) : (65536 * 1ull)) * 0x10000;
+}
+#guard cond_const_suffix 255 == 8589803520
+
+uint64_t cond_const_suffix_arm(bool k) {
+  return (k ? 1ull : -1) + 1;
+}
+#guard cond_const_suffix_arm false == 0
+
+int64_t cond_const_nested(bool k, bool j) {
+  return (k ? (j ? ((int8_t)3) : 200) : 100000000000) - 1;
+}
+#guard cond_const_nested true false == 199
+#guard cond_const_nested false false == 99999999999
+
 /-! ## Usual arithmetic conversions -/
 
 uint32_t mixed_unsigned(uint8_t a, uint32_t b) {
