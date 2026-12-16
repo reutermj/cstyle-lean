@@ -181,55 +181,94 @@ where
 meta def decrMessage (lv : String) : String :=
   s!"`--` starts a Lean comment, so this is not a decrement: write `{lv} -= 1`"
 
-/-- Fails where the whitespace after the last token holds a comment that reads as a decrement
-(`decrComment?`), with `decrMessage` at the comment; otherwise succeeds, consuming nothing. -/
-meta def noDecrFn : Parser.ParserFn := fun _ s =>
-  match s.stxStack.back.getTailInfo with
-  | .original _ _ ws _ =>
-    let cs := ws.toString.toList
-    match decrComment? cs with
-    | some (i, _, lv) => s.mkUnexpectedErrorAt (decrMessage lv) ((cs.take i).foldl (· + ·) ws.startPos)
-    | none => s
-  | _ => s
+/-- Whether `cs` starts, after spaces, with `;`, `)` or `,`, as what follows a decrement does. -/
+meta def endsDecr (cs : List Char) : Bool :=
+  match cs.dropWhile (fun c => c == ' ' || c == '\t') with
+  | c :: _ => c == ';' || c == ')' || c == ','
+  | [] => false
 
-/-- Fails where the input ahead starts with a C lvalue and then `--` and `;`, `)` or `,`, as in
-`x--;` and `i--)`, where Lean reads the `--` as the start of a comment, with `decrMessage` at the
-`--`; otherwise succeeds, consuming nothing. The error is further on than where any statement
-fails to parse, so it is the one reported. -/
-meta def noDecrAheadFn : Parser.ParserFn := fun c s =>
-  let line := ((⟨c.inputString, s.pos, c.endPos⟩ : Substring.Raw).takeWhile (· != '\n')).toString
-  let cs := line.toList
-  match skipLvalue cs with
-  | some ('-' :: '-' :: r) =>
-    match r.dropWhile (fun c => c == ' ' || c == '\t') with
-    | c :: _ =>
-      if c == ';' || c == ')' || c == ',' then
-        let lv := cs.take (cs.length - r.length - 2)
-        s.mkUnexpectedErrorAt (decrMessage (String.ofList lv).trimAscii.toString)
-          (lv.foldl (· + ·) s.pos)
-      else s
-    | [] => s
-  | _ => s
+/-- The first decrement in `cs`, C source starting at `pos`, that Lean reads as a comment: `x--`
+(`x--;`, `while (x--)`, `y = x--;`) or a comment `--x` (`--x;`, `for (...; --i)`), followed by `;`,
+`)` or `,`. Where its `--` is, and the lvalue. Lean's comments and C's string and character
+literals are skipped; `-- text` is a comment. -/
+meta partial def findDecr? (cs : List Char) (pos : String.Pos.Raw) (prev := ' ') :
+    Option (String.Pos.Raw × String) :=
+  match cs with
+  | [] => none
+  | '/' :: '-' :: cs => skipBlock cs (pos + '/' + '-') 1
+  | '-' :: '-' :: rest =>
+    match skipLvalue rest with
+    | some r => if endsDecr r then some (pos, lvText rest r) else skipLine rest (pos + '-' + '-')
+    | none => skipLine rest (pos + '-' + '-')
+  | c :: rest =>
+    if c == '"' || c == '\'' then skipQuoted c rest (pos + c)
+    else if (c.isAlpha || c == '_') && !isCIdChar prev then
+      match skipLvalue cs with
+      | some ('-' :: '-' :: r) =>
+        if endsDecr r then
+          let lv := cs.take (cs.length - r.length - 2)
+          some (lv.foldl (· + ·) pos, lvText cs ('-' :: '-' :: r))
+        else findDecr? rest (pos + c) c
+      | _ => findDecr? rest (pos + c) c
+    else findDecr? rest (pos + c) c
+where
+  lvText (cs r : List Char) : String :=
+    String.ofList (cs.take (cs.length - r.length)) |>.trimAscii.toString
+  skipLine (cs : List Char) (pos : String.Pos.Raw) : Option (String.Pos.Raw × String) :=
+    let line := cs.takeWhile (· != '\n')
+    findDecr? (cs.drop line.length) (line.foldl (· + ·) pos)
+  skipQuoted (q : Char) : List Char → String.Pos.Raw → Option (String.Pos.Raw × String)
+    | '\\' :: c :: cs, pos => skipQuoted q cs (pos + '\\' + c)
+    | c :: cs, pos =>
+      if c == q || c == '\n' then findDecr? cs (pos + c) else skipQuoted q cs (pos + c)
+    | [], _ => none
+  /-- Past the end of a block comment, nested `depth` deep. -/
+  skipBlock : List Char → String.Pos.Raw → Nat → Option (String.Pos.Raw × String)
+    | '-' :: '/' :: cs, pos, 1 => findDecr? cs (pos + '-' + '/')
+    | '-' :: '/' :: cs, pos, d => skipBlock cs (pos + '-' + '/') (d - 1)
+    | '/' :: '-' :: cs, pos, d => skipBlock cs (pos + '/' + '-') (d + 1)
+    | c :: cs, pos, d => skipBlock cs (pos + c) d
+    | [], _, _ => none
 
-/-- Checks that no comment after the last token reads as a decrement (`noDecrFn`). -/
-meta def noDecr : Parser.Parser where
-  fn := noDecrFn
+/-- The byte of `s` at `p`, or 0 past its end. -/
+meta def srcByte (s : String) (p : String.Pos.Raw) : UInt8 :=
+  if h : p < s.rawEndPos then s.getUTF8Byte p h else 0
 
-/-- Checks that the input ahead is not `x--;` (`noDecrAheadFn`). -/
-meta def noDecrAhead : Parser.Parser where
-  fn := noDecrAheadFn
+/-- Where the C declaration starting at `p` in `s` ends, as far as its layout tells: before the
+first line after its first that is not indented, or after it if it is the closing `}`. -/
+meta partial def declEnd (s : String) (p stop : String.Pos.Raw) (first := true) : String.Pos.Raw :=
+  if p ≥ stop then stop else
+  let b := srcByte s p
+  if !first && !(b == 32 || b == 9 || b == 10 || b == 13) then
+    if b == 125 then lineEnd p else p
+  else declEnd s ⟨(lineEnd p).byteIdx + 1⟩ stop false
+where
+  lineEnd (p : String.Pos.Raw) : String.Pos.Raw :=
+    if p ≥ stop || srcByte s p == 10 then p else lineEnd ⟨p.byteIdx + 1⟩
 
-@[combinator_formatter noDecr, combinator_formatter noDecrAhead]
-meta def noDecr.formatter : PrettyPrinter.Formatter := pure ()
-@[combinator_parenthesizer noDecr, combinator_parenthesizer noDecrAhead]
-meta def noDecr.parenthesizer : PrettyPrinter.Parenthesizer := pure ()
+/-- A C declaration. Where it fails to parse, the error is a decrement that Lean reads as a
+comment, if its text has one (`findDecr?`), at its `--`: with part of a line taken as a comment,
+the declaration fails to parse further on, with an error that does not say why. Declarations that
+parse, as `{ x--; }` may as something else, are checked as they are translated
+(`checkNoIncDec`). -/
+meta def cdeclChecked : Parser.Parser :=
+  let p := Parser.categoryParser `cdecl 0
+  { p with fn := fun c s =>
+    let start := s.pos
+    let size := s.stackSize
+    let s := p.fn c s
+    if !s.hasError || c.quotDepth > 0 then s else
+    let stop := declEnd c.inputString start c.endPos
+    match findDecr? (Substring.Raw.toString ⟨c.inputString, start, stop⟩).toList start with
+    | some (pos, lv) => (s.restore size start).mkUnexpectedErrorAt (decrMessage lv) pos
+    | none => s }
 
-/-- The `;` before a `for` loop's steps, which fails with `decrMessage` where the steps are a
-decrement that Lean reads as a comment, `for (...; --i)` or `for (...; i--)`. -/
-meta def forStepsSemi : Parser.Parser := Parser.symbol ";" >> noDecr >> noDecrAhead
-
-/-- A statement in a block or a `case`, which fails with `decrMessage` where it is `x--;`. -/
-meta def cstmtChecked : Parser.Parser := noDecrAhead >> Parser.categoryParser `cstmt 0
+@[combinator_formatter cdeclChecked]
+meta def cdeclChecked.formatter : PrettyPrinter.Formatter :=
+  PrettyPrinter.Formatter.categoryParser.formatter `cdecl
+@[combinator_parenthesizer cdeclChecked]
+meta def cdeclChecked.parenthesizer : PrettyPrinter.Parenthesizer :=
+  PrettyPrinter.Parenthesizer.categoryParser.parenthesizer `cdecl 0
 
 /-! ## Statements -/
 
@@ -245,11 +284,11 @@ has neither, and C code writes `x += 1` and `x -= 1`. -/
 syntax (name := postIncr) cexpr "++" : csimple
 @[inherit_doc postIncr] syntax (name := preIncr) "++" cexpr : csimple
 
-syntax cblock := "{" cstmtChecked* "}"
+syntax cblock := "{" cstmt* "}"
 syntax cforinit := cvardecl <|> csimple,+
 -- `!`: a case's statements end at the next label, which would otherwise parse as the start of
 -- an assignment to a variable named `case`.
-syntax ccaseStmt := !(&"case" <|> &"default") cstmtChecked
+syntax ccaseStmt := !(&"case" <|> &"default") cstmt
 syntax ccaseLabel := (&"case" cexpr) <|> &"default"
 syntax ccase := ccaseLabel ":" ccaseStmt*
 
@@ -263,7 +302,7 @@ syntax (name := sContinue) "continue" ";" : cstmt
 syntax (name := sIf) "if" "(" cexpr ")" cstmt (" else " cstmt)? : cstmt
 syntax (name := sWhile) "while" "(" cexpr ")" cstmt : cstmt
 syntax (name := sDoWhile) "do" cstmt "while" "(" cexpr ")" ";" : cstmt
-syntax (name := sFor) "for" "(" (cforinit)? ";" (cexpr)? forStepsSemi csimple,* ")" cstmt : cstmt
+syntax (name := sFor) "for" "(" (cforinit)? ";" (cexpr)? ";" csimple,* ")" cstmt : cstmt
 syntax (name := sSwitch) &"switch" "(" cexpr ")" "{" ccase* "}" : cstmt
 
 /-! ## Declarations -/
@@ -1917,9 +1956,17 @@ meta def incrError (s : Syntax) : MacroM α :=
   let lv := (if s.isOfKind ``postIncr then s[0] else s[1]).reprint.getD "x" |>.trimAscii.toString
   Macro.throwErrorAt s s!"`++` is not supported: write `{lv} += 1`"
 
-/-- Rejects `x++` and `++x` in `s`, a function's body, and a comment there that reads as a
-decrement, `--x;`: C would run it, and Lean skips it. -/
-meta partial def checkNoIncDec (s : Syntax) : MacroM Unit := do
+/-- The innermost lvalue in `s`, `x`, `p->n`, `a[i]`, ..., whose last token ends at `pos`. -/
+meta partial def lvalueEndingAt? (s : Syntax) (pos : String.Pos.Raw) : Option Syntax :=
+  s.getArgs.findSome? (lvalueEndingAt? · pos) <|>
+    if [``eVar, ``eIndex, ``eMember, ``eArrow, ``eParen, ``eDeref].contains s.getKind &&
+        s.getTailPos? == some pos then some s
+    else none
+
+/-- Rejects `x++` and `++x` in `s`, part of `body`, a function's body, and a comment there that
+reads as a decrement: `--x;`, which C would run and Lean skips, or `x--` and then `;`, `)` or `,`,
+where the rest still parses, as `{ x--; }` does as a brace initializer. -/
+meta partial def checkNoIncDec (body : Syntax) (s : Syntax := body) : MacroM Unit := do
   if s.isOfKind ``postIncr || s.isOfKind ``preIncr then incrError s
   match s with
   | .atom (.original _ _ ws _) _ | .ident (.original _ _ ws _) .. =>
@@ -1928,7 +1975,12 @@ meta partial def checkNoIncDec (s : Syntax) : MacroM Unit := do
       let start := (cs.take i).foldl (fun p c => p + c) ws.startPos
       let ref := Syntax.atom (.synthetic start ((cs.extract i (i + n)).foldl (· + ·) start)) ""
       Macro.throwErrorAt ref (decrMessage lv)
-  | _ => s.getArgs.forM checkNoIncDec
+    if let '-' :: '-' :: r := cs then
+      if endsDecr r then
+        let ref := Syntax.atom (.synthetic ws.startPos (ws.startPos + '-' + '-')) ""
+        let lv := (lvalueEndingAt? body ws.startPos).bind (·.unsetTrailing.reprint) |>.getD "x"
+        Macro.throwErrorAt ref (decrMessage lv.trimAscii.toString)
+  | _ => s.getArgs.forM (checkNoIncDec body ·)
 
 meta def transAssign (ctx : Ctx) (lv rhs : TSyntax `cexpr) (g : Term → Term → MacroM Term) :
     MacroM (Array (TSyntax `doElem)) := do
@@ -3286,7 +3338,7 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
 
 -- Registered last: as a command alternative, `cdecl` would otherwise make the command quotations
 -- above ambiguous.
-syntax (name := cdeclCmd) cdecl : command
+syntax (name := cdeclCmd) cdeclChecked : command
 
 @[command_elab cUnboxed] meta def elabCUnboxed : Lean.Elab.Command.CommandElab := fun stx => do
   let cmd := stx[1]
