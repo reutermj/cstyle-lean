@@ -26,6 +26,10 @@ namespace CStyle
 
 open Lean Elab Command
 
+-- `s[i]` on `Syntax` leaves the goal `True`; close it before `get_elem_tactic`'s slower rules
+-- (see `CStyle/Syntax.lean`).
+local macro_rules | `(tactic| get_elem_tactic_extensible) => `(tactic| exact True.intro)
+
 namespace ApiRule
 /-- `#check_api M₁, M₂ implementation I₁, I₂`: fails unless the modules depend on the standard
 axioms alone, every `prop_…` and `witness_…` function is proved by `#property` or `#witness`, and,
