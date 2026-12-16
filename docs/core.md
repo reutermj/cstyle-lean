@@ -90,7 +90,7 @@ names a type, as in C.
 | `+`, `-`, `*` on unsigned | Wrap modulo 2^N | Same |
 | `/`, `%` on signed | Truncate toward zero; `%` has the dividend's sign | Same |
 | `&&`, `\|\|` | Evaluate the right side only when needed | Same |
-| `?:` | Evaluates one branch | Same |
+| `?:` | Evaluates one branch, of the arms' common type, promoted: `(k ? a : 0xFFFF) / 10` for a `uint8_t a` divides an `int`, and `k ? 1 : 2.5` is a `double` | Same |
 | `==`, `<`, ... , `!`, `&&`, `\|\|` | `bool` | Restriction: C's result is an `int`; the core's `bool` is not converted implicitly, so `(a < b) + 1` is an error |
 | An integer condition, `if (n)` | True when nonzero | Same. A bare literal, `while (1)`, and a floating condition, `if (d)`: restriction (`while (true)` works) |
 | Operands narrower than `int` (`uint8_t`, `int16_t`, `char`, a bit field narrower than `int`) | Promoted to `int`: for `uint8_t a = 200, b = 56`, `a + b` is 256, and `~a` is -201 | Same |
