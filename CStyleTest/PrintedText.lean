@@ -248,3 +248,25 @@ uint32_t twice(uint32_t x) { struct pair p = { .a = x, .a = 2 }; return p.a; }
 /-- error: cannot print `twice` as C: `. a = 2`: `a` is given twice -/
 #guard_msgs in
 example := c_source% [twice]
+
+/-! `c_source_info%`: what `c_source%` prints, for the checks of the printed file. -/
+
+/--
+info: {"entries":[{"name":"ring_take","printed":true}],"externs":[],"functions":[{"name":"ring_take","static":false}],"printed":true}
+-/
+#guard_msgs in
+#eval IO.print (c_source_info% [ring_take])
+
+-- Each function alone too: `ring_take` prints without `half`.
+/--
+info: {"entries":[{"name":"ring_take","printed":true},{"name":"half","printed":false,"refusal":{"construct":"float","function":"half","reason":"floating-point types are not supported"}}],"printed":false,"refusal":{"construct":"float","function":"half","reason":"floating-point types are not supported"}}
+-/
+#guard_msgs in
+#eval IO.print (c_source_info% [ring_take, half])
+
+-- A refusal of the whole file names no function.
+/--
+info: {"entries":[{"name":"uses_both","printed":false,"refusal":{"construct":null,"function":null,"reason":"the constant `SLOTS` is a macro in C, and a variable or function has the same name: rename one"}}],"printed":false,"refusal":{"construct":null,"function":null,"reason":"the constant `SLOTS` is a macro in C, and a variable or function has the same name: rename one"}}
+-/
+#guard_msgs in
+#eval IO.print (c_source_info% [uses_both])

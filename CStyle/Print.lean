@@ -108,10 +108,45 @@ meta instance : Inhabited (FnM α) := ⟨throwError "unreachable"⟩
 /-- The text of `s`, for a message. -/
 meta def stxText (s : Syntax) : String := " ".intercalate (cTokens s)
 
+/-- A construct the printer refuses: the function it is in and its text, unless it is about the
+whole file, and why. -/
+meta structure Refusal where
+  fn : Option String := none
+  construct : Option String := none
+  reason : String
+
+/-- The tag of a refusal's message. The components after it are the refusal's, `""` for none: a
+refusal is told apart from the printer's other errors, which are failures (see `c_source_info%`). -/
+meta def refusalTag : Name := `CStyle.Print.refusal
+
+/-- Throws the refusal `r`. -/
+meta def throwRefusal (r : Refusal) : TermElabM α := do
+  let text := match r.fn, r.construct with
+    | some f, some c => s!"cannot print `{f}` as C: `{c}`: {r.reason}"
+    | some f, none => s!"cannot print `{f}` as C: {r.reason}"
+    | _, _ => s!"cannot print as C: {r.reason}"
+  let tag := ((refusalTag.str (r.fn.getD "")).str (r.construct.getD "")).str r.reason
+  throwError (MessageData.tagged tag text)
+
+/-- The refusal the exception `e` is, if it is one. -/
+meta def refusalOf? (e : Exception) : Option Refusal :=
+  match e with
+  | .error _ m => go m
+  | .internal .. => none
+where
+  go : MessageData → Option Refusal
+    | .tagged (.str (.str (.str t f) c) why) m =>
+      if t == refusalTag then
+        some { fn := if f.isEmpty then none else f, construct := if c.isEmpty then none else c,
+               reason := why }
+      else go m
+    | .withContext _ m | .withNamingContext _ m => go m
+    | _ => none
+
 /-- An error about `s` in the function being printed. Its position is in the file that declared
 it, so the message quotes it. -/
 meta def refuse (s : Syntax) (why : String) : FnM α := do
-  throwError "cannot print `{(← get).src.name}` as C: `{stxText s}`: {why}"
+  throwRefusal { fn := toString (← get).src.name, construct := stxText s, reason := why }
 
 meta def seqOf (ss : Array S) : S :=
   if ss.isEmpty then .skip else ss.pop.foldr (fun a b => .seq a b) ss.back!
@@ -1470,15 +1505,15 @@ meta def checkNames : PrintM Unit := do
   for (_, c, _) in st.consts do
     if st.locals.contains c || st.statics.fold (fun b _ v => b || v.c == c) false ||
         st.fns.any (·.name == c) then
-      throwError "cannot print as C: the constant `{c}` is a macro in C, and a variable or function \
-        has the same name: rename one"
+      throwRefusal { reason := s!"the constant `{c}` is a macro in C, and a variable or function \
+        has the same name: rename one" }
     if st.members.contains c then
-      throwError "cannot print as C: the constant `{c}` is a macro in C, and a struct member has the \
-        same name: rename one"
+      throwRefusal { reason := s!"the constant `{c}` is a macro in C, and a struct member has the \
+        same name: rename one" }
   for (_, v) in st.statics.toList do
     if st.locals.contains v.c || st.fns.any (·.name == v.c) then
-      throwError "cannot print as C: the static variable `{v.c}` shares its name with a variable or \
-        function: rename one"
+      throwRefusal { reason := s!"the static variable `{v.c}` shares its name with a variable or \
+        function: rename one" }
 
 /-- The parts of a printed file: what precedes its static variables, and the rest. -/
 meta def printedParts (header? : Option String) (exports : Array Name) :
@@ -1532,12 +1567,21 @@ exports and their types, instead of declaring them. `c_source% [f, g]`: the func
 Compile it with `-fwrapv`, as the kernel does: signed overflow wraps in the core. -/
 scoped syntax (name := cSourceTerm) (priority := high)
   "c_source%" (("[" ident,* "]") <|> (ident (str)?)) : term
+/-- `c_source_info% M`, for each argument of `c_source%`: what `c_source%` prints, as JSON, for
+the checks of the printed file: `{"printed": true, "functions": [{"name", "static"}],
+"externs": [...]}`, the C functions the file defines and the platform functions it calls, or
+`{"printed": false, "refusal": {"function", "construct", "reason"}}`, the first construct the printer
+refuses; and in both, `"entries"`, the same outcome for each function printed alone, with the
+functions it calls. Errors other than refusals are errors here too. -/
+scoped syntax (name := cSourceInfoTerm) (priority := high)
+  "c_source_info%" (("[" ident,* "]") <|> (ident (str)?)) : term
 /-- `c_difftest% M`: a C program text that compares the functions of `c_source% M` with those of
 `c_glue% M`, which run the code Lean compiles (see `CStyle.Difftest`). -/
 scoped syntax (name := cDifftestTerm) (priority := high) "c_difftest%" ident : term
 end ApiRule
 namespace Ext.Api
 attribute [scoped term_parser high] ApiRule.cSourceTerm
+attribute [scoped term_parser high] ApiRule.cSourceInfoTerm
 attribute [scoped term_parser high] ApiRule.cDifftestTerm
 end Ext.Api
 
@@ -1553,9 +1597,10 @@ meta def printedHeading : String := "// Generated by CStyle. Do not edit.
 // Compile with -fwrapv, which the kernel's -fno-strict-overflow implies: signed overflow wraps.
 "
 
-@[term_elab CStyle.ApiRule.cSourceTerm] meta def elabCSource : TermElab := fun stx _ => do
-  let arg := stx[1]
-  let (head, body) ← StateRefT'.run' (s := ({ mod := .anonymous } : PrintState)) <| withRef arg do
+/-- What `c_source%`'s argument `arg` prints: the module of its functions, the functions, the
+header the file includes, and the exports it declares. -/
+meta def sourcesOf (arg : Syntax) : TermElabM (Name × Array CSource × Option String × Array Name) :=
+  withRef arg do
     if arg[0].isToken "[" then
       let (imported, new) := sourceExt.getState (← getEnv)
       let srcs ← arg[1].getSepArgs.mapM fun f => do
@@ -1564,15 +1609,55 @@ meta def printedHeading : String := "// Generated by CStyle. Do not edit.
         let some e := (new.find? p) <|> imported.findSome? (·.find? p) |
           throwErrorAt f "`{f.getId}` is not a function written in C"
         return { e with kind := "implements" }
-      printFns (srcs[0]?.map (·.mod) |>.getD .anonymous) srcs
-      printedParts none #[]
+      return (srcs[0]?.map (·.mod) |>.getD .anonymous, srcs, none, #[])
     else
       let m := arg[0].getId
       let srcs ← implementationsOf arg[0] m
       if srcs.isEmpty then throwErrorAt arg[0] "`{m}` has no implementations (`implements`)"
-      printFns m srcs
-      printedParts (arg[1][0]?.bind (·.isStrLit?)) (srcs.map (·.name))
-  return mkStrLit (printedHeading ++ "\n" ++ "\n".intercalate (head ++ body).toList)
+      return (m, srcs, arg[1][0]?.bind (·.isStrLit?), srcs.map (·.name))
+
+/-- The file printing `srcs`, functions of the module `mod`, prints, and the state that printed
+it. -/
+meta def printFile (mod : Name) (srcs : Array CSource) (header? : Option String)
+    (exports : Array Name) : TermElabM (String × PrintState) :=
+  StateRefT'.run (s := ({ mod := .anonymous } : PrintState)) do
+    printFns mod srcs
+    let (head, body) ← printedParts header? exports
+    return printedHeading ++ "\n" ++ "\n".intercalate (head ++ body).toList
+
+@[term_elab CStyle.ApiRule.cSourceTerm] meta def elabCSource : TermElab := fun stx _ => do
+  let (mod, srcs, header?, exports) ← sourcesOf stx[1]
+  let (text, _) ← withRef stx[1] <| printFile mod srcs header? exports
+  return mkStrLit text
+
+/-- `x`'s result, or the refusal it throws. Any other error is thrown. -/
+meta def refusalOr (x : TermElabM α) : TermElabM (Except Refusal α) :=
+  try .ok <$> x catch e =>
+    match refusalOf? e with
+    | some r => return .error r
+    | none => throw e
+
+meta def Print.Refusal.toJson (r : Refusal) : Json :=
+  Json.mkObj [("function", Lean.toJson r.fn), ("construct", Lean.toJson r.construct),
+    ("reason", Json.str r.reason)]
+
+@[term_elab CStyle.ApiRule.cSourceInfoTerm] meta def elabCSourceInfo : TermElab := fun stx _ => do
+  let (mod, srcs, header?, exports) ← sourcesOf stx[1]
+  withRef stx[1] do
+  -- Each function alone, with the functions it calls: a refusal stops the whole file at the first.
+  let entries ← srcs.mapM fun src => do
+    let r ← refusalOr <| (printFns mod #[src] *> checkNames).run' { mod := .anonymous }
+    return Json.mkObj <| ("name", Json.str (toString src.name)) :: match r with
+      | .ok _ => [("printed", Json.bool true)]
+      | .error r => [("printed", Json.bool false), ("refusal", r.toJson)]
+  let fields ← match ← refusalOr (printFile mod srcs header? exports) with
+    | .ok (_, st) => pure [
+        ("printed", Json.bool true),
+        ("functions", Json.arr <| st.fns.map fun f =>
+          Json.mkObj [("name", Json.str f.name), ("static", Json.bool f.static)]),
+        ("externs", Json.arr <| st.externs.map fun (c, _) => Json.str c)]
+    | .error r => pure [("printed", Json.bool false), ("refusal", r.toJson)]
+  return mkStrLit ((Json.mkObj (fields ++ [("entries", Json.arr entries)])).compress ++ "\n")
 
 /-! ### Differential tests -/
 
