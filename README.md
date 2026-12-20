@@ -490,9 +490,10 @@ in the order the module declares them, after the C declarations of the types the
 comes after the types its declaration needs, as C requires a struct before a struct holding it,
 and a type no export uses is left out. After the types, it declares as macros the constants of
 those types, such as `NH_OK` of `nh_status`, from the modules of the exports and of those types, by
-value: a caller compares what a function returns with them. A macro that would rename a parameter,
-a member or another name in the header is an error. `c_header% [f, g]` is the header of the
-exports `f` and `g`, from any module.
+value: a caller compares what a function returns with them. A macro that would rename a word of C
+or its headers (`NULL`, `size_t`, the kernel's `current`), a parameter, a member or another name in
+the header is an error. `c_header% [f, g]` is the header of the exports `f` and `g`, from any
+module.
 
 A header declares structs with C's layout (without the conversions `cstyle_c_structs` adds, so it
 needs no `lean.h`), enums, typedefs and incomplete structs. An export using another type, such as

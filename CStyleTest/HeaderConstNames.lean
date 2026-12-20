@@ -73,3 +73,27 @@ typedef int32_t hc_status;
 
 hc_status hn_imported_f(void);
 "#
+
+-- A word of C or its headers: as a macro, it would break every file including the header.
+typedef int32_t hn_word;
+const hn_word current = 1;
+
+export hn_word hn_word_f(void) { return 0; }
+
+/--
+error: the constant `current` would be the macro `current` in the header, a word of C or its headers: rename it
+-/
+#guard_msgs in
+example : String := c_header% [hn_word_f]
+
+-- A standard macro the header text does not use.
+typedef int32_t hn_limit;
+const hn_limit SIZE_MAX = 7;
+
+export hn_limit hn_limit_f(void) { return 0; }
+
+/--
+error: the constant `SIZE_MAX` would be the macro `SIZE_MAX` in the header, a word of C or its headers: rename it
+-/
+#guard_msgs in
+example : String := c_header% [hn_limit_f]

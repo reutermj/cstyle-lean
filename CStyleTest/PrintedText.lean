@@ -334,6 +334,14 @@ error: cannot print as C: the constant `SLOTS` is a macro in C, and a variable o
 #guard_msgs in
 example := c_source% [uses_both]
 
+const uint32_t current = 1;
+uint32_t uses_current(void) { return current; }
+/--
+error: cannot print `uses_current` as C: `current`: `current` is a word of C or its headers: rename it
+-/
+#guard_msgs in
+example := c_source% [uses_current]
+
 
 /-! Structs. -/
 

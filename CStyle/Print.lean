@@ -157,15 +157,6 @@ meta def refuse (s : Syntax) (why : String) : FnM α := do
 meta def seqOf (ss : Array S) : S :=
   if ss.isEmpty then .skip else ss.pop.foldr (fun a b => .seq a b) ss.back!
 
-/-- The words C or its standard headers reserve, which the core lets a name be. -/
-meta def reservedWords : List String :=
-  ["auto", "register", "volatile", "restrict", "inline", "goto", "asm", "typeof", "signed",
-   "unsigned", "short", "long", "int", "char", "float", "double", "void", "extern", "static",
-   "const", "sizeof", "typedef", "struct", "union", "enum", "switch", "case", "default", "if",
-   "else", "while", "do", "for", "return", "break", "continue", "bool", "true", "false", "NULL",
-   "current", "linux", "unix", "alignas", "alignof", "constexpr", "nullptr", "static_assert",
-   "thread_local"]
-
 /-! ### Types -/
 
 /-- In the scope the function was declared in. -/
@@ -405,6 +396,7 @@ meta def transGlobal (s : Syntax) (x : Name) : FnM Typed := do
     refuse s "not a variable, a constant or an enumerator"
   let env ← getEnv
   let c := x.getString!
+  if reservedWords.contains c then refuse s s!"`{c}` is a word of C or its headers: rename it"
   if let some v := enumeratorValue? env n then
     -- Its enum's declaration declares it.
     if let some ty := (← getConstInfo n).type.constName? then

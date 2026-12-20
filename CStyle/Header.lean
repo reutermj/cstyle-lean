@@ -84,6 +84,21 @@ meta partial def declareType (user n : Name) : StateT HeaderState TermElabM Unit
   throwError "`{user}` uses `{n}`, which has no C declaration for a header: a header can declare \
     structs with C's layout, enums, typedefs and incomplete structs"
 
+/-- The words C or its standard headers reserve, which the core lets a name be: keywords, and the
+types and macros of the headers a header or printed file includes, the kernel's among them. -/
+meta def reservedWords : List String :=
+  ["auto", "register", "volatile", "restrict", "inline", "goto", "asm", "typeof", "signed",
+   "unsigned", "short", "long", "int", "char", "float", "double", "void", "extern", "static",
+   "const", "sizeof", "typedef", "struct", "union", "enum", "switch", "case", "default", "if",
+   "else", "while", "do", "for", "return", "break", "continue", "bool", "true", "false", "NULL",
+   "current", "linux", "unix", "alignas", "alignof", "constexpr", "nullptr", "static_assert",
+   "thread_local",
+   "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+   "size_t", "ssize_t", "intptr_t", "uintptr_t", "ptrdiff_t", "INT8_MIN", "INT16_MIN", "INT32_MIN",
+   "INT64_MIN", "INT8_MAX", "INT16_MAX", "INT32_MAX", "INT64_MAX", "UINT8_MAX", "UINT16_MAX",
+   "UINT32_MAX", "UINT64_MAX", "SIZE_MAX", "SSIZE_MAX", "INTPTR_MIN", "INTPTR_MAX", "UINTPTR_MAX",
+   "PTRDIFF_MIN", "PTRDIFF_MAX", "offsetof", "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64"]
+
 /-- The Lean scalar type `n` as a C type. -/
 meta def tyOfName? : Name → Option Ty
   | ``Bool => some .bool
@@ -156,7 +171,8 @@ meta def headerConsts (fs : Array Name) :
         `{x.getString!}`: rename one"
   return sorted.map fun (v, x, t) => (x, x.getString!, constMacroText t v)
 
-/-- The identifiers in the C text `s`, outside string literals and comments. -/
+/-- The identifiers in the C text `s`, outside string literals and `//` comments. Words in a `/* */`
+comment or a character literal count too: a name found there is refused needlessly, never missed. -/
 meta def cIdents (s : String) : Std.HashSet String := Id.run do
   let mut out := {}
   let mut cur := ""
@@ -177,11 +193,15 @@ meta def cIdents (s : String) : Std.HashSet String := Id.run do
     prev := ch
   return if cur.isEmpty then out else out.insert cur
 
-/-- Checks that no macro of the header's constants `consts` renames a name in the declaration of
-a type it declares (`decls`), or in the prototype of an export (`protos`): a parameter, a member,
-a type, an enumerator or a function. -/
+/-- Checks that no macro of the header's constants `consts` renames a word of C or its headers, or
+a name in the declaration of a type it declares (`decls`) or in the prototype of an export
+(`protos`): a parameter, a member, a type, an enumerator or a function. -/
 meta def checkConstNames (consts : Array (Name × String × String)) (decls : Array (Name × String))
     (protos : Array (Name × String)) : TermElabM Unit := do
+  for (x, c, _) in consts do
+    if reservedWords.contains c then
+      throwError "the constant `{x}` would be the macro `{c}` in the header, a word of C or its \
+        headers: rename it"
   for (n, text, what) in decls.map (fun (n, d) => (n, d, "the declaration of")) ++
       protos.map (fun (f, p) => (f, p, "the prototype of")) do
     let ids := cIdents text
