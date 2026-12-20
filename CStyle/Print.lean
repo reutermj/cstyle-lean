@@ -36,8 +36,9 @@ namespace Print
 /-- What a C name in a function stands for. -/
 meta inductive VarKind where
   | scalar
-  /-- An array of `n` elements. -/
-  | array (n : Nat)
+  /-- An array of `n` elements. An array parameter `T a[]` is a pointer to its first element, `n` a
+  parameter after it. -/
+  | array (n : CAst.Len)
   /-- A pointer parameter to a scalar: `x` is the pointer, `*x` the variable. -/
   | out
   deriving BEq, Inhabited
@@ -55,8 +56,8 @@ meta structure Callee where
   c : String
   /-- The result's type and its C spelling; `none` for `void`. -/
   ret : Option (Ty × String)
-  /-- The parameters' types, and whether each is a pointer written through. -/
-  params : Array (Ty × Bool)
+  /-- The parameters, as the function names them. -/
+  params : Array Var
   /-- It writes nothing its caller can see, and calls nothing that does. -/
   pure : Bool
   deriving Inhabited
@@ -541,10 +542,15 @@ meta def hoisting (x : FnM α) : FnM (Array S × α) := do
 /-- Checks that making the calls `pre` before evaluating `e` changes nothing `e` reads. -/
 meta def checkOrder (s : Syntax) (pre : Array S) (es : List E) : FnM Unit := do
   if pre.isEmpty then return
-  let statics ← staticNames
+  -- An array passed to a call may be written by it, as a static variable may.
+  let passed := pre.toList.flatMap fun
+    | .call _ _ args => args.filterMap fun | .arr p _ => some p.root | _ => none
+    | _ => []
+  let statics := (← staticNames).insertMany passed
   if es.any (readsShared statics) then
-    refuse s "it calls a function that writes something, and also reads a static variable, \
-      through a pointer or through another call, which the call may change: make it two statements"
+    refuse s "it calls a function that writes something, and also reads a static variable, an \
+      array the call is passed, through a pointer or through another call, which the call may \
+      change: make it two statements"
 
 /-- Translates `s` as an inner C scope: its declarations, and what is learned of them, end with
 it. -/
@@ -638,7 +644,7 @@ meta structure PlaceT where
   guards : Array E := #[]
   root : Var
   /-- Its length, if it is an array. -/
-  count : Option Nat := none
+  count : Option CAst.Len := none
   /-- Whether it has its type's alignment, which a member of a packed struct may not have. -/
   aligned : Bool := true
   deriving Inhabited
@@ -693,7 +699,7 @@ meta def memberStep (s : Syntax) (pl : PlaceT) (m : String) : FnM PlaceT := do
   if mem.isBitField then refuse s "bit fields are not supported yet"
   let t ← memberTy s mem
   let align ← alignOf t
-  return { pl with p := .member pl.p m, t, count := mem.count,
+  return { pl with p := .member pl.p m, t, count := mem.count.map .const,
                    aligned := pl.aligned && l.align ≥ align && (mem.offset / 8) % align == 0 }
 
 /-- The members `x` names in `pl`, one for each part of a dotted name: `p->a.b`. -/
@@ -750,15 +756,20 @@ meta partial def transCondE (s : Syntax) : FnM E := do
   return .cmp .ne x.t x.e (.lit x.t 0)
 
 /-- The index `i` into an array of `n`, in a type that holds it, and the test it needs, if any. -/
-meta partial def transIndex (s : Syntax) (n : Nat) : FnM (E × Option E) := do
+meta partial def transIndex (s : Syntax) (n : CAst.Len) : FnM (E × Option E) := do
   let i := promote (← transE s)
   if i.t.isPtr || i.t.isAgg || i.t == .bool then refuse s "not an index"
   let (l, h) := rangeOf (← get).facts i.e
   -- A negative index is 0 in the core.
   let (i, l) : Typed × Int := if l ≥ 0 then (i, l) else
     (⟨.cond i.t (.cmp .lt i.t i.e (.lit i.t 0)) (.lit i.t 0) i.e, i.t⟩, 0)
-  if l ≥ 0 && h < n then return (i.e, none)
-  return (i.e, some (.cmp .lt i.t i.e (.lit i.t n)))
+  match n with
+  | .const n =>
+    if l ≥ 0 && h < n then return (i.e, none)
+    return (i.e, some (.cmp .lt i.t i.e (.lit i.t n)))
+  -- An array parameter's length is known only when the function runs. The index is not negative
+  -- here, so it converts to `size_t` with its value.
+  | .var len => return (i.e, some (.cmp .lt .size (conv i .size) (.var .size len)))
 
 /-- The object `s` names: a variable, a member, an element or `*p`. -/
 meta partial def transPlace (s : Syntax) : FnM PlaceT := do
@@ -849,9 +860,20 @@ meta partial def initWrites (pl : PlaceT) (s : Syntax) : FnM (Array (PlaceT × E
 meta partial def transArgs (s : Syntax) (f : Callee) (args : Array Syntax) : FnM (List CAst.Arg) := do
   unless args.size == f.params.size do refuse s "the wrong number of arguments"
   let mut out := #[]
-  for (a, (t, isOut)) in args.zip f.params do
+  for (a, p) in args.zip f.params do
     let a := unparen a
-    if !isOut then
+    let t := p.t
+    if let .array _ := p.kind then
+      let pl ← transPlace a
+      let some n := pl.count | refuse a "not an array"
+      unless pl.t == t do refuse a s!"not an array of `{t.c}`"
+      unless pl.guards.isEmpty do
+        refuse a "an element's array is passed only with its index known to be in bounds: test it first"
+      unless pl.aligned do refuse a "a member of a packed struct may not be aligned for its type"
+      if pl.root.isConst && !p.isConst then refuse a "it is `const`"
+      out := out.push (.arr pl.p n)
+      continue
+    if p.kind == .scalar then
       out := out.push (.val (← transValue a t))
       continue
     if a.isOfKind ``eAddr then
@@ -882,7 +904,7 @@ meta partial def transCall (s : Syntax) (dest : Option (Ty → Option CAst.Dest)
     let args ← transArgs s f args
     let es ← args.mapM fun
       | .val e => pure e
-      | .ref _ | .addr _ => refuse s "unreachable"
+      | .ref _ | .addr _ | .arr .. => refuse s "unreachable"
     let some (t, _) := f.ret | return none
     return some ⟨.call t f.c es, t⟩
   let hoist := (← get).hoist
@@ -1111,19 +1133,31 @@ meta partial def calleeOf (s : Syntax) (g : Name) : FnM Callee := do
   modifyThe PrintState fun st =>
     if st.externs.any (·.2.1 == proto) then st
     else { st with externs := st.externs.push (c, proto, ret, params) }
-  return { c, ret, params := params.map fun v => (v.t, v.kind == .out), pure := false }
+  return { c, ret, params, pure := false }
 
-/-- The result and parameters of the function `d`, each parameter named as in C. -/
+/-- The result and parameters of the function `d`, each parameter named as in C. An array
+parameter `T a[]` has its length in a parameter of its own, `a_len`, which C callers pass after it. -/
 meta partial def signature (d : Syntax) : FnM (Option (Ty × String) × Array Var) := do
   let ret ← transTy d[2] d[3].getNumArgs
   let mut out := #[]
+  let mut names : Std.HashSet String := d[6].getSepArgs.foldl (init := {}) fun ns p =>
+    if p[3].getNumArgs > 0 then ns.insert p[3][0].getId.toString else ns
   for p in d[6].getSepArgs do
     if isVoidParam p then continue
     let stars := p[2].getNumArgs
     let x := (optional? p[3]).map (·.getId.toString) |>.getD ""
-    if p[3].getNumArgs > 0 && p[3][1].getNumArgs > 0 then
-      refuse p "an array parameter's length is not known in C, so its indexes cannot be checked"
     let isConst := (optional? p[0]).isSome
+    if p[3].getNumArgs > 0 && p[3][1].getNumArgs > 0 then
+      if stars > 0 then refuse p "an array of pointers is not supported"
+      let (t, _) ← valueTy p[1] 0
+      let mut len := x ++ "_len"
+      let mut k := 1
+      while names.contains len do
+        len := s!"{x}_len_{k}"
+        k := k + 1
+      names := names.insert len
+      out := out.push { c := x, t, kind := .array (.var len), isConst }
+      continue
     -- `T *p` is a handle for an incomplete `T`, and otherwise a pointer to a `T`.
     let scalar := (scalarName? ⟨p[1]⟩).isSome
     let value? ← if stars == 0 || (stars == 1 && !scalar) then
@@ -1222,7 +1256,7 @@ meta partial def transDecls (d : Syntax) : FnM (Array S) := do
     if isArray then
       let (n, es) ← arrayDecl decl t
       let y ← declareName decl x.toString
-      modify fun st => { st with vars := st.vars.insert x { c := y, t, kind := .array n, isConst } }
+      modify fun st => { st with vars := st.vars.insert x { c := y, t, kind := .array (.const n), isConst } }
       out := out.push (.declArr t c y n es)
       continue
     if brace.isSome && !t.isAgg then
@@ -1456,18 +1490,25 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
     let mut vars : Std.HashMap Name Var := {}
     for v in params do
       let _ ← declareName d[4] v.c
+      if let .array (.var len) := v.kind then
+        let _ ← declareName d[4] len
       vars := vars.insert (.mkSimple v.c) v
     modify fun st => { st with ret, vars }
     -- A call of itself writes at least what its own pointers and static variables say; its
     -- callers learn more once it is translated.
-    let callee : Callee := { c, ret, params := params.map fun v => (v.t, v.kind == .out), pure := false }
+    let callee : Callee := { c, ret, params, pure := false }
     modifyThe PrintState fun st => { st with callees := st.callees.insert key callee }
     let mut out := #[]
     for t in d[8][1].getArgs do out := out ++ (← transStmtM t)
     let body := seqOf out
     let statics ← staticNames
-    let callee := { callee with pure := pureS statics body && params.all (·.kind != .out) }
-    let sig := (abiSignature d[2] d[3].getNumArgs d[4] ps).dropEnd 1 |>.toString
+    -- One taking an array is called as a statement, `Arg.arr` passing the array.
+    let callee := { callee with pure := pureS statics body && params.all (·.kind == .scalar) }
+    let texts := (ps.filter (!isVoidParam ·)).zip params |>.map fun (p, v) => match v.kind with
+      | .array (.var len) =>
+        s!"{if v.isConst then "const " else ""}{" ".intercalate (cTokens p[1])} *{v.c}, size_t {len}"
+      | _ => cParamText p
+    let sig := s!"{" ".intercalate (cTokens d[2])} {"".pushn '*' d[3].getNumArgs}{c}{cParamList texts}"
     let fn : Fn := { name := c, sig, static := src.kind != "implements", body }
     if (← getThe PrintState).fns.any (·.name == c) then
       refuse d[4] s!"two functions are named `{c}`"
@@ -1520,7 +1561,7 @@ meta def addStatics : PrintM Unit := do
         let (n, es) ← arrayDecl decl t
         let es ← es.mapM folded
         let init := if es.isEmpty then "" else s!" = \{{", ".intercalate (es.map E.initText)}}"
-        return ({ c := x.toString, t, kind := .array n, static := true }, s!"{head}[{n}]{init};")
+        return ({ c := x.toString, t, kind := .array (.const n), static := true }, s!"{head}[{n}]{init};")
       if t.isAgg then
         let init := if decl[3].getNumArgs == 2 then some decl[3][1][0] else none
         let e ← match init with
@@ -1537,7 +1578,7 @@ meta def addStatics : PrintM Unit := do
         let vs ← es.mapM value
         let init := if vs.all (· == 0) then "" else
           s!" = \{{", ".intercalate (vs.map fun v => E.stored (.lit t v))}}"
-        return ({ c := x.toString, t, kind := .array n, static := true }, s!"{head}[{n}]{init};")
+        return ({ c := x.toString, t, kind := .array (.const n), static := true }, s!"{head}[{n}]{init};")
       let init := if decl[3].getNumArgs == 2 then some decl[3][1][0] else none
       let v ← match init with
         | none => pure 0
@@ -1785,9 +1826,10 @@ meta def externStub (c proto : String) (ret : Option (Ty × String)) (params : A
 meta def callTest (k : Nat) (f : Callee) : String := Id.run do
   let mut src := s!"  case {k}: \{\n"
   let mut args : Array String := #[]
-  for ((t, isOut), i) in f.params.zipIdx do
+  for (p, i) in f.params.zipIdx do
+    let t := p.t
     src := src ++ s!"    {CAst.declText t.c s!"a{i}"} = {ofBits t "pick(&master)"};\n"
-    if isOut then
+    if p.kind == .out then
       src := src ++ s!"    {CAst.declText t.c s!"b{i}"}[2] = \{a{i}, a{i}};\n"
       args := args.push s!"&b{i}[#]"
     else args := args.push s!"a{i}"
@@ -1800,23 +1842,23 @@ meta def callTest (k : Nat) (f : Callee) : String := Id.run do
   src := src ++ call 0 f.c ++ call 1 s!"cstyle_printed_{f.c}"
   let mut same := #["sides[0].log == sides[1].log"]
   if f.ret.isSome then same := same.push "r[0] == r[1]"
-  for ((_, isOut), i) in f.params.zipIdx do
-    if isOut then same := same.push s!"b{i}[0] == b{i}[1]"
+  for (p, i) in f.params.zipIdx do
+    if p.kind == .out then same := same.push s!"b{i}[0] == b{i}[1]"
   src := src ++ s!"    if ({" && ".intercalate same.toList}) \{\n"
   let remember (t : Ty) (e : String) := s!"      seen[next_random(&master) % 16] = {toBits t e};\n"
   if let some (t, _) := f.ret then src := src ++ remember t "r[0]"
-  for ((t, isOut), i) in f.params.zipIdx do
-    if isOut then src := src ++ remember t s!"b{i}[0]"
+  for (p, i) in f.params.zipIdx do
+    if p.kind == .out then src := src ++ remember p.t s!"b{i}[0]"
   src := src ++ "      break;\n    }\n"
   src := src ++ s!"    fprintf(stderr, \"call %u: {f.c} differs\\n\", call);\n"
   let show_ (label : String) (t : Ty) (e : String) :=
     s!"    fprintf(stderr, \"  {label}: %lld\\n\", (long long){toBits t e});\n"
-  for ((t, _), i) in f.params.zipIdx do
-    src := src ++ show_ s!"argument {i + 1}" t s!"a{i}"
+  for (p, i) in f.params.zipIdx do
+    src := src ++ show_ s!"argument {i + 1}" p.t s!"a{i}"
   for (who, j) in [("compiled by Lean", 0), ("printed as C", 1)] do
     if let some (t, _) := f.ret then src := src ++ show_ s!"{who}, result" t s!"r[{j}]"
-    for ((t, isOut), i) in f.params.zipIdx do
-      if isOut then src := src ++ show_ s!"{who}, *argument {i + 1}" t s!"b{i}[{j}]"
+    for (p, i) in f.params.zipIdx do
+      if p.kind == .out then src := src ++ show_ s!"{who}, *argument {i + 1}" p.t s!"b{i}[{j}]"
   return src ++ "    if (sides[0].log != sides[1].log)\n      \
     fprintf(stderr, \"  the platform calls differ\\n\");\n    return 1;\n  }\n"
 

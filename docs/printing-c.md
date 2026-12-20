@@ -59,7 +59,7 @@ The core defines what C leaves undefined, so the printed C says it:
 
 | Core | Printed C |
 |---|---|
-| An index out of bounds reads 0 and writes nothing; a negative one is 0 | `i < 8u ? a[i] : 0u`, `if (i < 8u) { a[i] = v; }`, also inside a path: `d < 2u && i < 4u ? h.devices[d].cores[i].claimed : false` |
+| An index out of bounds reads 0 and writes nothing; a negative one is 0 | `i < 8u ? a[i] : 0u`, `if (i < 8u) { a[i] = v; }`, also inside a path: `d < 2u && i < 4u ? h.devices[d].cores[i].claimed : false`; for an array parameter, `(size_t)i < a_len ? a[i] : 0u` |
 | Division by zero is 0, with the dividend as remainder; `INT_MIN / -1` wraps | `b == 0u ? 0u : a / b` |
 | A shift count is taken modulo the width | `a << (n & 31u)` |
 | A variable without an initializer is 0 | `uint32_t x = 0u;`, `struct pair p = {0};` |
@@ -127,7 +127,8 @@ and why; and the same for each function printed alone. Nothing downstream parses
 ## What it supports
 
 Integers, `bool`, enums, handles, and structs and unions with C's layout; local, parameter and
-static variables; arrays of these with a fixed length; pointer parameters to a scalar or a struct;
+static variables; arrays of these with a fixed length; array parameters (below); pointer parameters
+to a scalar or a struct;
 members, elements and `p->m` at any depth, such as `h.devices[d].cores[i].claimed`; passing the
 address of a variable, a member or an element whose index is known to be in bounds; designated and
 positional initializers and `(T){ ... }`; all statements of the core; calls of other functions,
@@ -144,10 +145,23 @@ bytes of a union outside the member a designated initializer gives. So:
 - A union where one member's padding lies under another member's value is refused: a store of the
   first would leave unspecified what the second reads.
 
-Not yet: bit fields, arrays of unions or of structs holding them with a braced initializer, array
-parameters (`T a[]`, whose length C does not know), strings, floating point, `extern`s taking or
-returning a struct, and functions calling each other. A call that writes something in an arm of
-`?:` or in the condition of a `for` or `do` is refused, as the core refuses it.
+An array parameter `T a[]` has the array's length in the core, which C does not pass. It is printed
+as a pointer to the first element and a `size_t` parameter after it, `a_len` (`a_len_1` if that name
+is taken), and each index is tested against that:
+
+```c
+static void bump(uint32_t *a, size_t a_len, uint32_t len, uint32_t k)
+```
+
+Each call passes the array and its length: `bump(a, 128, 128u, k)` for `uint32_t a[128]`,
+`bump(s.v, 4, ...)` for a member, `bump(b, b_len, ...)` for an array parameter of the caller. A
+function taking an array is printed `static`, since an implementation cannot take one, so only the
+printed C calls it; the length it is passed is always the array's own.
+
+Not yet: bit fields, arrays of unions or of structs holding them with a braced initializer, a `T *p`
+parameter that is indexed, strings, floating point, `extern`s taking or returning a struct, and
+functions calling each other. A call that writes something in an arm of `?:` or in the condition of
+a `for` or `do` is refused, as the core refuses it.
 
 `malloc` is never printed: the core's allocation never fails, and it has no `free`. A large struct
 copied or zeroed may compile to a call of `memcpy` or `memset`, which a kernel module has, and which

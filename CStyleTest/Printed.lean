@@ -423,3 +423,39 @@ implements uint32_t stepped(uint32_t n) {
   }
   return got;
 }
+
+/-! Array parameters: a pointer and the array's length, which bounds each index. -/
+void scatter(uint32_t a[], int32_t i, uint32_t v) {
+  a[i] += v;
+  a[i + 2] = a[i] ^ v;
+}
+
+uint32_t total_of(const uint32_t a[], uint32_t n) {
+  uint32_t s = 0;
+  for (uint32_t i = 0; i < n; i += 1) s = s * 3 + a[i];
+  return s;
+}
+
+void scatter_twice(uint32_t a[], int32_t i, uint32_t v) {
+  scatter(a, i, v);
+  scatter(a, i - 1, v + 1);
+}
+
+int32_t span(const struct vec vs[], uint32_t i) { return vs[i].x - vs[i + 1].y; }
+
+struct regs { uint32_t r[4]; };
+static struct regs regs_seen;
+
+export uint32_t arrays<model *m>(int32_t i, uint32_t v, uint32_t n) { return v; }
+implements uint32_t arrays(int32_t i, uint32_t v, uint32_t n) {
+  uint32_t local[6] = {1, 2, 3};
+  scatter(local, i, v);
+  scatter_twice(table, i, v);
+  scatter(regs_seen.r, i - 3, v);
+  struct regs mine;
+  scatter_twice(mine.r, i, v * 5);
+  struct vec vs[3] = { { 1, 2 }, { .y = (int32_t)v } };
+  uint32_t r = total_of(local, n % 9) + total_of(table, n % 12) + total_of(regs_seen.r, n % 7);
+  r += total_of(mine.r, 4);
+  return r + (uint32_t)span(vs, n % 4) + local[5];
+}

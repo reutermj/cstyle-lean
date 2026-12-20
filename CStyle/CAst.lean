@@ -89,6 +89,13 @@ inductive Cmp where
   | lt | le | gt | ge | eq | ne
   deriving BEq, Inhabited, Repr
 
+/-- The number of elements of an array: a constant, or the value of the `size_t` variable `x`, which
+holds an array parameter's. -/
+inductive Len where
+  | const (n : Nat)
+  | var (x : String)
+  deriving BEq, Inhabited, Repr
+
 mutual
 
 /-- An object a variable holds, or a part of one. -/
@@ -99,7 +106,7 @@ inductive Place where
   /-- The member `m` of a struct or union. -/
   | member (p : Place) (m : String)
   /-- `p[i]`, for an array of `n` elements. Undefined unless `0 ≤ i < n`. -/
-  | index (p : Place) (n : Nat) (i : E)
+  | index (p : Place) (n : Len) (i : E)
 
 /-- Expressions. None has an effect. -/
 inductive E where
@@ -110,7 +117,7 @@ inductive E where
   /-- A variable of type `t`. `*p`, for a pointer parameter `p`, is the variable `"*p"`. -/
   | var (t : Ty) (x : String)
   /-- `a[i]`, for an array of `n` elements of type `t`. Undefined unless `0 ≤ i < n`. -/
-  | index (t : Ty) (a : String) (n : Nat) (i : E)
+  | index (t : Ty) (a : String) (n : Len) (i : E)
   | neg (t : Ty) (a : E)
   | compl (t : Ty) (a : E)
   /-- `!a`, for a `bool`. -/
@@ -147,6 +154,9 @@ inductive Arg where
   | ref (x : String)
   /-- `&p`. -/
   | addr (p : Place)
+  /-- The array at `p`, which has `n` elements, as two arguments: a pointer to its first element,
+  and `n` as a `size_t`. -/
+  | arr (p : Place) (n : Len)
   deriving BEq, Inhabited, Repr
 
 /-- Where a call statement's result goes: a variable, one declared there, or the function's own
@@ -168,7 +178,7 @@ inductive S where
   | declArr (t : Ty) (c x : String) (n : Nat) (es : List E)
   | assign (x : String) (e : E)
   /-- `a[i] = e;`, for an array of `n` elements of type `t`. Undefined unless `0 ≤ i < n`. -/
-  | store (t : Ty) (a : String) (n : Nat) (i e : E)
+  | store (t : Ty) (a : String) (n : Len) (i e : E)
   /-- `p = e;`, for a value of type `t`. -/
   | set (t : Ty) (p : Place) (e : E)
   | call (dest : Option Dest) (f : String) (args : List Arg)
@@ -380,6 +390,8 @@ def Arg.text : Arg → String
   | .ref x => if x.startsWith "*" then (x.drop 1).toString else "&" ++ x
   | .addr (.deref p) => p
   | .addr p => "&" ++ p.text
+  | .arr p (.const n) => s!"{p.text}, {n}"
+  | .arr p (.var x) => s!"{p.text}, {x}"
 
 def callText (dest : Option Dest) (f : String) (args : List Arg) : String :=
   let call := s!"{f}({", ".intercalate (args.map Arg.text)})"
