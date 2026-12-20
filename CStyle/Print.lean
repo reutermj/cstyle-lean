@@ -1159,16 +1159,6 @@ meta def checkNames : PrintM Unit := do
       throwError "cannot print as C: the static variable `{v.c}` shares its name with a variable or \
         function: rename one"
 
-/-- The includes of a printed file, which a kernel module has under other names. -/
-meta def printedIncludes : String := "#ifdef __KERNEL__
-#include <linux/types.h>
-#else
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-#endif
-"
-
 /-- The parts of a printed file: what precedes its static variables, and the rest. -/
 meta def printedParts (header? : Option String) (exports : Array Name) :
     PrintM (Array String × Array String) := do
@@ -1181,7 +1171,7 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
       for u in usesOf env (f ++ `cExportUses) do declareType f u
     if header?.isSome then modify fun s => { s with decls := #[] }
     for t in st.types do declareType (.mkSimple "c_source%") t : StateT HeaderState TermElabM Unit).run {}
-  let mut head := #[printedIncludes]
+  let mut head := #[cIncludes]
   if let some h := header? then head := head.push s!"#include \"{h}\"\n"
   let block (ls : Array String) := "\n".intercalate ls.toList ++ "\n"
   unless hs.decls.isEmpty do head := head.push ("\n\n".intercalate hs.decls.toList ++ "\n")
