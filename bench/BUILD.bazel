@@ -1,11 +1,74 @@
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
+load("@rules_lean//lean:defs.bzl", "lean_module")
 load(":defs.bzl", "cstyle_bench")
+
+KERNELS = [f[len("kernels/"):-len(".c")] for f in glob(["kernels/*.c"])]
+
+# The kernels `c_source%` prints, each with a difftest. A kernel that stops printing fails its
+# difftest; one that starts fails `printing_test` until it is added here.
+PRINTS = [
+    "array_u32",
+    "array_u64",
+    "array_u8_grid",
+    "bool_logic",
+    "calls",
+    "collatz",
+    "divmod",
+    "early_exit",
+    "enum_state",
+    "int_narrow",
+    "int_sum",
+    "out_params",
+    "sha256",
+    "shifts",
+    "sort",
+    "switch_vm",
+    "xorshift",
+]
 
 # One benchmark per file in kernels/; `bench/run.py` builds and times them.
 [
     cstyle_bench(
-        name = f[len("kernels/"):-len(".c")],
-        cref = f[:-len(".c")] + ".cref" if f[:-len(".c")] + ".cref" in glob(["kernels/*.cref"]) else None,
-        kernel = f,
+        name = k,
+        cref = "kernels/" + k + ".cref" if "kernels/" + k + ".cref" in glob(["kernels/*.cref"]) else None,
+        kernel = "kernels/" + k + ".c",
+        prints = k in PRINTS,
     )
-    for f in glob(["kernels/*.c"])
+    for k in KERNELS
 ]
+
+lean_module(
+    name = "Printed",
+    src = "Printed.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Term",
+    ],
+    module = "bench.Printed",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Term",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+genrule(
+    name = "printing_table",
+    srcs = ["kernels/" + k + ".c" for k in KERNELS] + [k + "_printed.c" for k in KERNELS],
+    outs = ["printing.generated.md"],
+    cmd = "$(location printing_table.sh) $@ '{}' '{}' {} $(RULEDIR)".format(
+        " ".join(KERNELS),
+        " ".join(PRINTS),
+        package_name() + "/kernels",
+    ),
+    tools = ["printing_table.sh"],
+)
+
+diff_test(
+    name = "printing_test",
+    failure_message = "bench/printing.md is out of date: cp bazel-bin/bench/printing.generated.md bench/printing.md",
+    file1 = "printing.md",
+    file2 = "printing.generated.md",
+)

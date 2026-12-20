@@ -1,0 +1,12 @@
+
+-- `run` printed as C, built with UBSan: `cstyle_bench` renames it.
+@[extern "cstyle_printed_run"]
+opaque printedRun : UInt64 → UInt64
+
+public def main : IO UInt32 := do
+  for n in [0, 1, 2, 3, 10, 100, 1000] do
+    let (lean, c) := (run n, printedRun n)
+    unless lean == c do
+      IO.eprintln s!"run {n}: {lean} compiled by Lean, {c} printed as C"
+      return 1
+  return 0
