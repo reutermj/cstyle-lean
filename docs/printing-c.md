@@ -64,6 +64,8 @@ The core defines what C leaves undefined, so the printed C says it:
 | A variable without an initializer is 0 | `uint32_t x = 0u;`, `struct pair p = {0};` |
 | A union's bytes outside the member written keep their value, and start at 0 | `union shape s = {};` and then a store per member its initializer gives (see below) |
 | Calls in an expression are made left to right | A statement each, before it |
+| A call on the right of `&&` or `\|\|` is made only where the left side does not decide | `bool cond = a; if (cond) { cond = f(&x); }`, and `cond` in the expression |
+| A `for`'s steps are made after each iteration, also one ended by `continue` | Steps calling a function, or writing an element that may be out of bounds, at the end of the body and before each `continue` |
 
 A test that cannot fail is left out: the printer follows constants, masks, remainders, loop bounds
 and the conditions of `if` and `while`. Where one is left that you know is not needed, usually a
@@ -125,8 +127,8 @@ bytes of a union outside the member a designated initializer gives. So:
 
 Not yet: bit fields, arrays of unions or of structs holding them with a braced initializer, array
 parameters (`T a[]`, whose length C does not know), strings, floating point, `extern`s taking or
-returning a struct, functions calling each other, and a call that writes something under `&&`,
-`||` or `?:` or in a `for`'s condition.
+returning a struct, and functions calling each other. A call that writes something in an arm of
+`?:` or in the condition of a `for` or `do` is refused, as the core refuses it.
 
 `malloc` is never printed: the core's allocation never fails, and it has no `free`. A large struct
 copied or zeroed may compile to a call of `memcpy` or `memset`, which a kernel module has, and which

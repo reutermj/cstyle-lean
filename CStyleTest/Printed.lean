@@ -387,3 +387,39 @@ implements uint32_t punned(uint32_t v, uint8_t b) {
   w.low = b;
   return w.all;
 }
+
+/-! Calls with effects on the right of `&&` and `||`, made only where the left side does not decide,
+and in the steps of a `for`, made at the end of its body and before each `continue`. -/
+bool take(uint32_t *budget, uint32_t cost) {
+  if (*budget < cost) return false;
+  *budget -= cost;
+  total += 1;
+  return true;
+}
+
+bool spend(uint32_t *b, uint32_t n) { return n > 4 && take(b, 1) || take(b, 2); }
+
+export uint32_t guarded<model *m>(uint32_t n, uint32_t budget, uint32_t *out) { return n; }
+implements uint32_t guarded(uint32_t n, uint32_t budget, uint32_t *out) {
+  uint32_t got = 0;
+  if (n > 2 && take(&budget, n) || n == 7 && plat_read(n) > 9) got += 1;
+  bool both = (n & 1) != 0 || take(&budget, 3) && take(out, 2);
+  while (got < 20 && take(&budget, got + 1)) got += 2;
+  got += spend(&budget, n) ? 1 : 0;
+  for (uint32_t i = 0; i < 6; i += (plat_read(i) & 3) + 1) {
+    if (i == 2) { uint32_t ret = 100; got += ret; continue; }
+    got ^= i;
+  }
+  return got * 3 + budget + (both ? 1 : 0) + (uint32_t)total;
+}
+
+-- A step writing an element whose index may be out of bounds.
+export uint32_t stepped<model *m>(uint32_t n) { return n; }
+implements uint32_t stepped(uint32_t n) {
+  uint32_t got = n;
+  for (uint32_t j = n & 3; j < 9; table[j] = j + got, j += 1) {
+    if (j == 5) continue;
+    got += table[j & 7];
+  }
+  return got;
+}

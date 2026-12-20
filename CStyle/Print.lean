@@ -99,6 +99,9 @@ meta structure FnState where
   /-- Whether an expression here is evaluated once, unconditionally, so that a call in it can be
   made before it. -/
   hoist : Bool := true
+  /-- The steps of the `for` whose body this is, with the variables and facts of its line, where
+  they are made at the end of the body and before each `continue` instead of in the line. -/
+  steps : Option (Array Syntax × Std.HashMap Name Var × Facts) := none
 
 meta abbrev PrintM := StateRefT PrintState TermElabM
 meta abbrev FnM := StateRefT FnState PrintM
@@ -883,8 +886,8 @@ meta partial def transCall (s : Syntax) (dest : Option (Ty → Option CAst.Dest)
   let hoist := (← get).hoist
   let args ← transArgs s f args
   unless hoist do
-    refuse s "a call that writes something is not supported under `&&`, `||` or `?:`, or in the \
-      condition or step of a `for` or `do`: make it a statement of its own"
+    refuse s "a call that writes something is not supported in an arm of `?:`, or in the condition \
+      of a `for` or `do`: make it a statement of its own"
   let d? := match dest, f.ret with
     | some d, some (t, _) => d t
     | _, _ => none
@@ -1011,12 +1014,32 @@ meta partial def transE (s : Syntax) : FnM Typed := do
   | _ =>
     let some op := binaryOp? ⟨s⟩ | refuse s "this expression is not supported"
     if op == "&&" || op == "||" then
-      let a ← transCondE s[0]
+      let (preA, a) ← hoisting (transCondE s[0])
       let facts := (← get).facts
       modify fun st => { st with facts := assume facts a (op == "&&") }
-      let b ← unhoisted (transCondE s[2])
-      modify fun st => { st with facts }
-      return ⟨if op == "&&" then .land a b else .lor a b, .bool⟩
+      let (preB, b) ← hoisting (transCondE s[2])
+      if preB.isEmpty then
+        modify fun st => { st with facts, pre := st.pre ++ preA }
+        return ⟨if op == "&&" then .land a b else .lor a b, .bool⟩
+      -- The right side's calls are made only where the left side does not decide, as in the core:
+      -- `bool cond = a; if (cond) { ...; cond = b; }`. What they write is not known after.
+      modify fun st => { st with facts := joinFacts facts st.facts }
+      checkOrder s[0] preA [a]
+      checkOrder s[2] preB [b]
+      let x ← declareName s "cond"
+      let test := if op == "&&" then .var .bool x else .not (.var .bool x)
+      -- A call that is a whole side stores its result itself.
+      let preA := match preA.back?, a with
+        | some (.call (some (.decl _ r)) f args), .var _ r' =>
+          if r == r' then preA.pop.push (.call (some (.decl "bool" x)) f args)
+          else preA.push (.decl "bool" x a)
+        | _, _ => preA.push (.decl "bool" x a)
+      let preB := match preB.back?, b with
+        | some (.call (some (.decl _ r)) f args), .var _ r' =>
+          if r == r' then preB.pop.push (.call (some (.var x)) f args) else preB.push (.assign x b)
+        | _, _ => preB.push (.assign x b)
+      modify fun st => { st with pre := st.pre ++ preA ++ #[.ite test (seqOf preB) .skip] }
+      return ⟨.var .bool x, .bool⟩
     let a ← transE s[0]
     let b ← transE s[2]
     let cmp? : Option CAst.Cmp := match op with
@@ -1113,6 +1136,26 @@ meta partial def signature (d : Syntax) : FnM (Option (Ty × String) × Array Va
   return (ret, out)
 
 meta partial def transBlock (s : Syntax) : FnM S := innerScope (seqOf <$> transStmtM s)
+
+/-- `x`, a loop's body, whose `continue`s make the `for` steps `steps` first. -/
+meta partial def withSteps (steps : Option (Array Syntax × Std.HashMap Name Var × Facts))
+    (x : FnM α) : FnM α := do
+  let old := (← get).steps
+  modify fun st => { st with steps }
+  let r ← x
+  modify fun st => { st with steps := old }
+  return r
+
+/-- The steps of the `for` around, made here: translated again at each place, so that what they
+declare has a name of its own, and in the scope of the `for`'s line, not of a variable of the body
+that shadows one. -/
+meta partial def stepsHere : FnM (Array S) := do
+  let some (steps, vars, facts) := (← get).steps | return #[]
+  let st ← get
+  modify fun s => { s with vars, facts }
+  let ss ← steps.foldlM (fun acc a => (acc ++ ·) <$> transAssignS a) #[]
+  modify fun s => { s with vars := st.vars, facts := st.facts }
+  return ss
 
 /-- The value `s`, stored as a `t`; a call may store it itself, through `dest`. -/
 meta partial def storing (s : Syntax) (t : Ty) (dest : CAst.Dest) : FnM (Array S × Option E) := do
@@ -1261,7 +1304,7 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
     let (pre, _) ← hoisting (transE e)
     return pre
   | ``sBreak => return #[.brk]
-  | ``sContinue => return #[.cont]
+  | ``sContinue => return (← stepsHere).push .cont
   | ``sReturn =>
     match optional? s[1], (← get).ret with
     | none, _ => return #[.ret none]
@@ -1292,7 +1335,7 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
     let (pre, c) ← hoisting (transCondE s[2])
     checkOrder s[2] pre [c]
     modify fun st => { st with facts := assume st.facts c true }
-    let body ← transBlock s[4]
+    let body ← withSteps none (transBlock s[4])
     modify fun st => { st with facts := top }
     if pre.isEmpty then return #[.while c body]
     -- The calls in the condition are made at the top of each iteration.
@@ -1300,7 +1343,7 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
   | ``sDoWhile =>
     enterLoop #[s[1], s[4]]
     let top := (← get).facts
-    let body ← transBlock s[1]
+    let body ← withSteps none (transBlock s[1])
     modify fun st => { st with facts := top }
     let c ← unhoisted (transCondE s[4])
     return #[.doWhile body c]
@@ -1324,20 +1367,31 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
         modify fun st => { st with facts := st.facts.insert v.c (lo, h) }
     let _ := start
     let top := (← get).facts
+    -- Steps that are each one assignment C can make go in the `for`'s line. Others, a call that
+    -- writes something or an element whose index may be out of bounds, go at the end of the body
+    -- and before each of its `continue`s, as the core makes them (see `stepsHere`).
+    let before ← get
+    let stepS ← steps.mapM transAssignS
+    let simple := stepS.all fun
+      | #[.assign ..] | #[.store ..] | #[.set ..] => true
+      | _ => false
+    unless simple do set before
+    modify fun st => { st with facts := top }
     let c ← match optional? s[4] with
       | some c => unhoisted (transCondE c)
       | none => pure (.lit .bool 1)
     modify fun st => { st with facts := assume st.facts c true }
-    let body ← transBlock s[8]
+    if simple then
+      let body ← withSteps none (transBlock s[8])
+      modify fun st => { st with facts := top }
+      return out.push (.for init c (stepS.toList.map (·[0]!)) body)
+    let lowered := some (steps, (← get).vars, top)
+    let body ← innerScope <| withSteps lowered do
+      let body := seqOf (← transStmtM s[8])
+      if body.exits then return body
+      return seqOf (#[body] ++ (← stepsHere))
     modify fun st => { st with facts := top }
-    let stepS ← unhoisted <| steps.mapM fun a => do
-      let ss ← transAssignS a
-      let #[x] := ss | refuse a "this step of a `for` is not supported"
-      unless x matches .assign .. | .store .. | .set .. do
-        refuse a "a step of a `for` that writes an element must have its index in bounds"
-      return x
-    modify fun st => { st with facts := top }
-    return out.push (.for init c stepS.toList body)
+    return out.push (.for init c [] body)
   | ``sSwitch => transSwitchS s
   | _ => refuse s "this statement is not supported"
 
