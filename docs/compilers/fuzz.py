@@ -18,11 +18,11 @@ With --printed, also prints each function the core accepts as C (`c_source%`), c
 GCC and UBSan, and compares its results too. A function the printer rejects is counted.
 
 Functions of the kind `structs` use structs, arrays of them, pointers to them, members passed by
-`&` and a union read through another member than the one written, with indexes that may be out of
-bounds or negative. Functions of the kind `arrays` pass a local array, a member array and an array
-parameter to helpers taking `T a[]` and `const struct P a[]`, which index them the same way. C
-leaves those undefined, so these two kinds are compared only between the core and the printed C,
-not with GCC.
+`&`, and unions and arrays of them read through another member than the one written, with indexes
+that may be out of bounds or negative. Functions of the kind `arrays` pass a local array, a member
+array and an array parameter to helpers taking `T a[]` and `const struct P a[]`, which index them
+the same way. C leaves those undefined, so these two kinds are compared only between the core and
+the printed C, not with GCC.
 
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
@@ -219,15 +219,27 @@ def call(i, t):
   return helpers, [(t, 'px'), (t, 'py'), (t, 'pz')], body
 
 
+# Elements of the arrays of unions in `structs`, each giving one member.
+STATIC_UNIONS = ['{ .w = 5 }', '{ .lo = 200 }', '{ .p = { 1, 2 } }', '{ .p = { .n = 3 } }']
+LOCAL_UNIONS = ['{ .w = py }', '{ .lo = 7 }', '{ .p = { px, pz } }', '{ .p = { .n = py } }']
+
+
 def structs(i, t):
   """A function on structs and a union of `t`s, with no `malloc`, which the printer supports: locals
-  of struct and union type, arrays of structs indexed out of bounds and below zero, members and
-  elements passed by `&`, pointers to structs read and written through, structs passed and returned
-  by value, bit fields of `t` narrower than it: (helpers, params, body)."""
+  of struct and union type, arrays of structs and of unions indexed out of bounds and below zero, a
+  static array of unions, members and elements passed by `&`, pointers to structs read and written
+  through, structs passed and returned by value, bit fields of `t` narrower than it: (helpers,
+  params, body)."""
   w = random.randint(1, BITS[t] - 1)
+  pick = random.choice
+  # Braced elements of an array of unions, some left out: each zeroes the bytes outside the member
+  # it gives.
+  def elems(forms):
+    return ', '.join(pick(forms) for _ in range(pick([1, 2, 3])))
   helpers = (f'struct P{i} {{ {t} m; {t} n; }};\n'
              f'struct Q{i} {{ struct P{i} p; {t} k[2]; uint8_t tag; {t} b : {w}; uint8_t f : 3; }};\n'
              f'union U{i} {{ struct P{i} p; {t} w; uint8_t lo; }};\n'
+             f'static union U{i} ut{i}[3] = {{ {elems(STATIC_UNIONS)} }};\n'
              f'void f{i}_bump(struct P{i} *p, {t} v) {{ p->m += v; p->n ^= p->m; }}\n'
              f'{t} f{i}_get(const struct P{i} *p) {{ return p->m - p->n; }}\n'
              f'void f{i}_set({t} *x, {t} v) {{ *x = *x * 3 + v; }}\n'
@@ -235,13 +247,14 @@ def structs(i, t):
              f'{t} f{i}_sum(struct P{i} p) {{ return p.m + p.n; }}\n')
   params = ['px', 'py', 'pz']
   idx = ['0', '1', '2', 'j', 'k']
-  objs = ['s', 'q.p', 'u.p'] + [f'a[{x}]' for x in idx]
-  reads = params + [f'{o}.{m}' for o in objs for m in 'mn'] + ['q.k[0]', 'q.k[j]', 'u.w', 'q.b', 'q.f']
+  objs = ['s', 'q.p', 'u.p'] + [f'a[{x}]' for x in idx] + [f'ua[{x}].p' for x in idx]
+  reads = (params + [f'{o}.{m}' for o in objs for m in 'mn'] +
+           ['q.k[0]', 'q.k[j]', 'u.w', 'q.b', 'q.f', 'ua[j].w', 'ua[k].lo', 'ua[1].w'] +
+           [f'ut{i}[j].w', f'ut{i}[1].lo'])
   def e(vs=reads):
     return call_expr(random.choice([0, 1, 2]), vs, t)
   def v():
     return e(params)
-  pick = random.choice
   stmts = [
       lambda: f'{pick(objs)}.{pick("mn")} {pick(["=", "+=", "^="])} {e()};',
       lambda: f'{pick(objs)} = f{i}_mk({v()}, {v()});',
@@ -252,6 +265,8 @@ def structs(i, t):
       lambda: f'q.b {pick(["+=", "-=", "^=", "*="])} {e()};',
       lambda: f'q.f {pick(["=", "+=", "|="])} {pick(["0", "5", "9", "q.f + 1", "q.tag"])};',
       lambda: f'u.lo = (uint8_t){e()};',
+      lambda: f'ua[{pick(idx)}].lo = (uint8_t){e()};',
+      lambda: f'ua[{pick(idx)}].w {pick(["=", "+="])} {e()};',
       lambda: f'{{ {t} g = f{i}_get(&{pick(["s", "a[1]", "q.p"])}); s.n ^= g; }}',
       lambda: f'if ({e()} > {e()}) {{ {pick(objs)}.m = {e()}; }}',
   ]
@@ -260,11 +275,14 @@ def structs(i, t):
   body = (f'uint32_t j = (uint32_t)pz % 5u; int32_t k = (int32_t)px % 4; {init} '
           f'struct P{i} a[3] = {{ {{ .m = pz }}, {{ px, py }} }}; '
           f'struct Q{i} q = {{ .p = {{ .n = px }}, .tag = 3, .b = 1, .f = 6 }}; '
-          f'union U{i} u = {pick(["{ .w = py }", "{ .p = { px, pz } }", "{ .lo = 7 }"])}; ')
+          f'union U{i} u = {pick(["{ .w = py }", "{ .p = { px, pz } }", "{ .lo = 7 }"])}; '
+          f'union U{i} ua[3] = {{ {elems(LOCAL_UNIONS + ["u", f"ut{i}[2]"])} }}; ')
   body += ' '.join(pick(stmts)() for _ in range(random.choice([3, 4, 5, 6])))
   outs = (['s.m', 's.n', 'q.p.m', 'q.p.n', 'q.k[0]', 'q.k[1]', 'q.tag', 'q.b', 'q.f', 'u.w', 'u.lo',
            'u.p.n'] +
-          [f'a[{x}].{m}' for x in '012' for m in 'mn'] + [f'f{i}_sum(a[j])'])
+          [f'a[{x}].{m}' for x in '012' for m in 'mn'] + [f'f{i}_sum(a[j])'] +
+          [f'ua[{x}].{m}' for x in '012' for m in ('w', 'lo', 'p.n')] +
+          [f'ut{i}[{x}].w' for x in '012'])
   body += ' return ' + ' + '.join(f'(uint64_t){o} * {2 * n + 3}ull' for n, o in enumerate(outs)) + ';'
   return helpers, [(t, p) for p in params], body
 
@@ -578,7 +596,10 @@ def main():
   for i, (rt, name, params, _, argss, _, _) in enumerate(fs):
     calls = []
     for a in argss:
-      call = f'({name} {" ".join(lean_arg(t, v) for (t, _), v in zip(params, a))})'
+      # In Lean, a function takes the static variables it uses before its parameters: `structs`
+      # reads `ut{i}`.
+      head = f'{name} ut{i}' if fs[i][5] == 'structs' else name
+      call = f'({head} {" ".join(lean_arg(t, v) for (t, _), v in zip(params, a))})'
       calls.append(f'(if {call} then "1" else "0")' if rt == 'bool' else
                    f'toString {call}.toBits' if rt == 'double' else f'toString {call}')
     lean += f'#eval "R {i} " ++ " ".intercalate [{", ".join(calls)}]\n'

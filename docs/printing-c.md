@@ -150,8 +150,8 @@ The core has zeros where C leaves a struct's padding unspecified, and where it l
 bytes of a union outside the member a designated initializer gives. So:
 
 - A local holding a union, or an array of them, is declared with `{}`, which zeroes all of it,
-  and its initializer is printed as a store per member of each element. That the stores keep the other bytes zero relies on GCC and Clang,
-  as above.
+  and its initializer is printed as a store per member of each element. That the stores keep the
+  other bytes zero relies on GCC and Clang, as above.
 - A value holding a union is not given by its members anywhere else, except a static variable's,
   whose other bytes C zeroes.
 - A union where one member's padding lies under another member's value is refused: a store of the
