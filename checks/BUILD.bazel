@@ -29,7 +29,6 @@ FIXTURES = {
         "targets": [
             "hosted",
             "freestanding",
-            "kernel",
         ],
     },
     # Calls a function that is not a platform function of the file.
@@ -38,7 +37,6 @@ FIXTURES = {
         "targets": [
             "hosted",
             "freestanding",
-            "kernel",
         ],
     },
     # Calls Lean's runtime, declared in the file and listed as a platform function.
@@ -47,16 +45,12 @@ FIXTURES = {
         "targets": [
             "hosted",
             "freestanding",
-            "kernel",
         ],
     },
     # Divides 128-bit integers, which compilers do with a call to their runtime library.
     "compiler_call": {
         "expect": ["__udivti3"],
-        "targets": [
-            "freestanding",
-            "kernel",
-        ],
+        "targets": ["freestanding"],
     },
 }
 

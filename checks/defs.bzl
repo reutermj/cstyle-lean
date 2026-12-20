@@ -4,14 +4,11 @@ load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 
-_TARGETS = ["hosted", "freestanding", "kernel"]
+# A kernel module is built by the kernel's own build, against its headers: separate work.
+_TARGETS = ["hosted", "freestanding"]
 
 # As the kernel compiles: signed overflow wraps in the core.
 _COPTS = ["-std=gnu11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror"]
-
-def _standin_dir(f, dir):
-    """The path of `dir`, a directory of stand-in headers in the package of the header `f`."""
-    return "/".join([p for p in [f.owner.workspace_root, f.owner.package, dir] if p])
 
 def _compile(ctx, cc_toolchain, feature_configuration, obj):
     src = ctx.file.src
@@ -38,18 +35,20 @@ def _compile(ctx, cc_toolchain, feature_configuration, obj):
             variables = variables,
         )
     else:
-        # No libc: only the stand-ins for the headers the target has. A kernel module is compiled
-        # with -D__KERNEL__, as Kbuild does, and finds the API's header next to its source, as
-        # Kbuild does: nothing else is on its include path.
-        dir = "kernel" if target == "kernel" else "include"
-        standins = getattr(ctx.files, "_" + dir + "_headers")
-        inputs += standins
-        args = _COPTS + ["-ffreestanding", "-nostdinc", "-I" + _standin_dir(standins[0], dir)]
-        if target == "kernel":
-            args.append("-D__KERNEL__")
-        else:
-            args += ["-iquote", ".", "-iquote", ctx.bin_dir.path]
-        args += ["-c", src.path, "-o", obj.path]
+        # No libc: -nostdlibinc leaves the compiler's own headers, of which a freestanding
+        # environment has <stdint.h>, <stddef.h> and <stdbool.h>, and drops the system's.
+        args = _COPTS + [
+            "-ffreestanding",
+            "-nostdlibinc",
+            "-iquote",
+            ".",
+            "-iquote",
+            ctx.bin_dir.path,
+            "-c",
+            src.path,
+            "-o",
+            obj.path,
+        ]
         env = {}
     ctx.actions.run(
         executable = cc_common.get_tool_for_action(
@@ -94,13 +93,13 @@ cstyle_symbol_test = rule(
     doc = """A test that printed C builds for a target and needs nothing it lacks.
 
 `src` is compiled with the registered C compiler for `target`: "hosted" by the toolchain's own
-command line, with its libc; "freestanding" with `-ffreestanding -nostdinc` and only the stand-ins
-in `freestanding/include` for `<stdint.h>`, `<stdbool.h>` and `<stddef.h>`; "kernel" likewise with
-`-D__KERNEL__` and only the stand-in in `freestanding/kernel` for `<linux/types.h>`. All with
-`-O2 -fwrapv -Wall -Wextra -Werror`. The test fails if the object needs a function that is not a
-platform function the file calls (`info`'s `externs`) or one the target provides: libc's when
-hosted, `memcpy`, `memmove`, `memset` and `memcmp`, which compilers call, otherwise. A function of
-Lean's runtime, `lean_*`, fails on every target.
+command line, with its libc; "freestanding" with `-ffreestanding -nostdlibinc`, which finds only
+the compiler's own headers, such as `<stdint.h>`, `<stddef.h>` and `<stdbool.h>`, and none of a
+libc. Both with `-O2 -fwrapv -Wall -Wextra -Werror`. The test fails if the object needs a function
+that is not a platform function the file calls (`info`'s `externs`) or one the target provides:
+libc's when hosted; otherwise `memcpy`, `memmove`, `memset` and `memcmp`, which GCC and Clang
+require of a freestanding environment and call for a struct copy. A function of Lean's runtime,
+`lean_*`, fails on every target.
 """,
     attrs = {
         "expect": attr.string_list(
@@ -109,8 +108,7 @@ Lean's runtime, `lean_*`, fails on every target.
         ),
         "hdrs": attr.label_list(
             allow_files = [".h"],
-            doc = "The headers `src` includes: an API's, by its path from the workspace root, or " +
-                  "for a kernel module, by its bare name next to `src`.",
+            doc = "The headers `src` includes: an API's, by its path from the workspace root.",
         ),
         "info": attr.label(
             allow_single_file = [".json"],
@@ -124,8 +122,6 @@ Lean's runtime, `lean_*`, fails on every target.
             executable = True,
             cfg = "target",
         ),
-        "_include_headers": attr.label(default = Label("//freestanding:include")),
-        "_kernel_headers": attr.label(default = Label("//freestanding:kernel")),
     },
     fragments = ["cpp"],
     test = True,

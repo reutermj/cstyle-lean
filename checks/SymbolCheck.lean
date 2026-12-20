@@ -13,14 +13,15 @@ toolchain has no `nm`.
 The test reads its inputs from the environment, paths relative to its runfiles:
   CSTYLE_OBJECT  the object
   CSTYLE_INFO    `c_source_info%` of the printed file
-  CSTYLE_TARGET  hosted, freestanding or kernel
+  CSTYLE_TARGET  hosted or freestanding
   CSTYLE_EXPECT  the symbols the check must report, separated by commas: empty, except in the
                  tests of the check itself
 -/
 
 open Lean
 
-/-- The functions a compiler may call in a freestanding environment, and a kernel provides. -/
+/-- The functions GCC and Clang require of a freestanding environment: they call them, for a struct
+copy among others. -/
 def freestandingAllowed : List String := ["memcpy", "memmove", "memset", "memcmp"]
 
 /-- The functions of ISO C's library, and what a hosted C compiler calls in it. Not the compiler's
@@ -55,8 +56,8 @@ def libc : List String := freestandingAllowed ++ [
 def allowed (target : String) : Except String (List String) :=
   match target with
   | "hosted" => pure libc
-  | "freestanding" | "kernel" => pure freestandingAllowed
-  | t => throw s!"unknown target `{t}`: the targets are hosted, freestanding and kernel"
+  | "freestanding" => pure freestandingAllowed
+  | t => throw s!"unknown target `{t}`: the targets are hosted and freestanding"
 
 /-! ### ELF -/
 

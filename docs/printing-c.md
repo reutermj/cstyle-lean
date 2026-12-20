@@ -5,8 +5,9 @@
 - `c_glue%` (Bazel: `cstyle_c_impl`) calls the code Lean compiles. It supports everything that
   crosses between C and Lean, and the program links Lean's runtime.
 - `c_source%` (Bazel: `cstyle_api`'s `c_targets`) prints the implementation, and the functions it calls, as
-  ordinary C. It needs no runtime, no `lean.h` and no libc, so it builds in a kernel module. It
-  supports less, and refuses the rest by name.
+  ordinary C. It needs no runtime and no `lean.h`, and libc only where a target has one, so it
+  builds in a program, on a processor without libc, and in a kernel module. It supports less, and
+  refuses the rest by name.
 
 The spec, the implementation and the proofs are the same for both. With the refinement in a module
 of its own ([writing an API](writing-an-api.md#4-fast-implementation)), printing the C builds the
@@ -36,8 +37,8 @@ cstyle_api(
 | Target | What it is |
 |---|---|
 | `"hosted"` | `net_api_c`, the `cc_library` of `net_api_c.c`, for a program with libc; `net_api_c_hosted_test` checks that it needs nothing but libc and the platform's functions. |
-| `"freestanding"` | `net_api_c_freestanding`, the `cc_library` of the same file compiled with `-ffreestanding`, for a program with no libc; `net_api_c_freestanding_test` checks that it needs none ([below](#building-it-without-lean-or-libc)). |
-| `"kernel"` | `net_api_c_kernel`, a kernel module's sources in `net_api_c_kernel/`: `net_api_c.c`, which includes `net_api.h` by its bare name, and `net_api.h`; `net_api_c_kernel_test` checks them as Kbuild compiles them. |
+| `"freestanding"` | `net_api_c_freestanding`, the `cc_library` of the same file compiled with `-ffreestanding`, for a program with no libc; `net_api_c_freestanding_test` checks that it needs none ([below](#targets)). |
+| `"kernel"` | `net_api_c_kernel`, a kernel module's sources in `net_api_c_kernel/`: `net_api_c.c`, which includes `net_api.h` by its bare name, and `net_api.h`. |
 
 With any target, `net_api_c_difftest` compares the printed C with the code Lean compiles
 ([below](#why-the-c-does-what-the-implementation-does)). Each file includes `net_api.h`, so the
@@ -82,24 +83,41 @@ in the same way it relies on `-fwrapv`. With `union word { uint8_t low; uint32_t
 differential test of `CStyleTest/Printed.lean` checks it (`shapes`, `punned`), and so does
 `fuzz.py --printed`.
 
-## Building it without Lean or libc
+## Targets
 
-Under `__KERNEL__`, the printed file and the API header of `c_header%` include `<linux/types.h>`
-instead of `<stdbool.h>`, `<stddef.h>`, `<stdint.h>` and `<sys/types.h>`, so both build in a kernel
-module. The functions the file declares and does not define are the `extern`s its implementations
-call: the module defines them. [examples/kernel_module](../examples/kernel_module) is a module
-built with DKMS from the worked example, with the kernel target's sources checked in.
+The same file builds for three targets. Libc is allowed where there is one and never assumed: what
+the file includes and calls is what each target has, and nothing stands in for a header a target
+lacks.
 
-`<name>_c_freestanding_test` and `<name>_c_kernel_test` check this for the printed file, and
-`<name>_c_hosted_test` its hosted build (`cstyle_symbol_test` in
-[checks/defs.bzl](../checks/defs.bzl)). It is compiled, with `-D__KERNEL__` for the kernel, by the
-target's C compiler with `-ffreestanding -nostdinc -fwrapv -O2 -Wall -Wextra -Werror` and only the
-stand-ins for those headers in `freestanding/`; the kernel's, with no other include path, finds the
-API header next to the source, as Kbuild does. The object's undefined symbols must then be the
-platform functions the file calls, which `c_source_info%` lists, and those the target provides:
-libc's when hosted, otherwise the `memcpy`, `memmove`, `memset` and `memcmp` compilers call for a
-copy and which a kernel has. A `lean_` function fails on every target, even declared. Fixtures in
-[checks/testdata](../checks/testdata) make each part of the check fail.
+| Target | Headers | Functions it may need |
+|---|---|---|
+| hosted, a program in user mode | libc's: `<stdbool.h>`, `<stddef.h>`, `<stdint.h>`, and `<sys/types.h>` for `ssize_t` | libc's, where calling them keeps the core's meaning |
+| freestanding, such as a processor without an operating system | the compiler's own `<stdbool.h>`, `<stddef.h>` and `<stdint.h>` | `memcpy`, `memmove`, `memset` and `memcmp` |
+| kernel, a Linux module | the kernel's `<linux/types.h>`, under `__KERNEL__` | what the kernel exports |
+
+On every target the file also needs the `extern`s its implementations call, which it declares and
+does not define: the program or module defines them.
+
+- **Hosted** builds with the toolchain's usual command line, `-fwrapv` added.
+- **Freestanding** builds with `-ffreestanding`. GCC and Clang require `memcpy`, `memmove`,
+  `memset` and `memcmp` of a freestanding environment, and call them, for a large struct copied or
+  zeroed among others: a program without libc defines them. `ssize_t` is POSIX's, in
+  `<sys/types.h>`, which a freestanding target does not have, so a file or header using it stops
+  with an `#error` there.
+- **Kernel**: the file and the API header of `c_header%` include `<linux/types.h>` under
+  `__KERNEL__`, which declares the same types. The kernel's own build compiles them, against its
+  headers; [examples/kernel_module](../examples/kernel_module) is a module built with DKMS from
+  the worked example, with the kernel target's sources checked in.
+
+`<name>_c_hosted_test` and `<name>_c_freestanding_test` check the first two
+(`cstyle_symbol_test` in [checks/defs.bzl](../checks/defs.bzl)). The file is compiled by the
+registered C compiler with `-fwrapv -O2 -Wall -Wextra -Werror`: hosted by the toolchain's command
+line, freestanding with `-ffreestanding -nostdlibinc`, which keeps Clang's own headers and drops
+the system's, so that a libc header is not found. The object's undefined symbols must then be the
+platform functions the file calls, which `c_source_info%` lists, and those the target allows, as in
+the table. A `lean_` function fails on every target, even declared. Fixtures in
+[checks/testdata](../checks/testdata) make each part of the check fail. Nothing compiles the
+kernel target's sources yet: that needs a kernel's build.
 
 `c_source_info% M` is what `c_source% M` prints, as JSON: the functions the file defines and the
 platform functions it calls, or the first construct the printer refuses, with the function it is in
@@ -132,7 +150,7 @@ returning a struct, and functions calling each other. A call that writes somethi
 
 `malloc` is never printed: the core's allocation never fails, and it has no `free`. A large struct
 copied or zeroed may compile to a call of `memcpy` or `memset`, which a kernel module has, and which
-a program without libc must define.
+a program without libc must define ([targets](#targets)).
 
 [bench/printing.md](../bench/printing.md) measures this on the benchmark kernels, programs of up to
 150 lines: which print, each compared with the code Lean compiles, and the first construct the
