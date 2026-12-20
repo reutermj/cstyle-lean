@@ -16,6 +16,11 @@ compared: rejecting is allowed, a different answer is not.
 With --printed, also prints each function the core accepts as C (`c_source%`), compiles that with
 GCC and UBSan, and compares its results too. A function the printer rejects is counted.
 
+Functions of the kind `structs` use structs, arrays of them, pointers to them, members passed by
+`&` and a union read through another member than the one written, with indexes that may be out of
+bounds or negative. C leaves those undefined, so these are compared only between the core and the
+printed C, not with GCC.
+
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
 """
@@ -201,7 +206,55 @@ def call(i, t):
   return helpers, [(t, 'px'), (t, 'py'), (t, 'pz')], body
 
 
+def structs(i, t):
+  """A function on structs and a union of `t`s, with no `malloc` and no bit fields, which the printer
+  supports: locals of struct and union type, arrays of structs indexed out of bounds and below zero,
+  members and elements passed by `&`, pointers to structs read and written through, structs passed
+  and returned by value: (helpers, params, body)."""
+  helpers = (f'struct P{i} {{ {t} m; {t} n; }};\n'
+             f'struct Q{i} {{ struct P{i} p; {t} k[2]; uint8_t tag; }};\n'
+             f'union U{i} {{ struct P{i} p; {t} w; uint8_t lo; }};\n'
+             f'void f{i}_bump(struct P{i} *p, {t} v) {{ p->m += v; p->n ^= p->m; }}\n'
+             f'{t} f{i}_get(const struct P{i} *p) {{ return p->m - p->n; }}\n'
+             f'void f{i}_set({t} *x, {t} v) {{ *x = *x * 3 + v; }}\n'
+             f'struct P{i} f{i}_mk({t} a, {t} b) {{ struct P{i} r = {{ .m = a, .n = b }}; return r; }}\n'
+             f'{t} f{i}_sum(struct P{i} p) {{ return p.m + p.n; }}\n')
+  params = ['px', 'py', 'pz']
+  idx = ['0', '1', '2', 'j', 'k']
+  objs = ['s', 'q.p', 'u.p'] + [f'a[{x}]' for x in idx]
+  reads = params + [f'{o}.{m}' for o in objs for m in 'mn'] + ['q.k[0]', 'q.k[j]', 'u.w']
+  def e(vs=reads):
+    return call_expr(random.choice([0, 1, 2]), vs, t)
+  def v():
+    return e(params)
+  pick = random.choice
+  stmts = [
+      lambda: f'{pick(objs)}.{pick("mn")} {pick(["=", "+=", "^="])} {e()};',
+      lambda: f'{pick(objs)} = f{i}_mk({v()}, {v()});',
+      lambda: f'{pick(objs)} = {pick(objs)};',
+      lambda: f'f{i}_bump(&{pick(["s", "q.p", "a[0]", "a[2]", "u.p"])}, {v()});',
+      lambda: f'f{i}_set(&{pick(["s.m", "a[1].n", "q.k[1]", "q.p.m", "u.w"])}, {v()});',
+      lambda: f'q.k[{pick(idx)}] = {e()};',
+      lambda: f'u.lo = (uint8_t){e()};',
+      lambda: f'{{ {t} g = f{i}_get(&{pick(["s", "a[1]", "q.p"])}); s.n ^= g; }}',
+      lambda: f'if ({e()} > {e()}) {{ {pick(objs)}.m = {e()}; }}',
+  ]
+  init = pick([f'struct P{i} s = {{ px, py }};', f'struct P{i} s = {{ .n = pz }};',
+               f'struct P{i} s = f{i}_mk(py, px);'])
+  body = (f'uint32_t j = (uint32_t)pz % 5u; int32_t k = (int32_t)px % 4; {init} '
+          f'struct P{i} a[3] = {{ {{ .m = pz }}, {{ px, py }} }}; '
+          f'struct Q{i} q = {{ .p = {{ .n = px }}, .tag = 3 }}; '
+          f'union U{i} u = {pick(["{ .w = py }", "{ .p = { px, pz } }", "{ .lo = 7 }"])}; ')
+  body += ' '.join(pick(stmts)() for _ in range(random.choice([3, 4, 5, 6])))
+  outs = (['s.m', 's.n', 'q.p.m', 'q.p.n', 'q.k[0]', 'q.k[1]', 'q.tag', 'u.w', 'u.lo', 'u.p.n'] +
+          [f'a[{x}].{m}' for x in '012' for m in 'mn'] + [f'f{i}_sum(a[j])'])
+  body += ' return ' + ' + '.join(f'(uint64_t){o} * {2 * n + 3}ull' for n, o in enumerate(outs)) + ';'
+  return helpers, [(t, p) for p in params], body
+
+
 ARITH = list(INTS) + ['float', 'double']
+# Kinds compared only between the core and the printed C: C leaves what they do undefined.
+CORE_ONLY = {'structs'}
 BITS = {'uint8_t': 8, 'int8_t': 8, 'uint16_t': 16, 'int16_t': 16, 'uint32_t': 32, 'int32_t': 32,
         'uint64_t': 64, 'int64_t': 64, 'float': 32, 'double': 64}
 
@@ -301,7 +354,7 @@ def function(i):
   """A random function: (return type, name, [(param type, name)], body, [argument lists], kind,
   helpers it calls)."""
   kind = random.choice(['expr', 'expr', 'expr', 'bool', 'bits', 'float', 'store', 'bitstore',
-                        'litstore', 'call', 'mixed', 'mixed'])
+                        'litstore', 'call', 'mixed', 'mixed', 'structs', 'structs'])
   helpers = ''
   fam = random.choice(FAMILIES)
   ts = [random.choice(fam) for _ in range(random.choice([1, 2, 2, 3]))]
@@ -342,6 +395,9 @@ def function(i):
     helpers, params, body = call(i, random.choice(CALL_TYPES))
   elif kind == 'mixed':
     helpers, params, rt, body = mixed(i)
+  elif kind == 'structs':
+    rt = 'uint64_t'
+    helpers, params, body = structs(i, random.choice(CALL_TYPES))
   else:
     m, rt, _ = random.choice(FIELDS)
     op = random.choice(['+=', '-=', '*=', '&=', '|=', '^=', '<<=', '='])
@@ -458,7 +514,8 @@ def main():
     # An error in a helper rejects the function too.
     for line in range(first, lean.count('\n') + 1):
       line_of[line] = int(name[1:])
-  c += c_main(fs)
+  # What C leaves undefined in these could crash GCC's build: they are not run there.
+  c += c_main([None if f[5] in CORE_ONLY else f for f in fs])
   decls = lean
   for i, (rt, name, params, _, argss, _, _) in enumerate(fs):
     calls = []
@@ -488,7 +545,7 @@ def main():
 
   same = differ = 0
   for i, f in enumerate(fs):
-    if i in rejected:
+    if i in rejected or (f[5] in CORE_ONLY and i in core):
       continue
     if i not in core:
       print('NO RESULT', f[:4])
@@ -499,7 +556,8 @@ def main():
             f[4], 'gcc', gcc[i], 'core', core[i])
     else:
       same += 1
-  print(f'seed {args.seed}: {same} same, {differ} differ, {len(rejected)} rejected')
+  print(f'seed {args.seed}: {same} same, {differ} differ, {len(rejected)} rejected, '
+        f'{sum(f[5] in CORE_ONLY and i in core for i, f in enumerate(fs))} not compared with GCC')
   kinds = collections.Counter(f[5] for f in fs)
   kept = collections.Counter(f[5] for i, f in enumerate(fs) if i not in rejected)
   print('  compared by kind: ' + ', '.join(f'{k} {kept[k]}/{kinds[k]}' for k in sorted(kinds)))
