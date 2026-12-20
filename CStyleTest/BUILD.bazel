@@ -45,6 +45,7 @@ build_test(
         ":Everyday",
         "//CStyleTest/ClaimApi:Implementation",
         "//CStyleTest/ClaimApi:Properties",
+        "//CStyleTest/ClaimApi:Refinement",
         ":Handles",
         ":HeaderApi",
         ":Headers",

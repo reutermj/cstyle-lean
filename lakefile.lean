@@ -35,6 +35,7 @@ lean_lib CStyleTest where
     `CStyleTest.ClaimApi.Proofs,
     `CStyleTest.ClaimApi.Properties,
     `CStyleTest.ClaimApi.Implementation,
+    `CStyleTest.ClaimApi.Refinement,
     `CStyleTest.Conformance,
     `CStyleTest.Everyday,
     `CStyleTest.ExtApi,

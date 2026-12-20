@@ -214,10 +214,22 @@ nh_host abs(void) {
 bool inv(void) {
   return num_devices <= 2 && num_cores[0] <= 4 && num_cores[1] <= 4;
 }
+```
+
+The refinement goes in a module of its own, which imports the implementation with `import all` to
+read its static variables:
+
+```lean
+import all CStyleTest.ClaimApi.Implementation
 
 refines initially two_devices with abs, inv by ...
 refines nh_claim_core with abs, inv by ...
 ```
+
+So the implementation builds, and prints as C, without waiting for the proofs: someone changing it
+can build and benchmark the C at once, and the proofs, which `#check_api` requires, gate the
+merge. `abs` and `inv` stay in the implementation's module, where the static variables are; a
+refinement in the implementation's module works too.
 
 [`refines`](../README.md#refinement) generates the refinement theorems, and the tactic after `by`
 proves them:
@@ -246,7 +258,8 @@ one fails the proof instead of weakening it, and nobody reviews them. Give the i
 the proof needs (here, that the model's arrays hold every device and core). Lemmas about the spec,
 such as one listing what a claim can do, serve the refinement proof as they serve the properties'.
 
-Example: [CStyleTest/ClaimApi/Implementation.lean](../CStyleTest/ClaimApi/Implementation.lean).
+Example: [CStyleTest/ClaimApi/Implementation.lean](../CStyleTest/ClaimApi/Implementation.lean),
+proved in [CStyleTest/ClaimApi/Refinement.lean](../CStyleTest/ClaimApi/Refinement.lean).
 [CStyleTest/RefinesClaim.lean](../CStyleTest/RefinesClaim.lean) has a second implementation of the
 same spec, over a bitmask per device, which finds the first free core with a few bit operations.
 
@@ -283,11 +296,12 @@ Bazel rules below run it.
 ```lean
 import all Net.Spec
 import all Net.Properties
+import all Net.Refinement
 import all Net.Implementation
 
 open CStyle.Ext.Api
 
-#check_api Net.Spec, Net.Properties implementation Net.Implementation
+#check_api Net.Spec, Net.Properties, Net.Refinement implementation Net.Implementation
 ```
 
 - every declaration depends on Lean's standard axioms alone (`propext`, `Classical.choice`,
@@ -315,6 +329,7 @@ cstyle_api(
     modules = {
         ":Properties": "Net.Properties",
         ":Proofs": "Net.Proofs",
+        ":Refinement": "Net.Refinement",
     },
     implementation = ":Implementation",
     implementation_module = "Net.Implementation",

@@ -8,7 +8,9 @@
   ordinary C. It needs no runtime, no `lean.h` and no libc, so it builds in a kernel module. It
   supports less, and refuses the rest by name.
 
-The spec, the implementation and the proofs are the same for both.
+The spec, the implementation and the proofs are the same for both. With the refinement in a module
+of its own ([writing an API](writing-an-api.md#4-fast-implementation)), printing the C builds the
+implementation's module alone, not the proofs.
 
 ```lean
 open CStyle.Ext.Api

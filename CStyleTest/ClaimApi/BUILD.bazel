@@ -8,13 +8,15 @@ cstyle_api(
     modules = {
         ":Proofs": "CStyleTest.ClaimApi.Proofs",
         ":Properties": "CStyleTest.ClaimApi.Properties",
+        ":Refinement": "CStyleTest.ClaimApi.Refinement",
     },
     spec = ":Spec",
     spec_module = "CStyleTest.ClaimApi.Spec",
     implementation = ":Implementation",
 )
 
-# The implementation as C that needs no Lean, for a kernel module say.
+# The implementation as C that needs no Lean, for a kernel module say. It builds without the
+# refinement proofs, which only the checks wait for.
 cstyle_c_source(
     name = "claim_api_c",
     api = ":claim_api",
@@ -70,6 +72,19 @@ lean_module(
     module = "CStyleTest.ClaimApi.Implementation",
     public_deps = [
         ":Spec",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Refinement",
+    src = "Refinement.lean",
+    all_deps = [":Implementation"],
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.ClaimApi.Refinement",
+    public_deps = [
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",
     ],
