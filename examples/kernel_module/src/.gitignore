@@ -1,0 +1,10 @@
+# What Kbuild writes when the module is built here.
+*.o
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+.*.d
+.tmp*
+Module.symvers
+modules.order

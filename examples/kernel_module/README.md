@@ -18,10 +18,14 @@ never need Lean: `src/` holds ordinary C, checked in.
 ```sh
 make -C src                                  # against the running kernel's headers
 make -C src KDIR=/lib/modules/<version>/build
+make -C src clean
 
 sudo cp -r src /usr/src/nh_claim-0.1          # with DKMS, rebuilt for each new kernel
 sudo dkms install nh_claim/0.1
 ```
+
+Git ignores what Kbuild writes in `src/`, but `cp -r` would copy it: run `make -C src clean`
+first.
 
 It builds with `W=1` and no warnings against Linux 6.1 and 6.12. Kbuild compiles with
 `-fno-strict-overflow`, which the printed C needs: signed overflow wraps in the core.
@@ -37,6 +41,10 @@ there to the module, these are trusted, and tested rather than proved (see
   `CStyleTest/ClaimApi` tests against the code Lean compiles;
 - the C compiler;
 - the hand-written files, which are short so that they can be read.
+
+What callers may rely on is what the properties say, no more. `prop_claims_are_exclusive`: two
+successful claims on the same device hand out different handles. No property compares the handles
+of different devices, so callers must not assume they differ.
 
 ## What callers must do
 
