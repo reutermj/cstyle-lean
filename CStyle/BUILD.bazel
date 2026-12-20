@@ -176,6 +176,7 @@ lean_module(
     meta_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        ":CAst",
     ],
     module = "CStyle.Header",
     precompile = PRECOMPILE,
@@ -183,6 +184,7 @@ lean_module(
         ":Struct",
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        ":CAst",
     ],
     visibility = ["//:__subpackages__"],
 )

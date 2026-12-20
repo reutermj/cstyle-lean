@@ -86,6 +86,9 @@ typedef int32_t nh_status;
 
 typedef struct nh_core nh_core;
 
+#define NH_OK 0
+#define NH_BUSY 1
+
 nh_status claim_core(nh_core **out);
 uint32_t claims(void);
 "#

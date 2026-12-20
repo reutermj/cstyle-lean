@@ -26,6 +26,13 @@ enum hd_shape { HD_SQUARE = 1 << 2, HD_CIRCLE };
 
 typedef uint32_t hd_flags;
 
+-- Constants of a type the header declares: in it, by value.
+const hd_flags HD_ALL = 0xff;
+const hd_flags HD_NONE = 0;
+
+-- Of a type it does not declare: not in it.
+const uint32_t HD_LIMIT = 4;
+
 struct hd_ctx;
 
 struct hd_wire {

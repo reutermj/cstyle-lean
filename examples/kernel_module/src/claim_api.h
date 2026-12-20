@@ -15,4 +15,8 @@ typedef struct nh_device nh_device;
 
 typedef struct nh_core nh_core;
 
+#define NH_OK 0
+#define NH_BUSY 1
+#define NH_BAD_DEVICE 2
+
 nh_status nh_claim_core(nh_device *device, nh_core **out);

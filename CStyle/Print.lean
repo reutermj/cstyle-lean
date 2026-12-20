@@ -172,17 +172,6 @@ meta def reservedWords : List String :=
 meta def inScope (src : CSource) (x : TermElabM α) : TermElabM α :=
   withTheReader Core.Context (fun c => { c with currNamespace := src.ns, openDecls := src.opens }) x
 
-meta def tyOfName? : Name → Option Ty
-  | ``Bool => some .bool
-  | ``UInt8 => some .u8 | ``UInt16 => some .u16 | ``UInt32 => some .u32 | ``UInt64 => some .u64
-  | ``Int8 => some .i8 | ``Int16 => some .i16 | ``Int32 => some .i32 | ``Int64 => some .i64
-  | ``USize => some .size | ``ISize => some .ssize
-  | _ => none
-
-/-- The Lean type `t` as a C type, unless it has none here. -/
-meta def tyOfLean? (t : Expr) : TermElabM (Option Ty) := do
-  return (← Meta.whnfR t).constName?.bind tyOfName?
-
 /-! ### Structs and unions -/
 
 /-- Which bytes of a value of the type `n` hold its members, rather than padding. A scalar's are
@@ -409,33 +398,6 @@ meta def commonTy (a b : Ty) : Ty :=
     let (u, s) := if a.signed then (b, a) else (a, b)
     if u.bits ≥ s.bits then u else s
 
-/-- The constant of the Lean definition `n`, of type `t`. -/
-meta def constValue? (n : Name) (t : Ty) : TermElabM (Option Int) := do
-  let env ← getEnv
-  let whnf (e : Expr) : Option Expr := (Kernel.whnf env {} e).toOption
-  let nat? (e : Expr) : Option Nat := do
-    match ← whnf e with
-    | .lit (.natVal v) => some v
-    | .const ``Nat.zero _ => some 0
-    | _ => none
-  let c := Lean.mkConst n
-  let toNat (f : Name) := (nat? (mkApp (Lean.mkConst f) c)).map fun (v : Nat) => (v : Int)
-  let toInt (f : Name) : Option Int := do
-    match ← whnf (mkApp (Lean.mkConst f) c) with
-    | .app (.const ``Int.ofNat _) v => return ((← nat? v : Nat) : Int)
-    | .app (.const ``Int.negSucc _) v => return -((← nat? v : Nat) : Int) - 1
-    | _ => none
-  return match t with
-    | .bool => match whnf c with
-      | some (.const ``Bool.true _) => some 1
-      | some (.const ``Bool.false _) => some 0
-      | _ => none
-    | .u8 => toNat ``UInt8.toNat | .u16 => toNat ``UInt16.toNat
-    | .u32 => toNat ``UInt32.toNat | .u64 => toNat ``UInt64.toNat
-    | .i8 => toInt ``Int8.toInt | .i16 => toInt ``Int16.toInt
-    | .i32 => toInt ``Int32.toInt | .i64 => toInt ``Int64.toInt
-    | _ => none
-
 /-- A global name in an expression: a constant or an enumerator. -/
 meta def transGlobal (s : Syntax) (x : Name) : FnM Typed := do
   let src := (← get).src
@@ -454,9 +416,7 @@ meta def transGlobal (s : Syntax) (x : Name) : FnM Typed := do
   match st.consts.find? (·.2.1 == c) with
   | some (m, _) => unless m == n do refuse s s!"two constants are named `{c}`"
   | none =>
-    let text := (CAst.litText t v false).1
-    let text := if text.startsWith "-" || text.startsWith "(" then s!"({text})" else text
-    modifyThe PrintState fun s => { s with consts := s.consts.push (n, c, text) }
+    modifyThe PrintState fun s => { s with consts := s.consts.push (n, c, constMacroText t v) }
   return ⟨.named c t v, t⟩
 
 mutual
@@ -1673,22 +1633,32 @@ meta def checkNames : PrintM Unit := do
 /-- The parts of a printed file: what precedes its static variables, and the rest. -/
 meta def printedParts (header? : Option String) (exports : Array Name) :
     PrintM (Array String × Array String) := do
-  checkNames
-  let st ← get
   let env ← getEnv
-  let (_, hs) ← (do
+  let types := (← get).types
+  let (hconsts, hs) ← (do
     -- What the header declares, it alone does.
     for f in exports do
       for u in usesOf env (f ++ `cExportUses) do declareType f u
+    let hconsts ← if header?.isSome then headerConsts exports else pure #[]
     if header?.isSome then modify fun s => { s with decls := #[] }
-    for t in st.types do declareType (.mkSimple "c_source%") t : StateT HeaderState TermElabM Unit).run {}
+    for t in types do declareType (.mkSimple "c_source%") t
+    return hconsts : StateT HeaderState TermElabM _).run {}
+  -- The header's constants are macros in the file too, which its names must not collide with.
+  for (n, c, v) in hconsts do
+    match (← get).consts.find? (·.2.1 == c) with
+    | some (m, _) => unless m == n do
+        throwRefusal { reason := s!"two constants are named `{c}`, one in the header: rename one" }
+    | none => modify fun s => { s with consts := s.consts.push (n, c, v) }
+  checkNames
+  let st ← get
   let mut head := #[cIncludes hs.sysTypes]
   if let some h := header? then head := head.push s!"#include \"{h}\"\n"
   let block (ls : Array String) := "\n".intercalate ls.toList ++ "\n"
   unless hs.decls.isEmpty do head := head.push ("\n\n".intercalate hs.decls.toList ++ "\n")
   let mut body := #[]
-  unless st.consts.isEmpty do
-    body := body.push (block (st.consts.map fun (_, c, v) => s!"#define {c} {v}"))
+  let consts := st.consts.filter fun (n, _) => !hconsts.any (·.1 == n)
+  unless consts.isEmpty do
+    body := body.push (block (consts.map fun (_, c, v) => s!"#define {c} {v}"))
   unless st.externs.isEmpty do body := body.push (block (st.externs.map (·.2.1)))
   let used := st.staticDecls
   unless used.isEmpty do body := body.push (block used)

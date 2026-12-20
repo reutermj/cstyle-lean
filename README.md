@@ -488,7 +488,9 @@ open, it is a call, an error when `a` has no model parameters, and the compariso
 `c_header% Net.Api` is the C header of the module `Net.Api`'s API: the prototype of each `export`,
 in the order the module declares them, after the C declarations of the types they use. Each type
 comes after the types its declaration needs, as C requires a struct before a struct holding it,
-and a type no export uses is left out. `c_header% [f, g]` is the header of the exports `f` and `g`,
+and a type no export uses is left out. After the types, it declares as macros the constants of
+those types, such as `NH_OK` of `nh_status`, from the exports' modules, by value: a caller compares
+what a function returns with them. `c_header% [f, g]` is the header of the exports `f` and `g`,
 from any module.
 
 A header declares structs with C's layout (without the conversions `cstyle_c_structs` adds, so it

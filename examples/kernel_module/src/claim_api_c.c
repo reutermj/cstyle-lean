@@ -11,10 +11,6 @@
 
 #include "claim_api.h"
 
-#define NH_BAD_DEVICE 2
-#define NH_BUSY 1
-#define NH_OK 0
-
 static uint32_t num_devices = 2u;
 static uint32_t num_cores[2] = {2u, 1u};
 static uint32_t next_core[2];

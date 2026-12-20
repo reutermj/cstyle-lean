@@ -1,4 +1,3 @@
-load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
 
 # A kernel module from the worked example of docs/writing-an-api.md. Its sources, in src/, are
@@ -22,21 +21,4 @@ diff_test(
     failure_message = "claim_api_c.c is out of date: copy bazel-bin/CStyleTest/ClaimApi/claim_api_c_kernel/claim_api_c.c to src/",
     file1 = "src/claim_api_c.c",
     file2 = KERNEL + "claim_api_c.c",
-)
-
-# nh_claim.h repeats the status codes, which the generated header does not declare.
-genrule(
-    name = "nh_claim_status_check",
-    srcs = [
-        "src/nh_claim.h",
-        KERNEL + "claim_api_c.c",
-    ],
-    outs = ["nh_claim_status.txt"],
-    cmd = "diff <(grep '^#define NH_' $(execpath src/nh_claim.h) | sort) " +
-          "<(grep '^#define NH_' $(execpath {}) | sort) > $@".format(KERNEL + "claim_api_c.c"),
-)
-
-build_test(
-    name = "nh_claim_status_current",
-    targets = [":nh_claim_status_check"],
 )

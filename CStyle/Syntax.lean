@@ -4082,7 +4082,10 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
         mkNullNode #[one]]⟩
     return out
   | ``dConst =>
-    return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← storedAs raw[4] (← transExpr ⟨raw[4]⟩)))]
+    -- `x.cConst` marks it a constant, which a header declares if its type is the header's.
+    let x : Ident := ⟨raw[2]⟩
+    return #[← `(command| @[expose] public def $x:ident : $(← transType ⟨raw[1]⟩) := $(← storedAs raw[4] (← transExpr ⟨raw[4]⟩))),
+      ← `(command| public def $(mkIdentFrom x (x.getId ++ `cConst)):ident : Unit := ())]
   | _ => Macro.throwErrorAt d "unsupported C declaration"
 
 -- Registered last: as a command alternative, `cdecl` would otherwise make the command quotations

@@ -133,7 +133,8 @@ such as `h.devices[d].cores[i].claimed`; passing the address of a variable, a me
 whose index is known to be in bounds; designated and positional initializers and `(T){ ... }`; all
 statements of the core; calls of other functions, implementations and `extern`s; functions
 calling themselves or each other, with a prototype for one printed after a function calling it;
-constants, as macros.
+constants, as macros, which a file including the API's header leaves to the header where it
+declares them.
 
 A bit field's type in C is the compiler's choice: one narrower than `int` promotes to `int`, as in
 the core, and under GCC a wider one has a type of its own width, in which `+` and `<<` wrap there.

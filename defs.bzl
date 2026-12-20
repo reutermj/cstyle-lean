@@ -106,7 +106,8 @@ def cstyle_c_api(name, module, module_name, visibility = None, **kwargs):
 
     Creates:
       <name>: a cc_library with `<name>.h`, the prototype of each function the module declares
-        with `export`, after the C declarations of the types they use.
+        with `export`, after the C declarations of the types they use and the constants of those
+        types.
       <name>_header_test: a cc_test that compiles the header as C, which checks the size of each
         struct with C's layout.
 

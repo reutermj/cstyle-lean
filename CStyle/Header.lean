@@ -2,6 +2,7 @@ module
 
 public meta import Lean.Elab.Command
 public import CStyle.Struct
+public meta import CStyle.CAst
 
 /-!
 # Headers for exported functions
@@ -12,6 +13,11 @@ after the types its own declaration needs, as C requires: a struct after the str
 type C cannot declare, such as a `lean struct`, is an error naming the function that uses it.
 
 `c_header% [f, g]` is the header of the exports `f` and `g`, in that order, from any module.
+
+The header also declares, as macros after the types, the constants (`const nh_status NH_OK = 0;`)
+whose type is one it declares, from the modules of its exports, by value: a caller compares what a
+function returns with them. A constant of a type the header does not declare, or of no integer
+type, is not in it.
 -/
 
 public section
@@ -19,6 +25,7 @@ public section
 namespace CStyle
 
 open Lean Elab Term Meta
+open CStyle.CAst (Ty litText)
 
 namespace ApiRule
 /-- `c_header% M`: the C header of the module `M`'s exports. `c_header% [f, g]`: the header of the
@@ -75,6 +82,73 @@ meta partial def declareType (user n : Name) : StateT HeaderState TermElabM Unit
   throwError "`{user}` uses `{n}`, which has no C declaration for a header: a header can declare \
     structs with C's layout, enums, typedefs and incomplete structs"
 
+/-- The Lean scalar type `n` as a C type. -/
+meta def tyOfName? : Name → Option Ty
+  | ``Bool => some .bool
+  | ``UInt8 => some .u8 | ``UInt16 => some .u16 | ``UInt32 => some .u32 | ``UInt64 => some .u64
+  | ``Int8 => some .i8 | ``Int16 => some .i16 | ``Int32 => some .i32 | ``Int64 => some .i64
+  | ``USize => some .size | ``ISize => some .ssize
+  | _ => none
+
+/-- The Lean type `t` as a C type, unless it has none here. -/
+meta def tyOfLean? (t : Expr) : TermElabM (Option Ty) := do
+  return (← Meta.whnfR t).constName?.bind tyOfName?
+
+/-- The constant of the Lean definition `n`, of type `t`. -/
+meta def constValue? (n : Name) (t : Ty) : TermElabM (Option Int) := do
+  let env ← getEnv
+  let whnf (e : Expr) : Option Expr := (Kernel.whnf env {} e).toOption
+  let nat? (e : Expr) : Option Nat := do
+    match ← whnf e with
+    | .lit (.natVal v) => some v
+    | .const ``Nat.zero _ => some 0
+    | _ => none
+  let c := Lean.mkConst n
+  let toNat (f : Name) := (nat? (mkApp (Lean.mkConst f) c)).map fun (v : Nat) => (v : Int)
+  let toInt (f : Name) : Option Int := do
+    match ← whnf (mkApp (Lean.mkConst f) c) with
+    | .app (.const ``Int.ofNat _) v => return ((← nat? v : Nat) : Int)
+    | .app (.const ``Int.negSucc _) v => return -((← nat? v : Nat) : Int) - 1
+    | _ => none
+  return match t with
+    | .bool => match whnf c with
+      | some (.const ``Bool.true _) => some 1
+      | some (.const ``Bool.false _) => some 0
+      | _ => none
+    | .u8 => toNat ``UInt8.toNat | .u16 => toNat ``UInt16.toNat
+    | .u32 => toNat ``UInt32.toNat | .u64 => toNat ``UInt64.toNat
+    | .i8 => toInt ``Int8.toInt | .i16 => toInt ``Int16.toInt
+    | .i32 => toInt ``Int32.toInt | .i64 => toInt ``Int64.toInt
+    | _ => none
+
+/-- The constant `v` of type `t` as a macro's body: in parentheses unless it is one token. -/
+meta def constMacroText (t : Ty) (v : Int) : String :=
+  let text := (litText t v false).1
+  if text.startsWith "-" || text.startsWith "(" then s!"({text})" else text
+
+/-- The constants a header declares, with their C names and values: those of the types it
+declares, from the modules of the exports `fs`. -/
+meta def headerConsts (fs : Array Name) :
+    StateT HeaderState TermElabM (Array (Name × String × String)) := do
+  let env ← getEnv
+  let mods := fs.foldl (init := #[]) fun ms f =>
+    let m := (env.getModuleIdxFor? f).map (env.header.moduleNames[·.toNat]!) |>.getD env.mainModule
+    if ms.contains m then ms else ms.push m
+  let mut out := #[]
+  for m in mods do
+    let names := if m == env.mainModule then env.constants.map₂.toList.map (·.1) |>.toArray
+      else (env.getModuleIdx? m).map (env.header.moduleData[·.toNat]!.constNames) |>.getD #[]
+    let cs := names.filterMap fun | .str x "cConst" => some x | _ => none
+    for x in cs do
+      let some ty := (← getConstInfo x).type.consumeMData.constName? | continue
+      unless (← get).seen.contains ty do continue
+      let some t ← tyOfLean? (Lean.mkConst ty) | continue
+      let some v ← constValue? x t | continue
+      out := out.push (v, x, t)
+  -- By value: an imported module's declarations have no positions to order them by.
+  let sorted := out.qsort fun (v, x, _) (v', x', _) => v < v' || (v == v' && x.lt x')
+  return sorted.map fun (v, x, t) => (x, x.getString!, constMacroText t v)
+
 /-- The exports of the module `m`, in the order it declares them. -/
 meta def moduleExports (ref : Syntax) (m : Name) : TermElabM (Array Name) := do
   let env ← getEnv
@@ -112,10 +186,14 @@ meta def cIncludes (sysTypes : Bool := false) : String :=
 /-- The header holding the prototypes of the exports `fs`, after the types they use. -/
 meta def cHeaderOf (fs : Array Name) : TermElabM String := do
   let env ← getEnv
-  let (protos, st) ← (fs.mapM fun f => do
-    for u in usesOf env (f ++ `cExportUses) do declareType f u
-    return (stringDecl? env (f ++ `cExport)).getD "").run {}
-  let body := "\n\n".intercalate (st.decls.toList ++ ["\n".intercalate protos.toList])
+  let ((protos, consts), st) ← (do
+    let protos ← fs.mapM fun f => do
+      for u in usesOf env (f ++ `cExportUses) do declareType f u
+      return (stringDecl? env (f ++ `cExport)).getD ""
+    return (protos, ← headerConsts fs)).run {}
+  let defines := if consts.isEmpty then [] else
+    ["\n".intercalate (consts.toList.map fun (_, c, v) => s!"#define {c} {v}")]
+  let body := "\n\n".intercalate (st.decls.toList ++ defines ++ ["\n".intercalate protos.toList])
   let layout := if st.layouts then "
 // The structs have the layouts of the System V ABI on little-endian targets, which Clang and GCC
 // use on Linux and macOS for x86-64 and ARM64.

@@ -1,16 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * What other modules call, written by hand. The types and nh_claim_core come from
- * claim_api.h, which Lean generates.
+ * What other modules call, written by hand. The types, the status codes and nh_claim_core come
+ * from claim_api.h, which Lean generates.
  */
 #pragma once
 
 #include "claim_api.h"
-
-/* The status codes of nh_claim_core, as the spec declares them. */
-#define NH_OK 0
-#define NH_BUSY 1
-#define NH_BAD_DEVICE 2
 
 /*
  * Claims the first free core of device, 1 or 2, and on NH_OK writes its handle to *out. Handles
