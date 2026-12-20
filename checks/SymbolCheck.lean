@@ -16,6 +16,12 @@ The test reads its inputs from the environment, paths relative to its runfiles:
   CSTYLE_TARGET  hosted or freestanding
   CSTYLE_EXPECT  the symbols the check must report, separated by commas: empty, except in the
                  tests of the check itself
+
+For a file that must not compile, in the tests of the check itself, the build runs the compiler
+through `compile LOG CC ARGS...`, which writes its exit code and what it printed to LOG and always
+succeeds, and the test reads instead:
+  CSTYLE_COMPILE_LOG    that log
+  CSTYLE_COMPILE_ERROR  what the compiler must print, failing
 -/
 
 open Lean
@@ -134,5 +140,32 @@ def check : IO UInt32 := do
     IO.eprintln s!"expected the check to report exactly {expect}, and it reported {reported}"
   return 1
 
-public def main : IO UInt32 := do
-  try check catch e => do IO.eprintln s!"error: {e}"; return 2
+/-- Runs the compiler `cc` with `args`, and writes its exit code and its output to `log`. -/
+def compile (log cc : String) (args : List String) : IO UInt32 := do
+  let out ← IO.Process.output { cmd := cc, args := args.toArray }
+  IO.FS.writeFile log s!"{out.exitCode}\n{out.stderr}{out.stdout}"
+  return 0
+
+/-- The test that the compile `compile` logged failed, printing `error`. -/
+def checkCompileError (log error : String) : IO UInt32 := do
+  let text ← IO.FS.readFile log
+  let (code, output) := match text.splitOn "\n" with
+    | code :: rest => (code, "\n".intercalate rest)
+    | [] => ("", "")
+  if code == "0" then
+    IO.eprintln s!"the file compiled, and it must fail with `{error}`"
+    return 1
+  unless (output.splitOn error).length > 1 do
+    IO.eprintln s!"the compiler failed without printing `{error}`:\n{output}"
+    return 1
+  return 0
+
+public def main (args : List String) : IO UInt32 := do
+  try
+    match args with
+    | "compile" :: log :: cc :: rest => compile log cc rest
+    | _ =>
+      if let some error ← IO.getEnv "CSTYLE_COMPILE_ERROR" then
+        checkCompileError (← env "CSTYLE_COMPILE_LOG") error
+      else check
+  catch e => do IO.eprintln s!"error: {e}"; return 2

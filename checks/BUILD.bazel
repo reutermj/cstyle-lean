@@ -20,8 +20,8 @@ lean_binary(
 )
 
 # The check's own tests: each fixture is C as the printer could print it, with the
-# `c_source_info%` the check reads, and the symbols the check must report. A check that no fixture
-# makes fail would pass silently.
+# `c_source_info%` the check reads, and the symbols the check must report, or what the compiler must
+# print failing to compile it. A check that no fixture makes fail would pass silently.
 FIXTURES = {
     # Calls a platform function and copies a struct, which compilers do with `memcpy`.
     "allowed": {
@@ -52,6 +52,25 @@ FIXTURES = {
         "expect": ["__udivti3"],
         "targets": ["freestanding"],
     },
+    # Uses `ssize_t`, which a hosted target has.
+    "ssize": {
+        "expect": [],
+        "targets": ["hosted"],
+    },
+}
+
+# Fixtures a target must refuse to compile, with what the compiler prints.
+COMPILE_ERRORS = {
+    # Includes <stdio.h>: the system's headers are not on a freestanding include path.
+    "libc_header": {
+        "error": "'stdio.h' file not found",
+        "targets": ["freestanding"],
+    },
+    # Uses `ssize_t`, which a freestanding target does not have.
+    "ssize": {
+        "error": "ssize_t is POSIX's",
+        "targets": ["freestanding"],
+    },
 }
 
 [
@@ -63,5 +82,16 @@ FIXTURES = {
         target = target,
     )
     for fixture, spec in FIXTURES.items()
+    for target in spec["targets"]
+]
+
+[
+    cstyle_symbol_test(
+        name = "{}_{}_compile_error_test".format(fixture, target),
+        src = "testdata/{}.c".format(fixture),
+        expect_compile_error = spec["error"],
+        target = target,
+    )
+    for fixture, spec in COMPILE_ERRORS.items()
     for target in spec["targets"]
 ]

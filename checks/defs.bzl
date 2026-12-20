@@ -10,7 +10,8 @@ _TARGETS = ["hosted", "freestanding"]
 # As the kernel compiles: signed overflow wraps in the core.
 _COPTS = ["-std=gnu11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror"]
 
-def _compile(ctx, cc_toolchain, feature_configuration, obj):
+def _compile_command(ctx, cc_toolchain, feature_configuration, obj_path):
+    """The compiler, its arguments, environment and inputs, compiling `src` to `obj_path`."""
     src = ctx.file.src
     target = ctx.attr.target
     inputs = [src] + ctx.files.hdrs
@@ -20,7 +21,7 @@ def _compile(ctx, cc_toolchain, feature_configuration, obj):
             feature_configuration = feature_configuration,
             cc_toolchain = cc_toolchain,
             source_file = src.path,
-            output_file = obj.path,
+            output_file = obj_path,
             user_compile_flags = _COPTS,
             quote_include_directories = depset([".", ctx.bin_dir.path]),
         )
@@ -47,20 +48,17 @@ def _compile(ctx, cc_toolchain, feature_configuration, obj):
             "-c",
             src.path,
             "-o",
-            obj.path,
+            obj_path,
         ]
         env = {}
-    ctx.actions.run(
-        executable = cc_common.get_tool_for_action(
+    return struct(
+        tool = cc_common.get_tool_for_action(
             feature_configuration = feature_configuration,
             action_name = ACTION_NAMES.c_compile,
         ),
-        arguments = args,
+        args = args,
         env = env,
         inputs = depset(inputs, transitive = [cc_toolchain.all_files]),
-        outputs = [obj],
-        mnemonic = "CStylePrintedCompile",
-        progress_message = "Compiling printed C %{input} for a " + target + " target",
     )
 
 def _cstyle_symbol_test_impl(ctx):
@@ -71,12 +69,46 @@ def _cstyle_symbol_test_impl(ctx):
         requested_features = ctx.features,
         unsupported_features = ctx.disabled_features,
     )
-    obj = ctx.actions.declare_file(ctx.label.name + ".o")
-    _compile(ctx, cc_toolchain, feature_configuration, obj)
-
     check = ctx.attr._check[DefaultInfo]
     executable = ctx.actions.declare_file(ctx.label.name)
     ctx.actions.symlink(output = executable, target_file = ctx.executable._check, is_executable = True)
+    progress = "Compiling printed C %{input} for a " + ctx.attr.target + " target"
+
+    if ctx.attr.expect_compile_error:
+        # The compile must fail, which would fail the build: the check runs the compiler and logs
+        # how it ended, and the test reads the log.
+        log = ctx.actions.declare_file(ctx.label.name + ".log")
+        cmd = _compile_command(ctx, cc_toolchain, feature_configuration, log.path + ".o")
+        ctx.actions.run(
+            executable = ctx.executable._compile_probe,
+            arguments = ["compile", log.path, cmd.tool] + cmd.args,
+            env = cmd.env,
+            inputs = cmd.inputs,
+            outputs = [log],
+            mnemonic = "CStylePrintedCompileProbe",
+            progress_message = progress,
+        )
+        return [
+            DefaultInfo(executable = executable, runfiles = ctx.runfiles(files = [log]).merge(check.default_runfiles)),
+            RunEnvironmentInfo(environment = {
+                "CSTYLE_COMPILE_ERROR": ctx.attr.expect_compile_error,
+                "CSTYLE_COMPILE_LOG": log.short_path,
+            }),
+        ]
+
+    if not ctx.file.info:
+        fail("cstyle_symbol_test: give `info`, the `c_source_info%` of the printed file")
+    obj = ctx.actions.declare_file(ctx.label.name + ".o")
+    cmd = _compile_command(ctx, cc_toolchain, feature_configuration, obj.path)
+    ctx.actions.run(
+        executable = cmd.tool,
+        arguments = cmd.args,
+        env = cmd.env,
+        inputs = cmd.inputs,
+        outputs = [obj],
+        mnemonic = "CStylePrintedCompile",
+        progress_message = progress,
+    )
     runfiles = ctx.runfiles(files = [obj, ctx.file.info]).merge(check.default_runfiles)
     return [
         DefaultInfo(executable = executable, runfiles = runfiles),
@@ -100,11 +132,18 @@ that is not a platform function the file calls (`info`'s `externs`) or one the t
 libc's when hosted; otherwise `memcpy`, `memmove`, `memset` and `memcmp`, which GCC and Clang
 require of a freestanding environment and call for a struct copy. A function of Lean's runtime,
 `lean_*`, fails on every target.
+
+With `expect_compile_error`, for the tests of the check itself, the test passes only if compiling
+`src` fails and the compiler prints that text.
 """,
     attrs = {
         "expect": attr.string_list(
             doc = "The symbols the check must report, for the tests of the check itself: the test " +
                   "passes when it reports exactly these.",
+        ),
+        "expect_compile_error": attr.string(
+            doc = "What the compiler must print, failing to compile `src`, for the tests of the " +
+                  "check itself: the test passes only then, and checks no symbols.",
         ),
         "hdrs": attr.label_list(
             allow_files = [".h"],
@@ -112,8 +151,7 @@ require of a freestanding environment and call for a struct copy. A function of 
         ),
         "info": attr.label(
             allow_single_file = [".json"],
-            mandatory = True,
-            doc = "`c_source_info%` of the printed file.",
+            doc = "`c_source_info%` of the printed file. Needed unless `expect_compile_error`.",
         ),
         "src": attr.label(allow_single_file = [".c"], mandatory = True, doc = "The printed C."),
         "target": attr.string(mandatory = True, values = _TARGETS, doc = "What `src` is built for."),
@@ -121,6 +159,11 @@ require of a freestanding environment and call for a struct copy. A function of 
             default = Label("//checks:symbol_check"),
             executable = True,
             cfg = "target",
+        ),
+        "_compile_probe": attr.label(
+            default = Label("//checks:symbol_check"),
+            executable = True,
+            cfg = "exec",
         ),
     },
     fragments = ["cpp"],

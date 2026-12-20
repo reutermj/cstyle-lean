@@ -116,7 +116,8 @@ line, freestanding with `-ffreestanding -nostdlibinc`, which keeps Clang's own h
 the system's, so that a libc header is not found. The object's undefined symbols must then be the
 platform functions the file calls, which `c_source_info%` lists, and those the target allows, as in
 the table. A `lean_` function fails on every target, even declared. Fixtures in
-[checks/testdata](../checks/testdata) make each part of the check fail. Nothing compiles the
+[checks/testdata](../checks/testdata) make each part of the check fail, and check that a
+freestanding build refuses `<stdio.h>` and `ssize_t`. Nothing compiles the
 kernel target's sources yet: that needs a kernel's build.
 
 `c_source_info% M` is what `c_source% M` prints, as JSON: the functions the file defines and the
