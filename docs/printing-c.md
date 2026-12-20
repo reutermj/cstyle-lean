@@ -59,7 +59,7 @@ The core defines what C leaves undefined, so the printed C says it:
 
 | Core | Printed C |
 |---|---|
-| An index out of bounds reads 0 and writes nothing; a negative one is 0 | `i < 8u ? a[i] : 0u`, `if (i < 8u) { a[i] = v; }`, also inside a path: `d < 2u && i < 4u ? h.devices[d].cores[i].claimed : false`; for an array parameter, `(size_t)i < a_len ? a[i] : 0u` |
+| An index out of bounds reads 0 and writes nothing; a negative one is 0 | `i < 8u ? a[i] : 0u`, `if (i < 8u) { a[i] = v; }`, also inside a path: `d < 2u && i < 4u ? h.devices[d].cores[i].claimed : false`; for an array parameter, `(uint64_t)i < (uint64_t)a_len ? a[i] : 0u` |
 | Division by zero is 0, with the dividend as remainder; `INT_MIN / -1` wraps | `b == 0u ? 0u : a / b` |
 | A shift count is taken modulo the width | `a << (n & 31u)` |
 | A variable without an initializer is 0 | `uint32_t x = 0u;`, `struct pair p = {0};` |
@@ -153,7 +153,7 @@ is taken), and each index is tested against that:
 static void bump(uint32_t *a, size_t a_len, uint32_t len, uint32_t k)
 ```
 
-Each call passes the array and its length: `bump(a, 128, 128u, k)` for `uint32_t a[128]`,
+Each call passes the array and its length: `bump(a, 128ul, 128u, k)` for `uint32_t a[128]`,
 `bump(s.v, 4, ...)` for a member, `bump(b, b_len, ...)` for an array parameter of the caller. A
 function taking an array is printed `static`, since an implementation cannot take one, so only the
 printed C calls it; the length it is passed is always the array's own.

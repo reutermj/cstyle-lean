@@ -458,7 +458,7 @@ uint32_t added(uint32_t k);
 static void add_all(uint32_t *xs, size_t xs_len_1, uint32_t xs_len, uint32_t k)
 {
 	for (uint32_t i = 0u; i < xs_len; i += 1u) {
-		if ((size_t)i < xs_len_1) {
+		if ((uint64_t)i < (uint64_t)xs_len_1) {
 			xs[i] += k;
 		}
 	}
@@ -471,16 +471,16 @@ static void add_on(uint32_t *ys, size_t ys_len)
 
 static uint32_t first(const uint32_t *xs, size_t xs_len)
 {
-	return 0ul < xs_len ? xs[0] : 0u;
+	return 0ull < (uint64_t)xs_len ? xs[0] : 0u;
 }
 
 uint32_t added(uint32_t k)
 {
 	uint32_t a[4] = {1u, 2u};
 	struct row r = {0};
-	add_all(a, 4, 4u, k);
-	add_on(r.v, 2);
-	uint32_t ret = first(a, 4);
+	add_all(a, 4ul, 4u, k);
+	add_on(r.v, 2ul);
+	uint32_t ret = first(a, 4ul);
 	return ret + r.v[1];
 }
 -/

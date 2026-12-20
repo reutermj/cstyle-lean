@@ -390,7 +390,7 @@ def Arg.text : Arg → String
   | .ref x => if x.startsWith "*" then (x.drop 1).toString else "&" ++ x
   | .addr (.deref p) => p
   | .addr p => "&" ++ p.text
-  | .arr p (.const n) => s!"{p.text}, {n}"
+  | .arr p (.const n) => s!"{p.text}, {(litText .size n false).1}"
   | .arr p (.var x) => s!"{p.text}, {x}"
 
 def callText (dest : Option Dest) (f : String) (args : List Arg) : String :=

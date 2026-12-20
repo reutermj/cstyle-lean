@@ -768,8 +768,8 @@ meta partial def transIndex (s : Syntax) (n : CAst.Len) : FnM (E × Option E) :=
     if l ≥ 0 && h < n then return (i.e, none)
     return (i.e, some (.cmp .lt i.t i.e (.lit i.t n)))
   -- An array parameter's length is known only when the function runs. The index is not negative
-  -- here, so it converts to `size_t` with its value.
-  | .var len => return (i.e, some (.cmp .lt .size (conv i .size) (.var .size len)))
+  -- here, so it converts to `uint64_t` with its value, as `size_t` does on any target.
+  | .var len => return (i.e, some (.cmp .lt .u64 (conv i .u64) (conv ⟨.var .size len, .size⟩ .u64)))
 
 /-- The object `s` names: a variable, a member, an element or `*p`. -/
 meta partial def transPlace (s : Syntax) : FnM PlaceT := do
