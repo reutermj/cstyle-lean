@@ -259,6 +259,8 @@ meta def transTy (t : Syntax) (stars : Nat) : FnM (Option (Ty × String)) := do
         | ``int32_t => ``Int32 | ``int64_t => ``Int64 | ``size_t => ``USize | ``ssize_t => ``ISize
         | n => n)
       | refuse t "floating-point types are not supported"
+    -- The file includes `<sys/types.h>` for `ssize_t` (`declareType`).
+    if ty == .ssize then modifyThe PrintState fun st => { st with types := st.types.push ``ssize_t }
     -- `char` is unsigned in the kernel and on ARM64 Linux, and signed in the core.
     return some (ty, if s == "char" then "int8_t" else s)
   let src := (← get).src
@@ -1581,7 +1583,7 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
       for u in usesOf env (f ++ `cExportUses) do declareType f u
     if header?.isSome then modify fun s => { s with decls := #[] }
     for t in st.types do declareType (.mkSimple "c_source%") t : StateT HeaderState TermElabM Unit).run {}
-  let mut head := #[]
+  let mut head := #[cIncludes hs.sysTypes]
   if let some h := header? then head := head.push s!"#include \"{h}\"\n"
   let block (ls : Array String) := "\n".intercalate ls.toList ++ "\n"
   unless hs.decls.isEmpty do head := head.push ("\n\n".intercalate hs.decls.toList ++ "\n")
@@ -1594,8 +1596,7 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
   if header?.isNone then
     let protos := st.fns.filter (!·.static)
     unless protos.isEmpty do body := body.push (block (protos.map (·.sig ++ ";")))
-  body := body ++ st.fns.map (·.print)
-  return (#[cIncludes (usesSsize ("".intercalate (head ++ body).toList))] ++ head, body)
+  return (head, body ++ st.fns.map (·.print))
 
 /-- The implementations of the module `m`, in the order it declares them. -/
 meta def implementationsOf (ref : Syntax) (m : Name) : TermElabM (Array CSource) := do

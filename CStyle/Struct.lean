@@ -575,7 +575,11 @@ _Static_assert(sizeof({kw} {cName}) == {size}, \"{kw} {cName}: size differs from
   let uses := layout.members.foldl (init := #[]) fun acc m =>
     match layoutTarget? env m.type with
     | some t => if acc.contains t then acc else acc.push t
-    | none => acc
+    | none =>
+      -- A header includes `<sys/types.h>` for `ssize_t` (`declareType`).
+      if scalarOfName? m.type == some "ssize_t" && !acc.contains ``ssize_t then
+        acc.push ``ssize_t
+      else acc
   let sub (suffix : Name) := mkIdentFrom name (name.getId ++ suffix)
   cmds := cmds ++ #[
     ← `(@[expose] public def $(sub `cTypeDecl) : String := $(Syntax.mkStrLit typeDecl)),

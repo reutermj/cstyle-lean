@@ -3733,9 +3733,13 @@ The header generated for a module's exports (`c_header%`, in CStyle.Header) decl
 they use. Each type C can declare records its C declaration in `T.cTypeDecl`, and the types that
 declaration needs declared first in `T.cTypeUses`, their full names separated by commas. -/
 
-/-- The type `t` names, for a header to declare first: none for a scalar. -/
+/-- The type `t` names, for a header to declare first: none for a scalar but `ssize_t`, which a
+header includes `<sys/types.h>` for. -/
 meta def typeRefs (t : Syntax) : Array Syntax :=
-  if (scalarName? ⟨t⟩).isSome then #[] else #[t[if t.isOfKind ``tyName then 0 else 1]]
+  match scalarName? ⟨t⟩ with
+  | some "ssize_t" => #[mkIdentFrom t ``ssize_t]
+  | some _ => #[]
+  | none => #[t[if t.isOfKind ``tyName then 0 else 1]]
 
 /-- An enum's enumerators as C writes them, `{ A, B = 1 << 2 }`. -/
 meta def cEnumBody (items : Array Syntax) : String :=
