@@ -1654,7 +1654,8 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
   let mut head := #[cIncludes hs.sysTypes]
   if let some h := header? then head := head.push s!"#include \"{h}\"\n"
   let block (ls : Array String) := "\n".intercalate ls.toList ++ "\n"
-  unless hs.decls.isEmpty do head := head.push ("\n\n".intercalate hs.decls.toList ++ "\n")
+  unless hs.decls.isEmpty do
+    head := head.push ("\n\n".intercalate (hs.decls.toList.map (·.2)) ++ "\n")
   let mut body := #[]
   let consts := st.consts.filter fun (n, _) => !hconsts.any (·.1 == n)
   unless consts.isEmpty do

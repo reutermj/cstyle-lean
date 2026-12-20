@@ -48,6 +48,9 @@ build_test(
         "//CStyleTest/ClaimApi:Refinement",
         ":Handles",
         ":HeaderApi",
+        ":HeaderConstNames",
+        ":HeaderConstsClash",
+        ":HeaderConstsLocal",
         ":Headers",
         ":Heap",
         ":Implements",
@@ -736,6 +739,66 @@ lean_module(
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyleTest.RefinesShadow",
     public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "HeaderConstNames",
+    src = "HeaderConstNames.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.HeaderConstNames",
+    public_deps = [
+        ":HeaderConstsApi",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "HeaderConstsApi",
+    src = "HeaderConstsApi.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.HeaderConstsApi",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "HeaderConstsClash",
+    src = "HeaderConstsClash.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.HeaderConstsClash",
+    public_deps = [
+        ":HeaderConstsApi",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "HeaderConstsLocal",
+    src = "HeaderConstsLocal.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.HeaderConstsLocal",
+    public_deps = [
+        ":HeaderConstsApi",
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",
     ],

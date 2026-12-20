@@ -15,9 +15,10 @@ type C cannot declare, such as a `lean struct`, is an error naming the function 
 `c_header% [f, g]` is the header of the exports `f` and `g`, in that order, from any module.
 
 The header also declares, as macros after the types, the constants (`const nh_status NH_OK = 0;`)
-whose type is one it declares, from the modules of its exports, by value: a caller compares what a
-function returns with them. A constant of a type the header does not declare, or of no integer
-type, is not in it.
+whose type is one it declares, from the modules of its exports and of those types, by value: a
+caller compares what a function returns with them. A constant of a type the header does not
+declare, or of no integer type, is not in it. A macro that would rename a name in the header, or
+two constants with one name, are an error.
 -/
 
 public section
@@ -55,7 +56,8 @@ meta def usesOf (env : Environment) (n : Name) : List Name :=
 
 structure HeaderState where
   seen : NameSet := {}
-  decls : Array String := #[]
+  /-- Each type's declaration, after the types it needs. -/
+  decls : Array (Name × String) := #[]
   /-- A struct with C's layout is declared: the header holds only on the targets of that layout. -/
   layouts : Bool := false
   /-- A declaration uses `ssize_t`, which is POSIX's, in `<sys/types.h>`. -/
@@ -71,7 +73,7 @@ meta partial def declareType (user n : Name) : StateT HeaderState TermElabM Unit
   let env ← getEnv
   if let some decl := stringDecl? env (n ++ `cTypeDecl) then
     for u in usesOf env (n ++ `cTypeUses) do declareType n u
-    modify fun s => { s with decls := s.decls.push decl.trimAscii.toString,
+    modify fun s => { s with decls := s.decls.push (n, decl.trimAscii.toString),
                              layouts := s.layouts || (getLayout? env n).isSome }
     return
   -- `struct Tag`, declared with the typedef `Name`, is `Name` (or the other way round): the
@@ -127,11 +129,12 @@ meta def constMacroText (t : Ty) (v : Int) : String :=
   if text.startsWith "-" || text.startsWith "(" then s!"({text})" else text
 
 /-- The constants a header declares, with their C names and values: those of the types it
-declares, from the modules of the exports `fs`. -/
+declares, from the modules of the exports `fs` and of those types. Two of them with one C name are
+an error. -/
 meta def headerConsts (fs : Array Name) :
     StateT HeaderState TermElabM (Array (Name × String × String)) := do
   let env ← getEnv
-  let mods := fs.foldl (init := #[]) fun ms f =>
+  let mods := (fs ++ (← get).seen.toArray).foldl (init := #[]) fun ms f =>
     let m := (env.getModuleIdxFor? f).map (env.header.moduleNames[·.toNat]!) |>.getD env.mainModule
     if ms.contains m then ms else ms.push m
   let mut out := #[]
@@ -147,7 +150,45 @@ meta def headerConsts (fs : Array Name) :
       out := out.push (v, x, t)
   -- By value: an imported module's declarations have no positions to order them by.
   let sorted := out.qsort fun (v, x, _) (v', x', _) => v < v' || (v == v' && x.lt x')
+  for (_, x, _) in sorted do
+    if let some (_, y, _) := sorted.find? fun (_, y, _) => y != x && y.getString! == x.getString! then
+      throwError "the header declares the constants `{x}` and `{y}` as the macro \
+        `{x.getString!}`: rename one"
   return sorted.map fun (v, x, t) => (x, x.getString!, constMacroText t v)
+
+/-- The identifiers in the C text `s`, outside string literals and comments. -/
+meta def cIdents (s : String) : Std.HashSet String := Id.run do
+  let mut out := {}
+  let mut cur := ""
+  let mut str := false
+  let mut comment := false
+  let mut prev := ' '
+  for ch in s.toList do
+    if comment then
+      if ch == '\n' then comment := false
+    else if str then
+      if ch == '"' && prev != '\\' then str := false
+    else if ch.isAlphanum || ch == '_' then
+      cur := cur.push ch
+    else
+      unless cur.isEmpty do out := out.insert cur; cur := ""
+      if ch == '"' then str := true
+      else if ch == '/' && prev == '/' then comment := true
+    prev := ch
+  return if cur.isEmpty then out else out.insert cur
+
+/-- Checks that no macro of the header's constants `consts` renames a name in the declaration of
+a type it declares (`decls`), or in the prototype of an export (`protos`): a parameter, a member,
+a type, an enumerator or a function. -/
+meta def checkConstNames (consts : Array (Name × String × String)) (decls : Array (Name × String))
+    (protos : Array (Name × String)) : TermElabM Unit := do
+  for (n, text, what) in decls.map (fun (n, d) => (n, d, "the declaration of")) ++
+      protos.map (fun (f, p) => (f, p, "the prototype of")) do
+    let ids := cIdents text
+    for (x, c, _) in consts do
+      if ids.contains c then
+        throwError "the constant `{x}` is the macro `{c}` in the header, which would rename `{c}` \
+          in {what} `{n}`: rename one"
 
 /-- The exports of the module `m`, in the order it declares them. -/
 meta def moduleExports (ref : Syntax) (m : Name) : TermElabM (Array Name) := do
@@ -191,9 +232,10 @@ meta def cHeaderOf (fs : Array Name) : TermElabM String := do
       for u in usesOf env (f ++ `cExportUses) do declareType f u
       return (stringDecl? env (f ++ `cExport)).getD ""
     return (protos, ← headerConsts fs)).run {}
+  checkConstNames consts st.decls (fs.zip protos)
   let defines := if consts.isEmpty then [] else
     ["\n".intercalate (consts.toList.map fun (_, c, v) => s!"#define {c} {v}")]
-  let body := "\n\n".intercalate (st.decls.toList ++ defines ++ ["\n".intercalate protos.toList])
+  let body := "\n\n".intercalate (st.decls.toList.map (·.2) ++ defines ++ ["\n".intercalate protos.toList])
   let layout := if st.layouts then "
 // The structs have the layouts of the System V ABI on little-endian targets, which Clang and GCC
 // use on Linux and macOS for x86-64 and ARM64.
