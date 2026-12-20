@@ -1,11 +1,11 @@
 load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
-load("@rules_lean//lean:defs.bzl", "lean_module")
-load(":defs.bzl", "cstyle_bench")
+load("@rules_lean//lean:defs.bzl", "lean_binary", "lean_module")
+load(":defs.bzl", "cstyle_bench", "cstyle_printing_table")
 
 KERNELS = [f[len("kernels/"):-len(".c")] for f in glob(["kernels/*.c"])]
 
-# The kernels `c_source%` prints, each with a difftest. A kernel that stops printing fails its
-# difftest; one that starts fails `printing_test` until it is added here.
+# The kernels `c_source%` prints, each with a difftest. A kernel that stops printing, or starts,
+# fails `printing_table` until this list says so.
 PRINTS = [
     "array_structs",
     "array_u32",
@@ -59,16 +59,29 @@ lean_module(
     visibility = ["//:__subpackages__"],
 )
 
-genrule(
+lean_module(
+    name = "PrintingTable",
+    src = "PrintingTable.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "bench.PrintingTable",
+    public_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Data.Json",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_binary(
+    name = "printing_table_bin",
+    main = ":PrintingTable",
+)
+
+cstyle_printing_table(
     name = "printing_table",
-    srcs = ["kernels/" + k + ".c" for k in KERNELS] + [k + "_printed.c" for k in KERNELS],
-    outs = ["printing.generated.md"],
-    cmd = "$(location printing_table.sh) $@ '{}' '{}' {} $(RULEDIR)".format(
-        " ".join(KERNELS),
-        " ".join(PRINTS),
-        package_name() + "/kernels",
-    ),
-    tools = ["printing_table.sh"],
+    out = "printing.generated.md",
+    difftested = PRINTS,
+    infos = [k + "_printed.json" for k in KERNELS],
+    kernels = ["kernels/" + k + ".c" for k in KERNELS],
 )
 
 diff_test(
@@ -76,4 +89,19 @@ diff_test(
     failure_message = "bench/printing.md is out of date: cp bazel-bin/bench/printing.generated.md bench/printing.md",
     file1 = "printing.md",
     file2 = "printing.generated.md",
+)
+
+lean_module(
+    name = "PrintingTableTest",
+    src = "PrintingTableTest.lean",
+    meta_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        ":PrintingTable",
+    ],
+    module = "bench.PrintingTableTest",
+    public_deps = [
+        ":PrintingTable",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
 )

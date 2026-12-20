@@ -17,7 +17,8 @@ def cstyle_bench(name, kernel, cref = None, prints = False):
     """A kernel built as C-style Lean (`<name>_lean`) and as C (`<name>_c`), and printed as C.
 
     `<name>_printed.c` is `run` and the functions it calls printed by `c_source%`, or an `#error`
-    with the reason the printer refuses them (see `bench/printing.md`).
+    with the reason the printer refuses them; `<name>_printed.json` is their `c_source_info%`, from
+    which `cstyle_printing_table` writes `bench/printing.md`.
 
     Args:
       name: the kernel's name.
@@ -98,6 +99,12 @@ def _printed(name, kernel, prints):
         cmd = "$(execpath :{gen}) > $@".format(gen = gen),
         tools = [":" + gen],
     )
+    native.genrule(
+        name = name + "_printed_info",
+        outs = [name + "_printed.json"],
+        cmd = "$(execpath :{gen}) info > $@".format(gen = gen),
+        tools = [":" + gen],
+    )
     if not prints:
         return
 
@@ -132,3 +139,44 @@ def _printed(name, kernel, prints):
         name = test,
         main = ":KD_" + name,
     )
+
+def _cstyle_printing_table_impl(ctx):
+    out = ctx.outputs.out
+    infos = {f.basename: f for f in ctx.files.infos}
+    args = ctx.actions.args()
+    args.add(out)
+    args.add(",".join(ctx.attr.difftested))
+    for k in ctx.files.kernels:
+        name = k.basename.removesuffix(".c")
+        info = infos.get(name + "_printed.json")
+        if not info:
+            fail("{}: no {}_printed.json in infos".format(ctx.label, name))
+        args.add_all([name, k, info])
+    ctx.actions.run(
+        executable = ctx.executable._table,
+        arguments = [args],
+        inputs = ctx.files.kernels + ctx.files.infos,
+        outputs = [out],
+        mnemonic = "CStylePrintingTable",
+        progress_message = "Writing %{output}",
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+cstyle_printing_table = rule(
+    implementation = _cstyle_printing_table_impl,
+    doc = """`out`: for each kernel, whether `c_source%` prints it and why not, from
+`<kernel>_printed.json`. Fails on an outcome it does not expect: a kernel that prints and is not in
+`difftested`, or one in `difftested` that does not print. A printer error that is not a refusal
+fails the build of the kernel's `c_source_info%` before.""",
+    attrs = {
+        "difftested": attr.string_list(doc = "The kernels with a difftest."),
+        "infos": attr.label_list(allow_files = [".json"], doc = "Each kernel's `c_source_info%`."),
+        "kernels": attr.label_list(allow_files = [".c"], doc = "The kernels, `<kernel>.c`."),
+        "out": attr.output(mandatory = True, doc = "The table, in Markdown."),
+        "_table": attr.label(
+            default = Label("//bench:printing_table_bin"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)

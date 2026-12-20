@@ -1,2 +1,5 @@
 
-public def main : IO Unit := IO.print (printed_or_refusal% run)
+open CStyle.Ext.Api in
+public def main : List String → IO Unit
+  | ["info"] => IO.print (c_source_info% [run])
+  | _ => IO.print (printed_or_refusal% run)

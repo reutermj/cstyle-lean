@@ -6,7 +6,8 @@ public meta import CStyle
 
 /-!
 `printed_or_refusal% f` is the C of `c_source% [f]` or, where the printer refuses `f`, an `#error`
-with its reason: a refusal is a result to tabulate (`bench/printing.md`), not a failed build.
+with its reason: a refusal is a result to tabulate (`bench/printing.md`, from `c_source_info%`),
+not a failed build. Any other error of the printer is one.
 -/
 
 public section
@@ -19,6 +20,7 @@ syntax (name := printedOrRefusal) "printed_or_refusal%" ident : term
   try
     withoutErrToSorry <| elabTerm (← `(c_source% [$(⟨stx[1]⟩):ident])) none
   catch e =>
+    if (CStyle.Print.refusalOf? e).isNone then throw e
     let msg := (← e.toMessageData.toString).replace "\n" " "
     let quoted := (msg.replace "\\" "\\\\").replace "\"" "\\\""
     return mkStrLit s!"#error \"{quoted}\"\n"
