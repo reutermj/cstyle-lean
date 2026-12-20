@@ -686,7 +686,8 @@ through prototypes; a helper calling an export's implementation.
 
 For C that cannot link Lean's runtime, such as a kernel module, `c_source%` and the Bazel macro
 `cstyle_c_source` print an implementation as ordinary C instead: see
-[docs/printing-c.md](docs/printing-c.md).
+[docs/printing-c.md](docs/printing-c.md), and [examples/kernel_module](examples/kernel_module) for
+a module built with DKMS.
 
 [CStyleTest/Implements.lean](CStyleTest/Implements.lean) has the examples above, and
 [CStyleTest/implements_ffi.c](CStyleTest/implements_ffi.c) calls them from C, with a driver of its

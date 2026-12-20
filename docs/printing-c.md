@@ -60,7 +60,9 @@ Signed overflow wraps, which needs `-fwrapv`. The kernel's `-fno-strict-overflow
 Under `__KERNEL__`, the printed file and the API header of `c_header%` include `<linux/types.h>`
 instead of `<stdbool.h>`, `<stddef.h>`, `<stdint.h>` and `<sys/types.h>`, so both build in a kernel
 module. The functions the file declares and does not define are the `extern`s its implementations
-call: the module defines them.
+call: the module defines them. [examples/kernel_module](../examples/kernel_module) is a module
+built with DKMS from the worked example, with the printed C and its header checked in, and
+`include = "<api>.h"` so that the printed file names the header as the module's sources hold it.
 
 `cstyle_c_source` checks this for each file it prints, in `<name>_freestanding`. The file is
 compiled twice, with and without `-D__KERNEL__`, by the target's C compiler with

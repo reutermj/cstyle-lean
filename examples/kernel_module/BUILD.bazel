@@ -1,0 +1,54 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
+load("//:defs.bzl", "cstyle_c_api", "cstyle_c_source")
+
+# A kernel module from the worked example of docs/writing-an-api.md. Its sources, in src/, are
+# checked in, so that building it needs neither Lean nor Bazel. These targets generate the two
+# files Lean writes and check that the copies in src/ are current.
+
+cstyle_c_api(
+    name = "nh_claim_api",
+    module = "//CStyleTest/ClaimApi:Spec",
+    module_name = "CStyleTest.ClaimApi.Spec",
+)
+
+cstyle_c_source(
+    name = "nh_claim_impl",
+    include = "nh_claim_api.h",
+    api = ":nh_claim_api",
+    module = "//CStyleTest/ClaimApi:Implementation",
+    module_name = "CStyleTest.ClaimApi.Implementation",
+)
+
+# To update the copies: ./bazel build //examples/kernel_module:all, then copy
+# bazel-bin/examples/kernel_module/nh_claim_api.h and nh_claim_impl.c to src/.
+diff_test(
+    name = "nh_claim_api_current",
+    failure_message = "nh_claim_api.h is out of date: copy bazel-bin/examples/kernel_module/nh_claim_api.h to src/",
+    file1 = "src/nh_claim_api.h",
+    file2 = ":nh_claim_api_header",
+)
+
+diff_test(
+    name = "nh_claim_impl_current",
+    failure_message = "nh_claim_impl.c is out of date: copy bazel-bin/examples/kernel_module/nh_claim_impl.c to src/",
+    file1 = "src/nh_claim_impl.c",
+    file2 = ":nh_claim_impl_src",
+)
+
+# nh_claim.h repeats the status codes, which the generated header does not declare.
+genrule(
+    name = "nh_claim_status_check",
+    srcs = [
+        "src/nh_claim.h",
+        ":nh_claim_impl_src",
+    ],
+    outs = ["nh_claim_status.txt"],
+    cmd = "diff <(grep '^#define NH_' $(execpath src/nh_claim.h) | sort) " +
+          "<(grep '^#define NH_' $(execpath :nh_claim_impl_src) | sort) > $@",
+)
+
+build_test(
+    name = "nh_claim_status_current",
+    targets = [":nh_claim_status_check"],
+)
