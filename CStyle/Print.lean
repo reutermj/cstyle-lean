@@ -1487,6 +1487,12 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
       if t.isOfKind ``tyName && t[0].getId == `char then
         refuse t "`char` is unsigned on some targets and in the kernel: write `int8_t` or `uint8_t`"
     let (ret, params) ← signature d
+    -- Only the printed C calls a `static` function, and it passes the array's own length; C code
+    -- would have to be trusted to.
+    if src.kind == "implements" then
+      if let some v := params.find? (·.kind matches .array _) then
+        refuse d[4] s!"`{v.c}`: a function C code calls cannot take an array: C does not pass its \
+          length"
     let mut vars : Std.HashMap Name Var := {}
     for v in params do
       let _ ← declareName d[4] v.c

@@ -487,6 +487,13 @@ uint32_t added(uint32_t k)
 #guard_msgs in
 #eval IO.print (c_source% [added])
 
+-- Named alone, `first` would be called by C code, which would have to pass the right length.
+/--
+error: cannot print `first` as C: `first`: `xs`: a function C code calls cannot take an array: C does not pass its length
+-/
+#guard_msgs in
+example := c_source% [first]
+
 -- The element whose member is passed must be in bounds, as with `&`.
 static struct row rows[3];
 void bump_row(uint32_t i) { add_on(rows[i].v); }

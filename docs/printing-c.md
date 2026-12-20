@@ -154,9 +154,10 @@ static void bump(uint32_t *a, size_t a_len, uint32_t len, uint32_t k)
 ```
 
 Each call passes the array and its length: `bump(a, 128ul, 128u, k)` for `uint32_t a[128]`,
-`bump(s.v, 4, ...)` for a member, `bump(b, b_len, ...)` for an array parameter of the caller. A
-function taking an array is printed `static`, since an implementation cannot take one, so only the
-printed C calls it; the length it is passed is always the array's own.
+`bump(s.v, 4ul, ...)` for a member, `bump(b, b_len, ...)` for an array parameter of the caller. A
+function taking an array is printed `static`, so only the printed C calls it, and the length it is
+passed is always the array's own. A function C code calls cannot take one: an implementation's
+parameters cannot be arrays, and `c_source% [f]` refuses an `f` with an array parameter.
 
 Not yet: bit fields, arrays of unions or of structs holding them with a braced initializer, a `T *p`
 parameter that is indexed, strings, floating point, `extern`s taking or returning a struct, and
