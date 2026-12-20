@@ -1,0 +1,13 @@
+# The check that printed C needs no libc and no Lean (`cstyle_c_source`'s `<name>_freestanding`):
+# headers standing in for a libc's and the kernel's, and the script.
+
+exports_files(["check.sh"])
+
+filegroup(
+    name = "headers",
+    srcs = glob([
+        "include/**/*.h",
+        "kernel/**/*.h",
+    ]),
+    visibility = ["//visibility:public"],
+)

@@ -55,6 +55,20 @@ bound kept in another variable, test the index against the array's length once, 
 Signed overflow wraps, which needs `-fwrapv`. The kernel's `-fno-strict-overflow` implies it, and
 `cstyle_c_source` passes it.
 
+## Building it without Lean or libc
+
+Under `__KERNEL__`, the printed file and the API header of `c_header%` include `<linux/types.h>`
+instead of `<stdbool.h>`, `<stddef.h>`, `<stdint.h>` and `<sys/types.h>`, so both build in a kernel
+module. The functions the file declares and does not define are the `extern`s its implementations
+call: the module defines them.
+
+`cstyle_c_source` checks this for each file it prints, in `<name>_freestanding`. The file is
+compiled twice, with and without `-D__KERNEL__`, by the target's C compiler with
+`-ffreestanding -nostdinc -fwrapv -O2 -Wall -Wextra -Werror` and only the stand-ins for those
+headers in `freestanding/`. Each object is then linked with `-nostdlib` and a weak definition of
+each function the file declares, which fails if the compiler needs anything else: a `lean_`
+function, or a `memcpy` or `memset` it added for a copy.
+
 ## What it supports
 
 Integers, `bool`, enums, handles; local, parameter and static variables; arrays of these with a
