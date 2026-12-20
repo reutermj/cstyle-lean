@@ -46,7 +46,7 @@ The core defines what C leaves undefined, so the printed C says it:
 | Division by zero is 0, with the dividend as remainder; `INT_MIN / -1` wraps | `b == 0u ? 0u : a / b` |
 | A shift count is taken modulo the width | `a << (n & 31u)` |
 | A variable without an initializer is 0 | `uint32_t x = 0u;`, `struct pair p = {0};` |
-| A union's bytes outside the member written keep their value, and start at 0 | `union shape s = {};` and then a store per member its initializer gives |
+| A union's bytes outside the member written keep their value, and start at 0 | `union shape s = {};` and then a store per member its initializer gives (see below) |
 | Calls in an expression are made left to right | A statement each, before it |
 
 A test that cannot fail is left out: the printer follows constants, masks, remainders, loop bounds
@@ -55,6 +55,14 @@ bound kept in another variable, test the index against the array's length once, 
 
 Signed overflow wraps, which needs `-fwrapv`. The kernel's `-fno-strict-overflow` implies it, and
 `cstyle_c_source` passes it.
+
+A union's bytes outside the member stored keep their value, which ISO C does not promise: after any
+store to a member, C11 (6.2.6.1p7) leaves the bytes of other members that lie outside it
+unspecified. GCC and Clang keep them, and the kernel relies on that too; the printed C relies on it
+in the same way it relies on `-fwrapv`. With `union word { uint8_t low; uint32_t all; } w = {};`,
+`w.all = 0x01020304; w.low = 9;` leaves `w.all` 0x01020309 in the core and with GCC and Clang. The
+differential test of `CStyleTest/Printed.lean` checks it (`shapes`, `punned`), and so does
+`fuzz.py --printed`.
 
 ## Building it without Lean or libc
 
@@ -81,15 +89,21 @@ address of a variable, a member or an element whose index is known to be in boun
 positional initializers and `(T){ ... }`; all statements of the core; calls of other functions,
 implementations and `extern`s; constants, as macros.
 
-C leaves a struct's padding unspecified, and the bytes of a union outside the member last written,
-where the core has zeros. So a local holding a union is declared with `{}`, which zeroes all of it,
-and its initializer is printed as a store per member; a value holding a union is given by its
-members nowhere else, except a static variable's, whose other bytes C zeroes; and a union where one
-member's padding lies under another member's value is refused.
+The core has zeros where C leaves a struct's padding unspecified, and where it leaves unspecified the
+bytes of a union outside the member a designated initializer gives. So:
 
-Not yet: bit fields, array parameters (`T a[]`, whose length C does not know), strings, floating
-point, `extern`s taking or returning a struct, functions calling each other, and a call that writes
-something under `&&`, `||` or `?:` or in a `for`'s condition.
+- A local holding a union is declared with `{}`, which zeroes all of it, and its initializer is
+  printed as a store per member. That the stores keep the other bytes zero relies on GCC and Clang,
+  as above.
+- A value holding a union is not given by its members anywhere else, except a static variable's,
+  whose other bytes C zeroes.
+- A union where one member's padding lies under another member's value is refused: a store of the
+  first would leave unspecified what the second reads.
+
+Not yet: bit fields, arrays of unions or of structs holding them with a braced initializer, array
+parameters (`T a[]`, whose length C does not know), strings, floating point, `extern`s taking or
+returning a struct, functions calling each other, and a call that writes something under `&&`,
+`||` or `?:` or in a `for`'s condition.
 
 `malloc` is never printed: the core's allocation never fails, and it has no `free`. A large struct
 copied or zeroed may compile to a call of `memcpy` or `memset`, which a kernel module has.
