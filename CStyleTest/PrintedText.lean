@@ -223,3 +223,28 @@ uint32_t swapped(uint32_t i)
 -/
 #guard_msgs in
 #eval IO.print (c_source% [swapped])
+
+/-! Refusals about structs. -/
+
+struct __attribute__((packed)) loose { uint8_t a; uint32_t b; };
+void set_one(uint32_t *p) { *p = 1; }
+uint32_t loose_b(void) { struct loose l = {0}; set_one(&l.b); return l.b; }
+/--
+error: cannot print `loose_b` as C: `& l.b`: a member of a packed struct may not be aligned for its type
+-/
+#guard_msgs in
+example := c_source% [loose_b]
+
+-- Not yet: each element would be zeroed with `{}` and written member by member.
+uint32_t words(uint8_t b) { union word ws[2] = { { .low = b } }; return ws[0].all; }
+/--
+error: cannot print `words` as C: `ws [ 2 ] = { { . low = b } }`: an array of unions, or of structs holding them, is not initialized with braces: assign its elements
+-/
+#guard_msgs in
+example := c_source% [words]
+
+-- C takes the last, with a warning, and leaves open whether the first is evaluated.
+uint32_t twice(uint32_t x) { struct pair p = { .a = x, .a = 2 }; return p.a; }
+/-- error: cannot print `twice` as C: `. a = 2`: `a` is given twice -/
+#guard_msgs in
+example := c_source% [twice]

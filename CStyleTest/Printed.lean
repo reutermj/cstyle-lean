@@ -377,3 +377,13 @@ implements uint32_t shapes(uint32_t v, uint32_t k) {
   z.rect.h = k;
   return a + area(z) + z.circle.r + z.rect.h;
 }
+
+-- A store to a union member keeps the bytes outside it, which ISO C leaves unspecified and GCC and
+-- Clang keep.
+union word { uint8_t low; uint32_t all; };
+export uint32_t punned<model *m>(uint32_t v, uint8_t b) { return v; }
+implements uint32_t punned(uint32_t v, uint8_t b) {
+  union word w = { .all = v };
+  w.low = b;
+  return w.all;
+}
