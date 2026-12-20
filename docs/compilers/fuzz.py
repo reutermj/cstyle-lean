@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compares the core's answers with GCC's on random C functions.
 
-  docs/compilers/fuzz.py SEED COUNT [--keep DIR]
+  docs/compilers/fuzz.py SEED COUNT [--printed] [--keep DIR]
 
 Run from the repository root, after `lake build`. Writes COUNT random functions, each returning one
 expression, storing them to a narrow variable or a bit field, storing a negated or parenthesized
@@ -12,6 +12,9 @@ type to another in each place C stores one, as a C file and a Lean file; compile
 (-fwrapv, so signed overflow wraps as in the core) and elaborates the Lean with `lake env lean`;
 and compares each function's results on four inputs. A function the core rejects is counted, not
 compared: rejecting is allowed, a different answer is not.
+
+With --printed, also prints each function the core accepts as C (`c_source%`), compiles that with
+GCC and UBSan, and compares its results too. A function the printer rejects is counted.
 
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
@@ -369,11 +372,74 @@ def lean_arg(t, v):
   return f'({v})'
 
 
+def c_main(fs):
+  """A C `main` printing `R i` and the results of the `i`th function on its arguments."""
+  c = 'int main(void) {\n  uint64_t bits;\n'
+  for i, f in enumerate(fs):
+    if f is None:
+      continue
+    rt, name, params, _, argss, _, _ = f
+    c += f'  printf("R {i}");\n'
+    for a in argss:
+      call = f'{name}({", ".join(c_arg(t, v) for (t, _), v in zip(params, a))})'
+      if rt == 'double':
+        c += f'  {{ double d = {call}; memcpy(&bits, &d, 8); printf(" %llu", (unsigned long long)bits); }}\n'
+      elif rt.startswith('u'):
+        c += f'  printf(" %llu", (unsigned long long){call});\n'
+      else:
+        c += f'  printf(" %lld", (long long){call});\n'
+    c += '  puts("");\n'
+  return c + '}\n'
+
+
+def results(exe):
+  out = subprocess.run([exe], capture_output=True, text=True).stdout
+  return {int(m[1]): m[2].split() for m in re.finditer(r'^R (\d+)(.*)$', out, re.M)}
+
+
+def printed_results(fs, accepted, lean, out, seed):
+  """The results of the functions `accepted`, printed as C and compiled, and why the printer
+  rejected the others."""
+  lean += 'open CStyle.Ext.Api\n'
+  line_of = {}
+  for i in accepted:
+    line_of[lean.count('\n') + 1] = i
+    lean += f'#eval IO.println ("<<<{i}\\n" ++ c_source% [{fs[i][1]}] ++ ">>>")\n'
+  lpath = os.path.join(out, f'printed{seed}.lean')
+  open(lpath, 'w').write(lean)
+  o = subprocess.run(['lake', 'env', 'lean', '-DmaxErrors=1000000', lpath], capture_output=True,
+                     text=True).stdout
+  texts = {int(m[1]): m[2] for m in re.finditer(r'<<<(\d+)\n(.*?)>>>', o, re.S)}
+  rejected = {line_of[int(m[1])]: m[2] for m in re.finditer(r'^\S*\.lean:(\d+):\d+: error\S*: (.*)$', o, re.M)
+              if int(m[1]) in line_of}
+  paths = []
+  for i, text in texts.items():
+    paths.append(os.path.join(out, f'printed{seed}_{i}.c'))
+    open(paths[-1], 'w').write(text)
+  main_c = os.path.join(out, f'printed{seed}.c')
+  protos = ''.join(f'{f[0]} {f[1]}({", ".join(t for t, _ in f[2])});\n'
+                   for i, f in enumerate(fs) if i in texts)
+  open(main_c, 'w').write(
+      '#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <string.h>\n' +
+      protos + c_main([f if i in texts else None for i, f in enumerate(fs)]))
+  exe = os.path.join(out, f'printed{seed}')
+  r = subprocess.run(['gcc', '-std=gnu11', '-Wall', '-Wextra', '-Wno-unused', '-Wno-type-limits',
+                      '-Wno-div-by-zero', '-O1', '-fwrapv', '-fsanitize=undefined',
+                      '-fno-sanitize-recover', main_c, *paths, '-o', exe], capture_output=True, text=True)
+  if r.returncode:
+    sys.exit(r.stderr[:4000])
+  for w in sorted({m[0] for m in re.finditer(r'\[-W[a-z-]+\]', r.stderr)}):
+    print('  GCC warns about the printed C:', w)
+  return results(exe), rejected, set(texts)
+
+
 def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument('seed', type=int)
   ap.add_argument('count', type=int)
   ap.add_argument('--keep', help='write the C and Lean files here, and keep them')
+  ap.add_argument('--printed', action='store_true',
+                  help='also compare the functions printed as C by c_source%%')
   args = ap.parse_args()
   random.seed(args.seed)
   out = args.keep or tempfile.mkdtemp(prefix='cstyle-fuzz-')
@@ -392,19 +458,8 @@ def main():
     # An error in a helper rejects the function too.
     for line in range(first, lean.count('\n') + 1):
       line_of[line] = int(name[1:])
-  c += 'int main(void) {\n  uint64_t bits;\n'
-  for i, (rt, name, params, _, argss, _, _) in enumerate(fs):
-    c += f'  printf("R {i}");\n'
-    for a in argss:
-      call = f'{name}({", ".join(c_arg(t, v) for (t, _), v in zip(params, a))})'
-      if rt == 'double':
-        c += f'  {{ double d = {call}; memcpy(&bits, &d, 8); printf(" %llu", (unsigned long long)bits); }}\n'
-      elif rt.startswith('u'):
-        c += f'  printf(" %llu", (unsigned long long){call});\n'
-      else:
-        c += f'  printf(" %lld", (long long){call});\n'
-    c += '  puts("");\n'
-  c += '}\n'
+  c += c_main(fs)
+  decls = lean
   for i, (rt, name, params, _, argss, _, _) in enumerate(fs):
     calls = []
     for a in argss:
@@ -420,8 +475,7 @@ def main():
                      capture_output=True, text=True)
   if r.returncode:
     sys.exit(r.stderr[:2000])
-  gcc = {int(m[1]): m[2].split() for m in re.finditer(r'^R (\d+)(.*)$',
-         subprocess.run([exe], capture_output=True, text=True).stdout, re.M)}
+  gcc = results(exe)
   o = subprocess.run(['lake', 'env', 'lean', '-DmaxErrors=1000000', lpath], capture_output=True,
                      text=True).stdout
   rejected = {}
@@ -452,6 +506,20 @@ def main():
   reasons = collections.Counter(re.sub(r'`[^`]*`', '_', e)[:100] for e in rejected.values())
   for reason, n in reasons.most_common(6):
     print(f'  {n:5} {reason}')
+  if args.printed:
+    printed, refused, texts = printed_results(fs, [i for i in range(len(fs)) if i in core and i not in rejected],
+                                              decls, out, args.seed)
+    wrong = 0
+    for i in sorted(texts):
+      if printed.get(i) != core[i]:
+        wrong += 1
+        f = fs[i]
+        print('PRINTED DIFF', f[6] + f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}',
+              f[4], 'core', core[i], 'printed', printed.get(i))
+    print(f'  printed as C: {len(texts) - wrong} same, {wrong} differ, {len(refused)} rejected')
+    for reason, n in collections.Counter(re.sub(r'`[^`]*`', '_', e)[:100] for e in refused.values()).most_common(6):
+      print(f'  {n:5} {reason}')
+    differ += wrong
   sys.exit(1 if differ else 0)
 
 

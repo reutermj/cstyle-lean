@@ -13,7 +13,8 @@ The programs behind the "GCC and Clang" table in [../core.md](../core.md#gcc-and
   passing pointers to variables, array elements and members that the other arguments read, or
   that a call in another argument is passed. Run
   `docs/compilers/fuzz.py SEED COUNT` from the repository root after `lake build`; it prints each
-  function whose answers differ, and how many the core rejects.
+  function whose answers differ, and how many the core rejects. With `--printed`, it also prints
+  the functions as C (`c_source%`) and compares those.
 
 ```sh
 docs/compilers/run.sh            # gcc and clang from PATH
