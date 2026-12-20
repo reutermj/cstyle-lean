@@ -62,6 +62,7 @@ build_test(
         ":Refines",
         ":RefinesClaim",
         ":RefinesImport",
+        ":RefinesShadow",
         ":Statics",
         ":Tagged",
         ":Typedefs",
@@ -721,4 +722,17 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
     deps = ["//CStyleTest/ClaimApi:Implementation"],
+)
+
+lean_module(
+    name = "RefinesShadow",
+    src = "RefinesShadow.lean",
+    all_deps = ["//CStyleTest/ClaimApi:Implementation"],
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.RefinesShadow",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
 )

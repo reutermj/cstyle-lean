@@ -75,12 +75,13 @@ syntax (name := cParamType) "c_param_type%" ident num : term
     throwErrorAt stx[1] "cannot read the type of parameter {stx[2].isNatLit?.getD 0} of `{stx[1]}`"
   return t
 
-/-- The declaration of the static variable `x` that the function `g` takes: one of this module, or
-of `g`'s module, which a refinement in a module of its own imports with `import all`. -/
+/-- The declaration of the static variable `x` that the function `g` takes, in `g`'s module: this
+one, or one a refinement in a module of its own imports with `import all`. Only there, so that a
+declaration of this module named like it cannot stand in for it. -/
 meta def staticDecl? (g x : Name) : CoreM (Option ConstantInfo) := do
   let env ← getEnv
-  let mods := env.mainModule :: ((env.getModuleIdxFor? g).map (env.header.moduleNames[·.toNat]!)).toList
-  return mods.findSome? fun m => env.find? (mkPrivateNameCore m x)
+  let m := ((env.getModuleIdxFor? g).map (env.header.moduleNames[·.toNat]!)).getD env.mainModule
+  return env.find? (mkPrivateNameCore m x)
 
 /-- `c_static_type% g x`: the type of the static variable `x` that `g` takes, that of its initial
 value. A function taking a static array takes any storage for it. -/
