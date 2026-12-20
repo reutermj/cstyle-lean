@@ -59,6 +59,7 @@ lean_lib CStyleTest where
     `CStyleTest.Properties,
     `CStyleTest.Refines,
     `CStyleTest.RefinesClaim,
+    `CStyleTest.RefinesImport,
     `CStyleTest.TicketApi.Spec,
     `CStyleTest.TicketApi.Properties,
     `CStyleTest.TicketApi.Implementation,

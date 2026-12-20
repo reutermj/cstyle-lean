@@ -75,14 +75,21 @@ syntax (name := cParamType) "c_param_type%" ident num : term
     throwErrorAt stx[1] "cannot read the type of parameter {stx[2].isNatLit?.getD 0} of `{stx[1]}`"
   return t
 
-/-- `c_static_type% x`: the type of the module's static variable `x`, that of its initial value. A
-function taking a static array takes any storage for it. -/
-syntax (name := cStaticType) "c_static_type%" ident : term
+/-- The declaration of the static variable `x` that the function `g` takes: one of this module, or
+of `g`'s module, which a refinement in a module of its own imports with `import all`. -/
+meta def staticDecl? (g x : Name) : CoreM (Option ConstantInfo) := do
+  let env ← getEnv
+  let mods := env.mainModule :: ((env.getModuleIdxFor? g).map (env.header.moduleNames[·.toNat]!)).toList
+  return mods.findSome? fun m => env.find? (mkPrivateNameCore m x)
+
+/-- `c_static_type% g x`: the type of the static variable `x` that `g` takes, that of its initial
+value. A function taking a static array takes any storage for it. -/
+syntax (name := cStaticType) "c_static_type%" ident ident : term
 
 @[term_elab cStaticType] meta def elabCStaticType : Term.TermElab := fun stx _ => do
-  let env ← getEnv
-  let some c := env.find? (mkPrivateName env stx[1].getId) |
-    throwErrorAt stx[1] "`{stx[1].getId}` is not a static variable of this module"
+  let g ← realizeGlobalConstNoOverloadWithInfo stx[1]
+  let some c ← staticDecl? g stx[2].getId |
+    throwErrorAt stx[2] "`{stx[2].getId}` is not a static variable of `{stx[1].getId}`'s module"
   return c.type
 
 namespace ApiRule
@@ -155,21 +162,20 @@ meta def stateOf (gs : Array CFun) : CommandElabM (Array StatePart) := do
         unless same do
           throwErrorAt g.id "`{g.id.getId}` takes `{x}` of a different type than `{p.src.getId}`"
       | none =>
-        let size ← if isStatic then staticSize g.id x else pure none
+        let size ← if isStatic then staticSize g x else pure none
         parts := parts.push ⟨x, isStatic, g.id, i, size⟩
   return parts
 where
   /-- The size of the static variable `x` if it is an array: that of its initial value. -/
-  staticSize (ref : Ident) (x : Name) : CommandElabM (Option Nat) := do
-    let env ← getEnv
-    let some v := (staticsExt.getState env).find? (·.name == x) |
-      throwErrorAt ref "`{x}` is a static variable of another module: a refinement goes in the \
-        module of its implementation, where its state is"
-    if !v.isArray then return none
+  staticSize (g : CFun) (x : Name) : CommandElabM (Option Nat) := do
+    let ref := g.id
+    let some d ← liftCoreM (staticDecl? g.name x) |
+      throwErrorAt ref "cannot read the static variable `{x}` of `{ref.getId}`: a refinement goes \
+        in the module of its implementation, or in one importing it with `import all`"
     liftTermElabM do
-      let c := mkConst (mkPrivateName env x)
-      let t ← Meta.whnfR (← Meta.inferType c)
-      let n ← Meta.whnf (mkApp2 (mkConst ``Array.size [0]) t.appArg! c)
+      let t ← Meta.whnfR d.type
+      unless t.isAppOfArity ``Array 1 do return none
+      let n ← Meta.whnf (mkApp2 (mkConst ``Array.size [0]) t.appArg! (mkConst d.name))
       let some n ← Meta.evalNat n |>.run | throwErrorAt ref "cannot work out the size of `{x}`"
       return some n
 
@@ -202,7 +208,7 @@ meta def stateBinders (parts : Array StatePart) :
   let mut bs := #[]
   for p in parts do
     let x := mkIdentFrom p.src p.name
-    let ty ← if p.isStatic then `(c_static_type% $x)
+    let ty ← if p.isStatic then `(c_static_type% $p.src $x)
       else `(c_param_type% $p.src $(Syntax.mkNumLit (toString p.idx)))
     bs := bs.push (← `(Parser.Term.bracketedBinderF| ($x : $ty)))
   for p in parts do

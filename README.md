@@ -738,8 +738,9 @@ their `extern` models.
 
 Together the theorems say that any sequence of calls on the implementation returns what the same
 calls on the spec return (`CStyle.runCalls_refines`), so whatever is proved of the spec holds of the
-implementation. The theorems are about the module's own state, so `refines` goes in the module of
-the implementation.
+implementation. `abs` and `inv` read the static variables, so they are in the module of the
+implementation; `refines` is there too or in a module importing it with `import all`, which keeps
+the proofs off the path of building the implementation and printing it as C.
 
 Not supported yet: an assumption about the platform's initial state (`refines initially`
 quantifies over every state of the platform's models).

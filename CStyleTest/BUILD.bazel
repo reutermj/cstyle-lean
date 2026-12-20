@@ -60,6 +60,7 @@ build_test(
         ":Properties",
         ":Refines",
         ":RefinesClaim",
+        ":RefinesImport",
         ":Statics",
         ":Tagged",
         ":Typedefs",
@@ -706,4 +707,17 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "RefinesImport",
+    src = "RefinesImport.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.RefinesImport",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = ["//CStyleTest/ClaimApi:Implementation"],
 )
