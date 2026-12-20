@@ -91,7 +91,7 @@ lacks.
 
 | Target | Headers | Functions it may need |
 |---|---|---|
-| hosted, a program in user mode | libc's: `<stdbool.h>`, `<stddef.h>`, `<stdint.h>`, and `<sys/types.h>` for `ssize_t` | libc's, where calling them keeps the core's meaning |
+| hosted, a program in user mode | the compiler's `<stdbool.h>`, `<stddef.h>` and `<stdint.h>`, and libc's `<sys/types.h>` for `ssize_t` | libc's, where calling them keeps the core's meaning |
 | freestanding, such as a processor without an operating system | the compiler's own `<stdbool.h>`, `<stddef.h>` and `<stdint.h>` | `memcpy`, `memmove`, `memset` and `memcmp` |
 | kernel, a Linux module | the kernel's `<linux/types.h>`, under `__KERNEL__` | what the kernel exports |
 
