@@ -220,12 +220,13 @@ def call(i, t):
 
 
 def structs(i, t):
-  """A function on structs and a union of `t`s, with no `malloc` and no bit fields, which the printer
-  supports: locals of struct and union type, arrays of structs indexed out of bounds and below zero,
-  members and elements passed by `&`, pointers to structs read and written through, structs passed
-  and returned by value: (helpers, params, body)."""
+  """A function on structs and a union of `t`s, with no `malloc`, which the printer supports: locals
+  of struct and union type, arrays of structs indexed out of bounds and below zero, members and
+  elements passed by `&`, pointers to structs read and written through, structs passed and returned
+  by value, bit fields of `t` narrower than it: (helpers, params, body)."""
+  w = random.randint(1, BITS[t] - 1)
   helpers = (f'struct P{i} {{ {t} m; {t} n; }};\n'
-             f'struct Q{i} {{ struct P{i} p; {t} k[2]; uint8_t tag; }};\n'
+             f'struct Q{i} {{ struct P{i} p; {t} k[2]; uint8_t tag; {t} b : {w}; uint8_t f : 3; }};\n'
              f'union U{i} {{ struct P{i} p; {t} w; uint8_t lo; }};\n'
              f'void f{i}_bump(struct P{i} *p, {t} v) {{ p->m += v; p->n ^= p->m; }}\n'
              f'{t} f{i}_get(const struct P{i} *p) {{ return p->m - p->n; }}\n'
@@ -235,7 +236,7 @@ def structs(i, t):
   params = ['px', 'py', 'pz']
   idx = ['0', '1', '2', 'j', 'k']
   objs = ['s', 'q.p', 'u.p'] + [f'a[{x}]' for x in idx]
-  reads = params + [f'{o}.{m}' for o in objs for m in 'mn'] + ['q.k[0]', 'q.k[j]', 'u.w']
+  reads = params + [f'{o}.{m}' for o in objs for m in 'mn'] + ['q.k[0]', 'q.k[j]', 'u.w', 'q.b', 'q.f']
   def e(vs=reads):
     return call_expr(random.choice([0, 1, 2]), vs, t)
   def v():
@@ -248,6 +249,8 @@ def structs(i, t):
       lambda: f'f{i}_bump(&{pick(["s", "q.p", "a[0]", "a[2]", "u.p"])}, {v()});',
       lambda: f'f{i}_set(&{pick(["s.m", "a[1].n", "q.k[1]", "q.p.m", "u.w"])}, {v()});',
       lambda: f'q.k[{pick(idx)}] = {e()};',
+      lambda: f'q.b {pick(["+=", "-=", "^=", "*="])} {e()};',
+      lambda: f'q.f {pick(["=", "+=", "|="])} {pick(["0", "5", "9", "q.f + 1", "q.tag"])};',
       lambda: f'u.lo = (uint8_t){e()};',
       lambda: f'{{ {t} g = f{i}_get(&{pick(["s", "a[1]", "q.p"])}); s.n ^= g; }}',
       lambda: f'if ({e()} > {e()}) {{ {pick(objs)}.m = {e()}; }}',
@@ -256,10 +259,11 @@ def structs(i, t):
                f'struct P{i} s = f{i}_mk(py, px);'])
   body = (f'uint32_t j = (uint32_t)pz % 5u; int32_t k = (int32_t)px % 4; {init} '
           f'struct P{i} a[3] = {{ {{ .m = pz }}, {{ px, py }} }}; '
-          f'struct Q{i} q = {{ .p = {{ .n = px }}, .tag = 3 }}; '
+          f'struct Q{i} q = {{ .p = {{ .n = px }}, .tag = 3, .b = 1, .f = 6 }}; '
           f'union U{i} u = {pick(["{ .w = py }", "{ .p = { px, pz } }", "{ .lo = 7 }"])}; ')
   body += ' '.join(pick(stmts)() for _ in range(random.choice([3, 4, 5, 6])))
-  outs = (['s.m', 's.n', 'q.p.m', 'q.p.n', 'q.k[0]', 'q.k[1]', 'q.tag', 'u.w', 'u.lo', 'u.p.n'] +
+  outs = (['s.m', 's.n', 'q.p.m', 'q.p.n', 'q.k[0]', 'q.k[1]', 'q.tag', 'q.b', 'q.f', 'u.w', 'u.lo',
+           'u.p.n'] +
           [f'a[{x}].{m}' for x in '012' for m in 'mn'] + [f'f{i}_sum(a[j])'])
   body += ' return ' + ' + '.join(f'(uint64_t){o} * {2 * n + 3}ull' for n, o in enumerate(outs)) + ';'
   return helpers, [(t, p) for p in params], body
