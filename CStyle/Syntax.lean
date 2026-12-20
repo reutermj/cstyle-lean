@@ -2965,12 +2965,14 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
     let c ← transCond ⟨raw[4]⟩
     if containsKind ``sContinue loopKinds raw[1] then
       -- `continue` jumps to the condition, so the condition is checked at the top of each
-      -- iteration after the first.
-      let check ← `(doElem| if !first && !$c then break)
-      let clear ← `(doElem| first := false)
+      -- iteration after the first. Each loop's flag has its own name: Lean rejects a `let mut`
+      -- that shadows another, as a nested loop's would.
+      let first : Ident ← withFreshMacroScope `(first)
+      let check ← `(doElem| if !$first && !$c then break)
+      let clear ← `(doElem| $first:ident := false)
       let loop ← mkSeq (#[check, clear] ++ body)
       return #[← `(doElem| do
-        let mut first := true
+        let mut $first:ident := true
         while true do $loop)]
     let exit ← `(doElem| if !$c then break)
     let loop ← mkSeq (body.push exit)
@@ -2989,12 +2991,13 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
     let body ← transBodyItems ctx raw[8]
     let loop ← if containsKind ``sContinue loopKinds raw[8] then
         -- `continue` must still run the step, so the step runs at the top of each iteration
-        -- after the first.
-        let step ← `(doElem| if first then first := false else $(← mkSeq steps))
+        -- after the first. The flag has its own name, as in a `do`-`while`.
+        let first : Ident ← withFreshMacroScope `(first)
+        let step ← `(doElem| if $first then $first:ident := false else $(← mkSeq steps))
         let exit ← `(doElem| if !$c then break)
-        let first ← `(doElem| let mut first := true)
+        let decl ← `(doElem| let mut $first:ident := true)
         let loop ← `(doElem| while true do $(← mkSeq (#[step, exit] ++ body)))
-        pure #[first, loop]
+        pure #[decl, loop]
       else
         let seq ← mkSeq (body ++ steps)
         let seq ← match forLowerBound? (optional? raw[2]) (optional? raw[4]) raw[6].getSepArgs raw[8] with

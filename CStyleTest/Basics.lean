@@ -28,6 +28,39 @@ uint32_t sum_odd(uint32_t n) {
   return total;
 }
 
+-- Each loop with a `continue` has its own first-iteration flag, so several fit in one function.
+uint32_t skip_two(uint32_t n) {
+  uint32_t got = 0;
+  for (uint32_t i = 0; i < 6; i += 1) {
+    if (i == 2) continue;
+    got ^= i;
+  }
+  for (uint32_t j = 0; j < n; j += 1) {
+    if (j == 5) continue;
+    got += j;
+  }
+  for (uint32_t i = 0; i < 3; i += 1) {
+    for (uint32_t j = 0; j < 3; j += 1) {
+      if (i == j) continue;
+      got += 10;
+    }
+    if (i == 1) continue;
+    got += 100;
+  }
+  uint32_t k = 0;
+  do {
+    k += 1;
+    if (k == 2) continue;
+    got += 1000;
+  } while (k < 3);
+  do {
+    k += 1;
+    if (k == 5) continue;
+    got += 10000;
+  } while (k < 6);
+  return got;
+}
+
 int32_t collatz_steps(int32_t n) {
   int32_t steps = 0;
   while (n != 1) {
@@ -227,6 +260,7 @@ bool in_range(uint32_t x) {
 #guard c!(add(2, 3)) == 5
 #guard factorial 10 == 3628800
 #guard sum_odd 10 == 25
+#guard skip_two 9 == 22294
 #guard collatz_steps 27 == 111
 #guard digits 0 == 1 && digits 12345 == 5
 #guard color_code RED == 0xFF0000 && color_code GREEN == 0x00FF00 && color_code BLUE == 0x0000FF
