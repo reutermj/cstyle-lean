@@ -1,5 +1,6 @@
-# The check that printed C needs no libc and no Lean (`cstyle_c_source`'s `<name>_freestanding`):
-# headers standing in for a libc's and the kernel's, and the script.
+# The check that printed C needs no libc and no Lean (`cstyle_c_source`'s
+# `<name>_freestanding_test` and `<name>_kernel_test`): headers standing in for a libc's and the
+# kernel's, and the script.
 
 exports_files(["check.sh"])
 

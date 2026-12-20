@@ -1,2 +1,2 @@
 obj-m := nh_claim.o
-nh_claim-y := nh_claim_mod.o nh_claim_impl.o
+nh_claim-y := nh_claim_mod.o claim_api_c.o

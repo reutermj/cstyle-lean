@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /*
- * The kernel side of nh_claim_core, written by hand. nh_claim_impl.c, printed from the proved
+ * The kernel side of nh_claim_core, written by hand. claim_api_c.c, printed from the proved
  * implementation, has no lock: its proofs are about calls made one at a time. This file
  * serializes them and exports the result to other modules.
  */

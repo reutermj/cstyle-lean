@@ -1,9 +1,16 @@
 load("@rules_lean//lean:defs.bzl", "lean_module")
-load("//:defs.bzl", "cstyle_api", "cstyle_c_source")
+load("//:defs.bzl", "cstyle_api")
 
-# The worked example's header, its implementation's C functions, and its checks.
+# The worked example's header, its implementation's C functions, the implementation as C that
+# needs no Lean for each target, and its checks. The C builds without the refinement proofs, which
+# only the checks wait for. examples/kernel_module ships the kernel target's sources.
 cstyle_api(
     name = "claim_api",
+    c_targets = [
+        "hosted",
+        "freestanding",
+        "kernel",
+    ],
     implementation_module = "CStyleTest.ClaimApi.Implementation",
     modules = {
         ":Proofs": "CStyleTest.ClaimApi.Proofs",
@@ -12,17 +19,8 @@ cstyle_api(
     },
     spec = ":Spec",
     spec_module = "CStyleTest.ClaimApi.Spec",
+    visibility = ["//:__subpackages__"],
     implementation = ":Implementation",
-)
-
-# The implementation as C that needs no Lean, for a kernel module say. It builds without the
-# refinement proofs, which only the checks wait for.
-cstyle_c_source(
-    name = "claim_api_c",
-    api = ":claim_api",
-    impl = ":claim_api_impl",
-    module = ":Implementation",
-    module_name = "CStyleTest.ClaimApi.Implementation",
 )
 
 lean_module(

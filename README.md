@@ -684,8 +684,8 @@ and handles. Anything else is an error, for an export with an implementation and
 it calls. Not supported yet: an implementation or helper among functions calling each other
 through prototypes; a helper calling an export's implementation.
 
-For C that cannot link Lean's runtime, such as a kernel module, `c_source%` and the Bazel macro
-`cstyle_c_source` print an implementation as ordinary C instead: see
+For C that cannot link Lean's runtime, such as a kernel module, `c_source%` and `cstyle_api`'s
+`c_targets` print an implementation as ordinary C instead: see
 [docs/printing-c.md](docs/printing-c.md), and [examples/kernel_module](examples/kernel_module) for
 a module built with DKMS.
 
@@ -756,8 +756,9 @@ implementation.
 declaration of those modules depends on Lean's standard axioms alone (no `sorry`, no
 `native_decide`), every `prop_…` and `witness_…` function is proved by `#property` or `#witness`,
 and every `export` is proved refined by `refines`: what a reviewer of an API skips, because the
-build checks it. The Bazel macro `cstyle_api` generates an API's header and its implementation's C
-functions and runs the checks; see [docs/writing-an-api.md](docs/writing-an-api.md#checks) and
+build checks it. The Bazel macro `cstyle_api` generates an API's header, its implementation's C
+functions and, for each target asked for, the implementation printed as C, and runs the checks;
+see [docs/writing-an-api.md](docs/writing-an-api.md#checks) and
 the example in [CStyleTest/TicketApi/](CStyleTest/TicketApi).
 
 ## How it differs from C

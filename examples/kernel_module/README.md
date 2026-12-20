@@ -7,8 +7,8 @@ never need Lean: `src/` holds ordinary C, checked in.
 
 | File in `src/` | Written by | What it is |
 |---|---|---|
-| `nh_claim_api.h` | Lean (`c_header%`) | The API's types and `nh_claim_core`'s prototype |
-| `nh_claim_impl.c` | Lean (`c_source%`) | The implementation, printed as C |
+| `claim_api.h` | Lean (`c_header%`) | The API's types and `nh_claim_core`'s prototype |
+| `claim_api_c.c` | Lean (`c_source%`) | The implementation, printed as C |
 | `nh_claim.h` | hand | What other modules call, and the status codes |
 | `nh_claim_mod.c` | hand | A lock around `nh_claim_core`, exported as `nh_claim_core_locked` |
 | `Kbuild`, `Makefile`, `dkms.conf` | hand | The build |
@@ -55,12 +55,13 @@ Nothing else in the module may call `nh_claim_core` itself.
 
 ## Keeping it current
 
-`./bazel test //examples/kernel_module:all` regenerates the two files Lean writes and fails if the
-copies in `src/` differ, or if `nh_claim.h`'s status codes no longer match the spec's. To update
-them:
+The two files Lean writes are the kernel target of the worked example's `cstyle_api`
+(`c_targets = ["kernel"]`, in [CStyleTest/ClaimApi/BUILD.bazel](../../CStyleTest/ClaimApi/BUILD.bazel)),
+`claim_api_c_kernel`. `./bazel test //examples/kernel_module:all` regenerates them and fails if
+the copies in `src/` differ, or if `nh_claim.h`'s status codes no longer match the spec's. To
+update them:
 
 ```sh
-./bazel build //examples/kernel_module:all
-cp bazel-bin/examples/kernel_module/nh_claim_api.h bazel-bin/examples/kernel_module/nh_claim_impl.c \
-  examples/kernel_module/src/
+./bazel build //CStyleTest/ClaimApi:claim_api_c_kernel
+cp bazel-bin/CStyleTest/ClaimApi/claim_api_c_kernel/* examples/kernel_module/src/
 ```

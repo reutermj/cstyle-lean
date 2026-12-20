@@ -9,7 +9,7 @@
 #include <stdint.h>
 #endif
 
-#include "nh_claim_api.h"
+#include "claim_api.h"
 
 #define NH_BAD_DEVICE 2
 #define NH_BUSY 1

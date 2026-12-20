@@ -4,7 +4,7 @@
 
 - `c_glue%` (Bazel: `cstyle_c_impl`) calls the code Lean compiles. It supports everything that
   crosses between C and Lean, and the program links Lean's runtime.
-- `c_source%` (Bazel: `cstyle_c_source`) prints the implementation, and the functions it calls, as
+- `c_source%` (Bazel: `cstyle_api`'s `c_targets`) prints the implementation, and the functions it calls, as
   ordinary C. It needs no runtime, no `lean.h` and no libc, so it builds in a kernel module. It
   supports less, and refuses the rest by name.
 
@@ -20,15 +20,29 @@ open CStyle.Ext.Api
 #eval IO.print (c_source% [ring_take])                   -- one function
 ```
 
+In Bazel, `cstyle_api` ([writing an API](writing-an-api.md#bazel)) prints the implementation for
+each target in `c_targets`:
+
 ```starlark
-cstyle_c_source(
-    name = "net_c",                   # cc_library of net_c.c
-    api = ":net_api",                 # the cstyle_c_api whose header it includes
-    impl = ":net_api_impl",           # the cstyle_c_impl to compare with: net_c_difftest
-    module = ":Implementation",
-    module_name = "Net.Implementation",
+cstyle_api(
+    name = "net_api",
+    ...
+    implementation = ":Implementation",
+    implementation_module = "Net.Implementation",
+    c_targets = ["hosted", "freestanding", "kernel"],
 )
 ```
+
+| Target | What it is |
+|---|---|
+| `"hosted"` | `net_api_c`, the `cc_library` of `net_api_c.c`, for a program with libc. |
+| `"freestanding"` | `net_api_c_freestanding`, the `cc_library` of the same file compiled with `-ffreestanding`, for a program with no libc; `net_api_c_freestanding_test` checks that it needs none ([below](#building-it-without-lean-or-libc)). |
+| `"kernel"` | `net_api_c_kernel`, a kernel module's sources in `net_api_c_kernel/`: `net_api_c.c`, which includes `net_api.h` by its bare name, and `net_api.h`; `net_api_c_kernel_test` checks them as Kbuild compiles them. |
+
+With any target, `net_api_c_difftest` compares the printed C with the code Lean compiles
+([below](#why-the-c-does-what-the-implementation-does)). Each file includes `net_api.h`, so the
+types and prototypes are those C callers of `net_api` see. `cstyle_c_source` in
+[defs.bzl](../defs.bzl) does the same for a module that is not an API's.
 
 For example, `uint32_t slot = count % SLOTS; owner[slot] = who; count += 1;` prints as
 
@@ -56,7 +70,7 @@ and the conditions of `if` and `while`. Where one is left that you know is not n
 bound kept in another variable, test the index against the array's length once, and return early.
 
 Signed overflow wraps, which needs `-fwrapv`. The kernel's `-fno-strict-overflow` implies it, and
-`cstyle_c_source` passes it.
+the `cc_library`s of `c_targets` pass it.
 
 A union's bytes outside the member stored keep their value, which ISO C does not promise: after any
 store to a member, C11 (6.2.6.1p7) leaves the bytes of other members that lie outside it
@@ -72,13 +86,12 @@ Under `__KERNEL__`, the printed file and the API header of `c_header%` include `
 instead of `<stdbool.h>`, `<stddef.h>`, `<stdint.h>` and `<sys/types.h>`, so both build in a kernel
 module. The functions the file declares and does not define are the `extern`s its implementations
 call: the module defines them. [examples/kernel_module](../examples/kernel_module) is a module
-built with DKMS from the worked example, with the printed C and its header checked in, and
-`include = "<api>.h"` so that the printed file names the header as the module's sources hold it.
+built with DKMS from the worked example, with the kernel target's sources checked in.
 
-`cstyle_c_source` checks this for each file it prints, in `<name>_freestanding`. The file is
-compiled twice, with and without `-D__KERNEL__`, by the target's C compiler with
+`<name>_c_freestanding_test` and `<name>_c_kernel_test` check this for the printed file. It is
+compiled, with `-D__KERNEL__` for the kernel, by the target's C compiler with
 `-ffreestanding -nostdinc -fwrapv -O2 -Wall -Wextra -Werror` and only the stand-ins for those
-headers in `freestanding/`. Each object is then linked with `-nostdlib` and a weak definition of
+headers in `freestanding/`. The object is then linked with `-nostdlib` and a weak definition of
 each function the file declares, which fails if the compiler needs anything else: a `lean_`
 function, or a `memcpy` or `memset` it added for a copy.
 
@@ -132,7 +145,7 @@ the machine code of the printed C are the translation of its syntax to a small p
 trusted: no theorem covers them yet. They are tested by making the same calls of two independent
 paths from the same source, the C printed here and the code Lean compiles:
 
-- `<name>_difftest` makes 200,000 random calls of a module's functions, in one sequence, so that
+- `<name>_c_difftest` makes 200,000 random calls of a module's functions, in one sequence, so that
   their static variables evolve together. It compares results and what is written through pointers.
   Platform calls answer at random, alike on both sides, and their order and arguments are compared
   too. The printed C is built with UBSan, so an operation C leaves undefined stops the test.

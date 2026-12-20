@@ -333,6 +333,7 @@ cstyle_api(
     },
     implementation = ":Implementation",
     implementation_module = "Net.Implementation",
+    c_targets = ["hosted", "freestanding", "kernel"],
 )
 ```
 
@@ -340,11 +341,13 @@ cstyle_api(
 |---|---|
 | `net_api` | The `cc_library` of `net_api.h`, the exports' prototypes and the types they use, for C callers; `net_api_header_test` compiles it as C. |
 | `net_api_impl` | The `cc_library` of the implementation's C functions, compiled against `net_api.h`, so C checks that they match the prototypes callers see. A program calling them links the implementation's Lean module too, and initializes it. |
+| `net_api_c`, `net_api_c_freestanding`, `net_api_c_kernel` | With `c_targets`, the implementation printed as C that needs nothing of Lean, for a program with libc, one without, and a kernel module ([printing C](printing-c.md)), with each target's tests and `net_api_c_difftest`. Printing builds the implementation's module, not the refinement proofs in `Net.Refinement`. |
 | `net_api_check` | A Lean module running `#check_api` on all the modules; `net_api_check_test` builds it, so `bazel test //...` fails when a check does. |
 
-Leave out `implementation` for an API with parts 1 to 3 only: there is no `net_api_impl`, and
-exports need no refinement. The rules are a convenience: each part builds as any Lean module
-without them, and `cstyle_c_api`, `cstyle_c_impl` and `#check_api` work on their own.
+Leave out `implementation` for an API with parts 1 to 3 only: there is no `net_api_impl` or
+printed C, and exports need no refinement. The rules are a convenience: each part builds as any
+Lean module without them, and `cstyle_c_api`, `cstyle_c_impl`, `cstyle_c_source` and `#check_api`
+work on their own.
 
 The worked example is built this way, in
 [CStyleTest/ClaimApi/BUILD.bazel](../CStyleTest/ClaimApi/BUILD.bazel). The ticket dispenser in

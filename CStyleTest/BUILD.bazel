@@ -694,6 +694,11 @@ cstyle_c_source(
     impl = ":printed_impl",
     module = ":Printed",
     module_name = "CStyleTest.Printed",
+    targets = [
+        "hosted",
+        "freestanding",
+        "kernel",
+    ],
 )
 
 lean_module(
