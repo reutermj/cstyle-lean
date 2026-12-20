@@ -66,6 +66,17 @@ uint32_t fact(uint32_t n) {
   return n * fact(n - 1);
 }
 
+-- Functions calling each other, one printed before the other is defined.
+bool is_odd(uint32_t n);
+bool is_even(uint32_t n) {
+  if (n == 0) return true;
+  return is_odd(n - 1);
+}
+bool is_odd(uint32_t n) {
+  if (n == 0) return false;
+  return is_even(n - 1);
+}
+
 /-! Ring: a masked counter. -/
 export uint32_t ring_next<model *m>(void) { return m->unused; }
 implements uint32_t ring_next(void) {
@@ -213,6 +224,9 @@ implements uint32_t loops(uint32_t n, int32_t k) {
   for (uint32_t a = 0, b = 9; a < b; a += 1, b -= 1) acc += a * b;
   return acc + fact(n % 13);
 }
+
+export bool parity<model *m>(uint32_t n) { return true; }
+implements bool parity(uint32_t n) { return is_even(n % 1000); }
 
 export uint32_t skips<model *m>(uint32_t n) { return n; }
 implements uint32_t skips(uint32_t n) {

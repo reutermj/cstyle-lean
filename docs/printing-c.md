@@ -131,8 +131,9 @@ local, parameter and static variables; arrays of these with a fixed length; arra
 (below); pointer parameters to a scalar or a struct; members, elements and `p->m` at any depth,
 such as `h.devices[d].cores[i].claimed`; passing the address of a variable, a member or an element
 whose index is known to be in bounds; designated and positional initializers and `(T){ ... }`; all
-statements of the core; calls of other functions, implementations and `extern`s; constants, as
-macros.
+statements of the core; calls of other functions, implementations and `extern`s; functions
+calling themselves or each other, with a prototype for one printed after a function calling it;
+constants, as macros.
 
 A bit field's type in C is the compiler's choice: one narrower than `int` promotes to `int`, as in
 the core, and under GCC a wider one has a type of its own width, in which `+` and `<<` wrap there.
@@ -170,8 +171,8 @@ passed is always the array's own. A function C code calls cannot take one: an im
 parameters cannot be arrays, and `c_source% [f]` refuses an `f` with an array parameter.
 
 Not yet: arrays of unions or of structs holding them with a braced initializer, a `T *p`
-parameter that is indexed, strings, floating point, `extern`s taking or returning a struct, and
-functions calling each other. A call that writes something in an arm of `?:` or in the condition of
+parameter that is indexed, strings, floating point, and `extern`s taking or returning a struct.
+A call that writes something in an arm of `?:` or in the condition of
 a `for` or `do` is refused, as the core refuses it.
 
 `malloc` is never printed: the core's allocation never fails, and it has no `free`. A large struct
@@ -190,6 +191,14 @@ The proofs are about calls made one at a time, with each pointer argument its ow
 - Serialize the calls, with a lock around them if need be.
 - Do not pass the same address, or a static variable's, for two pointer arguments.
 - Do not pass `NULL` for a pointer the function reads or writes through.
+- Bound the depth of recursion where the stack is small, as in a kernel (8 or 16 KiB).
+
+A function calling itself or others recursively makes, in the printed C, exactly the calls the
+source makes, each a C call with a frame of its own: neither the core nor the printer limits the
+depth, and the code Lean compiles recurses as deep. Unless the compiler turns a tail call into a
+jump, a recursion `n` calls deep takes `n` frames, so its depth must be bounded by its arguments,
+as `fact(n % 13)` is. The printed C has no check of the stack: overflowing it is undefined, and a
+kernel stops with a stack guard fault at best.
 
 ## Why the C does what the implementation does
 

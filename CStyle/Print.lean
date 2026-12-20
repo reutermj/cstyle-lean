@@ -69,6 +69,8 @@ meta structure PrintState where
   callees : Std.HashMap (Name × Name) Callee := {}
   /-- Functions being translated, to find recursion. -/
   open_ : Array (Name × Name) := #[]
+  /-- Functions called by another before they are defined, which therefore need a prototype. -/
+  forward : Array (Name × Name) := #[]
   statics : Std.HashMap Name Var := {}
   staticDecls : Array String := #[]
   consts : Array (Name × String × String) := #[]
@@ -1162,9 +1164,12 @@ meta partial def calleeOf (s : Syntax) (g : Name) : FnM Callee := do
     -- An export with an implementation is that, as C would call it.
     if let some e := find "implements" ns <|> find "function" ns then
       let key := (e.mod, e.name)
-      if let some c := (← getThe PrintState).callees[key]? then return c
-      if (← getThe PrintState).open_.contains key then
-        refuse s "functions calling each other are not supported yet"
+      let st ← getThe PrintState
+      if let some c := st.callees[key]? then
+        -- A function still being translated, called by another, is printed after its caller.
+        if st.open_.contains key && key != (src.mod, src.name) && !st.forward.contains key then
+          modifyThe PrintState fun st => { st with forward := st.forward.push key }
+        return c
       return ← transFn e
   let some proto ← inScope src (recordOf? (mkIdent g) `cExtern) |
     refuse s "only functions written in C, implementations and `extern`s can be called"
@@ -1687,9 +1692,12 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
   unless st.externs.isEmpty do body := body.push (block (st.externs.map (·.2.1)))
   let used := st.staticDecls
   unless used.isEmpty do body := body.push (block used)
-  if header?.isNone then
-    let protos := st.fns.filter (!·.static)
-    unless protos.isEmpty do body := body.push (block (protos.map (·.sig ++ ";")))
+  -- The header declares the exports; a static function needs a prototype if one calling it is
+  -- printed first.
+  let forward := st.forward.filterMap fun k => st.callees[k]?.map (·.c)
+  let protos := st.fns.filter fun f => if f.static then forward.contains f.name else header?.isNone
+  unless protos.isEmpty do
+    body := body.push (block (protos.map fun f => (if f.static then "static " else "") ++ f.sig ++ ";"))
   return (head, body ++ st.fns.map (·.print))
 
 /-- The implementations of the module `m`, in the order it declares them. -/
