@@ -149,8 +149,8 @@ so it cannot be passed by `&`.
 The core has zeros where C leaves a struct's padding unspecified, and where it leaves unspecified the
 bytes of a union outside the member a designated initializer gives. So:
 
-- A local holding a union is declared with `{}`, which zeroes all of it, and its initializer is
-  printed as a store per member. That the stores keep the other bytes zero relies on GCC and Clang,
+- A local holding a union, or an array of them, is declared with `{}`, which zeroes all of it,
+  and its initializer is printed as a store per member of each element. That the stores keep the other bytes zero relies on GCC and Clang,
   as above.
 - A value holding a union is not given by its members anywhere else, except a static variable's,
   whose other bytes C zeroes.
@@ -171,10 +171,9 @@ function taking an array is printed `static`, so only the printed C calls it, an
 passed is always the array's own. A function C code calls cannot take one: an implementation's
 parameters cannot be arrays, and `c_source% [f]` refuses an `f` with an array parameter.
 
-Not yet: arrays of unions or of structs holding them with a braced initializer, a `T *p`
-parameter that is indexed, strings, floating point, and `extern`s taking or returning a struct.
-A call that writes something in an arm of `?:` or in the condition of
-a `for` or `do` is refused, as the core refuses it.
+Not yet: a `T *p` parameter that is indexed, strings, floating point, and `extern`s taking or
+returning a struct. A call that writes something in an arm of `?:` or in the condition of a `for`
+or `do` is refused, as the core refuses it.
 
 `malloc` is never printed: the core's allocation never fails, and it has no `free`. A large struct
 copied or zeroed may compile to a call of `memcpy` or `memset`, which a kernel module has, and which

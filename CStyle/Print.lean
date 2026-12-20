@@ -1257,6 +1257,19 @@ meta partial def transDecls (d : Syntax) : FnM (Array S) := do
     let brace := init.filter isBrace
     let isArray := decl[2].getNumArgs > 0
     if isArray then
+      if t matches .agg _ true then
+        -- As for a union variable: the array is zeroed with `{}`, and its elements' members
+        -- written.
+        let (n, items) ← arrayInit decl
+        let y ← declareName decl x.toString
+        let root : Var := { c := y, t, kind := .array (.const n) }
+        let (pre, ws) ← hoisting <| items.zipIdx.flatMapM fun (a, k) =>
+          initWrites { p := .index (.var y) (.const n) (.lit .i32 k), t, root } a
+        unless pre.isEmpty do refuse decl "a call that writes something in an initializer"
+        modify fun st => { st with vars := st.vars.insert x { root with isConst } }
+        let facts := (← get).facts
+        out := (out.push (.declArr t c y n [])) ++ ws.map fun (pl, e) => pl.write facts e
+        continue
       let (n, es) ← arrayDecl decl t
       let y ← declareName decl x.toString
       modify fun st => { st with vars := st.vars.insert x { c := y, t, kind := .array (.const n), isConst } }
@@ -1287,31 +1300,37 @@ meta partial def transDecls (d : Syntax) : FnM (Array S) := do
     modify fun st => { st with vars := st.vars.insert x { c := y, t, kind := .scalar, isConst } }
   return out
 
-/-- The length and the elements given of the array that `decl` declares, of `t`s. -/
-meta partial def arrayDecl (decl : Syntax) (t : Ty) : FnM (Nat × List E) := do
+/-- The length of the array that `decl` declares, and the elements its initializer gives. -/
+meta partial def arrayInit (decl : Syntax) : FnM (Nat × Array Syntax) := do
   let init := (if decl[3].getNumArgs == 2 then some decl[3][1] else none).map (·[0])
-  let es ← match init with
+  let items ← match init with
     | none => pure #[]
     | some i =>
-      unless i.getNumArgs == 3 && i[0].isToken "{" do
-        refuse decl "an array is initialized with a list of elements"
-      if t matches .agg _ true then
-        refuse decl "an array of unions, or of structs holding them, is not initialized with braces: \
-          assign its elements"
-      let (pre, es) ← hoisting <| i[1].getSepArgs.mapM fun a => do
-        if a.isOfKind ``cfieldInit then refuse a "an array's elements are given in order"
-        transValue a t
-      unless pre.isEmpty do refuse decl "a call that writes something in an initializer"
-      pure es
+      unless isBrace i do refuse decl "an array is initialized with a list of elements"
+      let items := i[1].getSepArgs
+      if let some a := items.find? (·.isOfKind ``cfieldInit) then
+        refuse a "an array's elements are given in order"
+      pure items
   let size := optional? decl[2][1]
   let n ← match size with
     | some n => do
       let v ← constOf n
       if v ≤ 0 then refuse decl "an array needs a length"
       pure v.toNat
-    | none => pure es.size
+    | none => pure items.size
   if n == 0 then refuse decl "an array needs a length"
-  if es.size > n then refuse decl "more elements than the array holds"
+  if items.size > n then refuse decl "more elements than the array holds"
+  return (n, items)
+
+/-- The length and the elements given of the array that `decl` declares, of `t`s. Elements that are
+or hold a union are given braces only if `unions`, for a static array, whose bytes outside the
+members given C zeroes (see `transInit`). -/
+meta partial def arrayDecl (decl : Syntax) (t : Ty) (unions := false) : FnM (Nat × List E) := do
+  let (n, items) ← arrayInit decl
+  let (pre, es) ← hoisting <| items.mapM fun a =>
+    if unions && isBrace (unparen a) then transInit a (unparen a)[1].getSepArgs t (unions := true)
+    else transValue a t
+  unless pre.isEmpty do refuse decl "a call that writes something in an initializer"
   return (n, es.toList)
 
 /-- The statement `s`, and whether what follows it is never reached. -/
@@ -1568,7 +1587,7 @@ meta def addStatics : PrintM Unit := do
         let some e := foldConst e | refuse decl "its initial value is not a constant"
         return e
       if decl[2].getNumArgs > 0 && t.isAgg then
-        let (n, es) ← arrayDecl decl t
+        let (n, es) ← arrayDecl decl t (unions := true)
         let es ← es.mapM folded
         let init := if es.isEmpty then "" else s!" = \{{", ".intercalate (es.map E.initText)}}"
         return ({ c := x.toString, t, kind := .array (.const n), static := true }, s!"{head}[{n}]{init};")

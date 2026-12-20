@@ -512,3 +512,13 @@ implements uint64_t bit_regs(uint32_t a, int32_t b, uint64_t c) {
   return sum + (uint64_t)neg + r.mode + (r.on ? 7 : 0) + p.a + p.b + saved.mode +
     (uint64_t)(u.bytes[0] ^ u.bytes[1] ^ u.bytes[2]) + u.p.a;
 }
+
+-- An array of unions: the local's elements are written member by member, the static keeps its
+-- braces.
+static union word wtable[3] = { { .all = 0x01020304 }, { .low = 5 } };
+export uint32_t worded<model *m>(uint32_t v, uint8_t b) { return v; }
+implements uint32_t worded(uint32_t v, uint8_t b) {
+  union word ws[3] = { { .low = b }, wtable[1], { .all = v } };
+  ws[2].low = b;
+  return ws[0].all + ws[1].all + ws[2].all + wtable[0].all;
+}
