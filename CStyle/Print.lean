@@ -160,9 +160,10 @@ meta partial def dataBytes (env : Environment) (n : Name) : Array Bool :=
       (List.range (size * m.count.getD 1)).foldl (fun mask j =>
         if sub[j % size]?.getD true then set mask (m.offset / 8 + j) else mask) mask
 
-/-- The struct or union the type `n` names, after checking that C gives its bytes the values the
-core does. Writing a member of a union leaves the bytes outside it as they were, as GCC and Clang
-do, but C leaves a struct's padding unspecified where the core has zeros: a union where one
+/-- The struct or union the type `n` names, after checking that the printed C gives its bytes the
+values the core does. A store to a member of a union leaves the bytes outside it as they were: GCC
+and Clang do, although ISO C leaves them unspecified (C11 6.2.6.1p7), and the printed C relies on
+it. But they leave a struct's padding unspecified where the core has zeros: a union where one
 member's padding lies under another member's value is refused. -/
 meta partial def aggTy (s : Syntax) (n : Name) : FnM Ty := do
   let env ← getEnv
@@ -768,8 +769,9 @@ meta partial def transValue (s : Syntax) (t : Ty) : FnM E := do
 
 /-- The struct or union `t` with the members the initializer values `items` give. One holding a
 union is refused unless `unions`: outside a static variable, the bytes of a union outside the
-member given are unspecified in C, so such a variable is zeroed and then written member by member
-(`initWrites`). -/
+member given are unspecified in C, so such a variable is zeroed with `{}` and then written member by
+member (`initWrites`). That those stores keep the other bytes relies on GCC and Clang, not on ISO C
+(see `aggTy`). -/
 meta partial def transInit (s : Syntax) (items : Array Syntax) (t : Ty) (unions := false) :
     FnM E := do
   unless t.isAgg do refuse s "braces give an array, a struct or a union"
@@ -1106,9 +1108,10 @@ meta partial def transAssignS (s : Syntax) : FnM (Array S) := do
     match op? with
     | none =>
       let rhs := unparen s[2]
-      -- A call stores its result itself, unless the place may be out of bounds: the call is made
-      -- either way.
-      if rhs.isOfKind ``eCall && pl.guards.isEmpty then
+      -- A call stores its result itself, unless the place may be out of bounds, since the call is
+      -- made either way, or has an index the call could change: C leaves open whether
+      -- `a[j] = f(&j);` reads `j` before the call or after.
+      if rhs.isOfKind ``eCall && pl.guards.isEmpty && pl.p.indexes.all (·.const?.isSome) then
         let r ← transCall rhs (some fun t' => if t' == pl.t then some pl.dest else none)
         return (pl, ← r.mapM (convTo rhs · pl.t))
       return (pl, some (← transValue rhs pl.t))
