@@ -23,7 +23,9 @@ open Lean
 /-- The functions a compiler may call in a freestanding environment, and a kernel provides. -/
 def freestandingAllowed : List String := ["memcpy", "memmove", "memset", "memcmp"]
 
-/-- The functions of ISO C's library, and what a hosted C compiler calls in it. -/
+/-- The functions of ISO C's library, and what a hosted C compiler calls in it. Not the compiler's
+runtime library (`__udivti3`): printed C has no integer wider than 64 bits, so needing it is a fault
+on every target. -/
 def libc : List String := freestandingAllowed ++ [
   -- <assert.h>, <ctype.h>, <errno.h>, <locale.h>, <setjmp.h>, <signal.h>
   "__assert_fail", "isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph", "islower",
@@ -46,8 +48,9 @@ def libc : List String := freestandingAllowed ++ [
   "strnlen",
   -- <time.h>
   "clock", "difftime", "mktime", "time", "asctime", "ctime", "gmtime", "localtime", "strftime",
-  -- What compilers call: the stack protector's failure, and a fortified copy's.
-  "__stack_chk_fail", "__memcpy_chk", "__memmove_chk", "__memset_chk"]
+  -- What compilers call: the stack protector's failure, a fortified copy's, and `bcmp`, which
+  -- Clang makes of `memcmp` compared with 0 and of comparisons of adjacent members.
+  "__stack_chk_fail", "__memcpy_chk", "__memmove_chk", "__memset_chk", "bcmp"]
 
 def allowed (target : String) : Except String (List String) :=
   match target with
