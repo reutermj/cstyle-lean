@@ -687,16 +687,25 @@ meta def PlaceT.read (pl : PlaceT) : Typed :=
   let v := pl.value
   if pl.guards.isEmpty then v else ⟨.cond v.t (allOf pl.guards) v.e (zeroOf v.t), v.t⟩
 
-/-- `e`, of the type of a bit field of width `w`, as stored to it: a constant is the one the field
-keeps, which C would otherwise warn about. -/
-meta def fieldValue (t : Ty) (w : Nat) (e : E) : E :=
-  match e.const? with
-  | some v =>
-    if t == .bool then e
-    else
-      let low := v % 2 ^ w
-      .lit t (if t.signed && low ≥ 2 ^ (w - 1) then low - 2 ^ w else low)
-  | none => e
+/-- `e`, of the type `t` of a bit field of width `w`, as stored to it. C keeps its low bits, but
+GCC warns where it folds `e` to a constant the field does not hold, even through a variable's
+`& 0u`: so a constant is printed as the one the field keeps, and a value `facts` do not show the
+field holds is reduced to its width first. -/
+meta def fieldValue (facts : Facts) (t : Ty) (w : Nat) (e : E) : E := Id.run do
+  if t == .bool then return e
+  let (lo, hi) : Int × Int := if t.signed then (-2 ^ (w - 1), 2 ^ (w - 1) - 1) else (0, 2 ^ w - 1)
+  let keep (v : Int) : Int := let low := v % 2 ^ w; if low > hi then low - 2 ^ w else low
+  if let some v := e.const? then
+    return .lit t (keep v) (match e with | .lit _ _ hex => hex | _ => false)
+  let (l, h) := rangeOf facts e
+  if lo ≤ l && h ≤ hi then return e
+  -- In `int` for a type narrower than it, which C promotes to anyway.
+  let u := if t.bits < 32 then .i32 else t
+  let low := E.bin .and u (conv ⟨e, t⟩ u) (.lit u (2 ^ w - 1) true)
+  if !t.signed then return conv ⟨low, u⟩ t
+  -- The low bits, sign extended: `(x & 0xf ^ 0x8) - 0x8`, which stays within the field's range.
+  let sign := E.lit u (2 ^ (w - 1)) true
+  return conv ⟨.bin .sub u (.bin .xor u low sign) sign, u⟩ t
 
 /-- The C name of the scalar variable `pl` is, if it is one: what facts are about. -/
 meta def PlaceT.scalarName? (pl : PlaceT) : Option String :=
@@ -711,10 +720,11 @@ meta def PlaceT.dest (pl : PlaceT) : CAst.Dest :=
   | some x, _ | none, .var x => .var x
   | none, p => .place p
 
-/-- `pl = e`, which writes nothing where an index is out of bounds, as in the core. -/
-meta def PlaceT.write (pl : PlaceT) (e : E) : S :=
+/-- `pl = e`, which writes nothing where an index is out of bounds, as in the core. A bit field is
+given `e` as `fieldValue` reduces it under `facts`. -/
+meta def PlaceT.write (pl : PlaceT) (facts : Facts) (e : E) : S :=
   let e := match pl.width with
-    | some w => fieldValue pl.t w e
+    | some w => fieldValue facts pl.t w e
     | none => e
   let st := match pl.p with
     | .var x => .assign x e
@@ -871,7 +881,8 @@ meta partial def transInit (s : Syntax) (items : Array Syntax) (t : Ty) (unions 
     let e ← if mt.isAgg && isBrace v then transInit v v[1].getSepArgs mt unions
       else if mt.isAgg && isZeroLit v then pure (.zero mt)
       else transValue v mt
-    return (m.name, if m.isBitField then fieldValue mt m.bits e else e)
+    let facts := (← get).facts
+    return (m.name, if m.isBitField then fieldValue facts mt m.bits e else e)
   return .init t ms.toList
 
 /-- The writes that give the object `pl`, all zero, the value `s`: a braced initializer's member by
@@ -1268,8 +1279,9 @@ meta partial def transAssignS (s : Syntax) : FnM (Array S) := do
       return (pl, some (conv (← arith s op pl.value (← transE s[2])) pl.t))
   if let some e := e? then checkOrder s pre (pl.p.indexes ++ [e])
   if let some x := pl.scalarName? then learn x pl.t e?
+  let facts := (← get).facts
   return match e? with
-    | some e => pre.push (pl.write e)
+    | some e => pre.push (pl.write facts e)
     | none => pre
 
 /-- The constant the syntax `s` is. -/
@@ -1304,7 +1316,8 @@ meta partial def transDecls (d : Syntax) : FnM (Array S) := do
       let pl : PlaceT := { p := .var y, t, root := { c := y, t, kind := .scalar } }
       let (pre, ws) ← hoisting (initWrites pl i)
       checkOrder i pre (ws.toList.map (·.2))
-      out := out ++ pre.push (.decl c y (.zero t)) ++ ws.map fun (pl, e) => pl.write e
+      let facts := (← get).facts
+      out := out ++ pre.push (.decl c y (.zero t)) ++ ws.map fun (pl, e) => pl.write facts e
     | some i, _, _ =>
       let (pre, e?) ← storing i t (.decl c y)
       out := out ++ pre

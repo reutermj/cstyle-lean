@@ -137,9 +137,12 @@ macros.
 A bit field's type in C is the compiler's choice: one narrower than `int` promotes to `int`, as in
 the core, and under GCC a wider one has a type of its own width, in which `+` and `<<` wrap there.
 So a bit field is read cast to the type the core gives it, `(int32_t)s.mode` or `(uint64_t)s.addr`.
-A store keeps the value's low bits, as GCC and Clang convert to a bit field, signed or not; a
-constant stored to one is printed as the value it keeps. A bit field has no address, so it cannot
-be passed by `&`.
+A store keeps the value's low bits, as GCC and Clang convert to a bit field, signed or not. But GCC
+warns, an error under `-Werror`, where it folds the value to a constant the field does not hold,
+even through a variable's `x & 0u`. So a constant stored to one is printed as the value it keeps,
+and a value not known to fit is reduced to the field's width first: `(x + 9u) & 0x7`, or for a
+signed field the low bits sign extended, `((x & 0xf) ^ 0x8) - 0x8`. A bit field has no address,
+so it cannot be passed by `&`.
 
 The core has zeros where C leaves a struct's padding unspecified, and where it leaves unspecified the
 bytes of a union outside the member a designated initializer gives. So:
