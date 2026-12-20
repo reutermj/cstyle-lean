@@ -195,7 +195,8 @@ bytes of a union outside the member a designated initializer gives. So:
 - A union where one member's padding lies under another member's value is refused: a store of the
   first would leave unspecified what the second reads.
 
-An array parameter `T a[]` has the array's length in the core, which C does not pass. It is printed
+An array parameter, `T a[]` or a `T *a` the function subscripts (which the core takes as an array),
+has the array's length in the core, which C does not pass. It is printed
 as a pointer to the first element and a `size_t` parameter after it, `a_len` (`a_len_1` if that name
 is taken), and each index is tested against that:
 
@@ -218,13 +219,13 @@ the zero, the string's bytes are given as elements, `{97, 98, 99}`, since GCC wa
 that does not end in one.
 A string longer than the array is refused: the core keeps the bytes that fit, and C refuses it.
 
-Not yet: a `T *p` parameter that is indexed, strings other than an array's initializer, floating
-point, and `extern`s taking or returning a struct. A call that writes something or passes an address
-`&x` is refused in an arm of `?:`, in an array's length and in an index of an assignment's target,
-as the core refuses it. In a loop's condition such calls are made each time it is tested, as
-statements before a test that breaks out of the loop: in a `while` or `for`, at the top of the body,
-which in a `for` comes after the steps; in a `do`-`while`, at the end of the body, or, where a
-`continue` jumps to the test, at the top of each iteration but the first, behind a flag.
+Not yet: strings other than an array's initializer, floating point, and `extern`s taking or
+returning a struct. A call that writes something or passes an address `&x` is refused in an arm of
+`?:`, in an array's length and in an index of an assignment's target, as the core refuses it. In a
+loop's condition such calls are made each time it is tested, as statements before a test that breaks
+out of the loop: in a `while` or `for`, at the top of the body, which in a `for` comes after the
+steps; in a `do`-`while`, at the end of the body, or, where a `continue` jumps to the test, at the
+top of each iteration but the first, behind a flag.
 
 `malloc` is never printed: the core's allocation never fails, and it has no `free`. A large struct
 copied or zeroed may compile to a call of `memcpy` or `memset`, which a kernel module has, and which

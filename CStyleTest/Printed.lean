@@ -487,6 +487,9 @@ void scatter_twice(uint32_t a[], int32_t i, uint32_t v) {
 
 int32_t span(const struct vec vs[], uint32_t i) { return vs[i].x - vs[i + 1].y; }
 
+-- `T *p` subscripted is an array, as `T p[]` is.
+uint32_t pick_pair(const uint32_t *p, int32_t i) { return p[i] * 7 + p[i - 1]; }
+
 struct regs { uint32_t r[4]; };
 static struct regs regs_seen;
 
@@ -501,6 +504,7 @@ implements uint32_t arrays(int32_t i, uint32_t v, uint32_t n) {
   struct vec vs[3] = { { 1, 2 }, { .y = (int32_t)v } };
   uint32_t r = total_of(local, n % 9) + total_of(table, n % 12) + total_of(regs_seen.r, n % 7);
   r += total_of(mine.r, 4);
+  r += pick_pair(local, i) + pick_pair(regs_seen.r, i - 2);
   return r + (uint32_t)span(vs, n % 4) + local[5];
 }
 

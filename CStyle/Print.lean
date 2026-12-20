@@ -1201,7 +1201,8 @@ meta partial def calleeOf (s : Syntax) (g : Name) : FnM Callee := do
   return { c, ret, params, pure := false }
 
 /-- The result and parameters of the function `d`, each parameter named as in C. An array
-parameter `T a[]` has its length in a parameter of its own, `a_len`, which C callers pass after it. -/
+parameter, `T a[]` or a `T *a` the function subscripts, has its length in a parameter of its own,
+`a_len`, which C callers pass after it. -/
 meta partial def signature (d : Syntax) : FnM (Option (Ty × String) × Array Var) := do
   let ret ← transTy d[2] d[3].getNumArgs
   let mut out := #[]
@@ -1212,8 +1213,10 @@ meta partial def signature (d : Syntax) : FnM (Option (Ty × String) × Array Va
     let stars := p[2].getNumArgs
     let x := (optional? p[3]).map (·.getId.toString) |>.getD ""
     let isConst := (optional? p[0]).isSome
-    if p[3].getNumArgs > 0 && p[3][1].getNumArgs > 0 then
-      if stars > 0 then refuse p "an array of pointers is not supported"
+    -- `T *p` subscripted, `p[i]`, is an array in the core, as `T p[]` is.
+    let subscripted := stars == 1 && p[3].getNumArgs > 0 && subscripts p[3][0].getId d[8]
+    if subscripted || (p[3].getNumArgs > 0 && p[3][1].getNumArgs > 0) then
+      if stars > 0 && !subscripted then refuse p "an array of pointers is not supported"
       let (t, _) ← valueTy p[1] 0
       let mut len := x ++ "_len"
       let mut k := 1
