@@ -108,7 +108,8 @@ returning a struct, functions calling each other, and a call that writes somethi
 `||` or `?:` or in a `for`'s condition.
 
 `malloc` is never printed: the core's allocation never fails, and it has no `free`. A large struct
-copied or zeroed may compile to a call of `memcpy` or `memset`, which a kernel module has.
+copied or zeroed may compile to a call of `memcpy` or `memset`, which a kernel module has and which
+`<name>_freestanding` (above) reports.
 
 [bench/printing.md](../bench/printing.md) measures this on the benchmark kernels, programs of up to
 150 lines: which print, each compared with the code Lean compiles, and the first construct the
