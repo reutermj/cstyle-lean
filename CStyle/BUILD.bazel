@@ -261,3 +261,34 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "CAst",
+    src = "CAst.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyle.CAst",
+    precompile = PRECOMPILE,
+    public_deps = ["@rules_lean//lean/stdlib:Init"],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Print",
+    src = "Print.lean",
+    meta_deps = [
+        ":CAst",
+        ":Header",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    module = "CStyle.Print",
+    precompile = PRECOMPILE,
+    public_deps = [
+        ":CAst",
+        ":Header",
+        ":Implements",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    visibility = ["//:__subpackages__"],
+)

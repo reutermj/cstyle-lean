@@ -11,5 +11,7 @@ public import CStyle.Termination
 public import CStyle.HeapArrays
 public import CStyle.Property
 public import CStyle.Implements
+public import CStyle.CAst
+public import CStyle.Print
 public import CStyle.Refines
 public import CStyle.Check

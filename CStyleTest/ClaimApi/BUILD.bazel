@@ -1,5 +1,5 @@
 load("@rules_lean//lean:defs.bzl", "lean_module")
-load("//:defs.bzl", "cstyle_api")
+load("//:defs.bzl", "cstyle_api", "cstyle_c_source")
 
 # The worked example's header, its implementation's C functions, and its checks.
 cstyle_api(
@@ -12,6 +12,15 @@ cstyle_api(
     spec = ":Spec",
     spec_module = "CStyleTest.ClaimApi.Spec",
     implementation = ":Implementation",
+)
+
+# The implementation as C that needs no Lean, for a kernel module say.
+cstyle_c_source(
+    name = "claim_api_c",
+    api = ":claim_api",
+    impl = ":claim_api_impl",
+    module = ":Implementation",
+    module_name = "CStyleTest.ClaimApi.Implementation",
 )
 
 lean_module(

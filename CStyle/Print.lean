@@ -1,0 +1,1409 @@
+module
+
+public meta import Lean.Elab.Command
+public import CStyle.CAst
+public meta import CStyle.CAst
+public import CStyle.Implements
+public meta import CStyle.Header
+
+/-!
+# Printing implementations as C
+
+`c_source% M` is a C file of the implementations in the module `M` and of the functions they call:
+ordinary C, with no trace of Lean, which builds in a kernel module as in a program. It is the other
+way to run an implementation, next to `c_glue%`, whose functions call the code Lean compiles.
+
+Each function's C syntax, recorded where it was declared, is translated to a program of
+`CStyle.CAst`, by C's own typing rules and not through the Lean definition, and that program is
+printed. What the core defines and C does not is made explicit: an index that may be out of bounds
+is tested, a shift count masked, a divisor compared with 0. Interval facts from the conditions
+around an operation leave out the tests that cannot fail.
+
+A construct whose C would not mean what the core says is an error that names it.
+-/
+
+public section
+
+namespace CStyle
+
+open Lean Elab Term
+open CStyle.CAst (Ty E S Fn)
+
+namespace Print
+
+/-! ### State -/
+
+/-- What a C name in a function stands for. -/
+meta inductive VarKind where
+  | scalar
+  /-- An array of `n` elements. -/
+  | array (n : Nat)
+  /-- A pointer parameter to a scalar: `x` is the pointer, `*x` the variable. -/
+  | out
+  deriving BEq, Inhabited
+
+meta structure Var where
+  c : String
+  t : Ty
+  kind : VarKind
+  static : Bool := false
+  isConst : Bool := false
+  deriving Inhabited
+
+/-- A function as its callers see it. -/
+meta structure Callee where
+  c : String
+  /-- The result's type and its C spelling; `none` for `void`. -/
+  ret : Option (Ty × String)
+  /-- The parameters' types, and whether each is a pointer written through. -/
+  params : Array (Ty × Bool)
+  /-- It writes nothing its caller can see, and calls nothing that does. -/
+  pure : Bool
+  deriving Inhabited
+
+meta structure PrintState where
+  /-- The module printed. -/
+  mod : Name
+  fns : Array Fn := #[]
+  callees : Std.HashMap (Name × Name) Callee := {}
+  /-- Functions being translated, to find recursion. -/
+  open_ : Array (Name × Name) := #[]
+  statics : Std.HashMap Name Var := {}
+  staticDecls : Array String := #[]
+  consts : Array (Name × String × String) := #[]
+  /-- Each `extern` called: its name, prototype, result and parameters. -/
+  externs : Array (String × String × Option (Ty × String) × Array Var) := #[]
+  /-- The types used, for their declarations. -/
+  types : Array Name := #[]
+  /-- Names functions declare, which no macro may share. -/
+  locals : Std.HashSet String := {}
+
+/-- The values a variable is known to have, by its C name: between the two. -/
+meta abbrev Facts := Std.HashMap String (Int × Int)
+
+meta structure FnState where
+  src : CSource
+  ret : Option (Ty × String) := none
+  vars : Std.HashMap Name Var := {}
+  /-- The C names declared in the C scopes around here. -/
+  visible : Std.HashSet String := {}
+  facts : Facts := {}
+  /-- Statements that go before the one being translated. -/
+  pre : Array S := #[]
+  /-- Whether an expression here is evaluated once, unconditionally, so that a call in it can be
+  made before it. -/
+  hoist : Bool := true
+
+meta abbrev PrintM := StateRefT PrintState TermElabM
+meta abbrev FnM := StateRefT FnState PrintM
+
+meta instance : Inhabited (FnM α) := ⟨throwError "unreachable"⟩
+
+/-- The text of `s`, for a message. -/
+meta def stxText (s : Syntax) : String := " ".intercalate (cTokens s)
+
+/-- An error about `s` in the function being printed. Its position is in the file that declared
+it, so the message quotes it. -/
+meta def refuse (s : Syntax) (why : String) : FnM α := do
+  throwError "cannot print `{(← get).src.name}` as C: `{stxText s}`: {why}"
+
+meta def seqOf (ss : Array S) : S :=
+  if ss.isEmpty then .skip else ss.pop.foldr (fun a b => .seq a b) ss.back!
+
+/-- The words C or its standard headers reserve, which the core lets a name be. -/
+meta def reservedWords : List String :=
+  ["auto", "register", "volatile", "restrict", "inline", "goto", "asm", "typeof", "signed",
+   "unsigned", "short", "long", "int", "char", "float", "double", "void", "extern", "static",
+   "const", "sizeof", "typedef", "struct", "union", "enum", "switch", "case", "default", "if",
+   "else", "while", "do", "for", "return", "break", "continue", "bool", "true", "false", "NULL",
+   "current", "linux", "unix", "alignas", "alignof", "constexpr", "nullptr", "static_assert",
+   "thread_local"]
+
+/-! ### Types -/
+
+/-- In the scope the function was declared in. -/
+meta def inScope (src : CSource) (x : TermElabM α) : TermElabM α :=
+  withTheReader Core.Context (fun c => { c with currNamespace := src.ns, openDecls := src.opens }) x
+
+meta def tyOfName? : Name → Option Ty
+  | ``Bool => some .bool
+  | ``UInt8 => some .u8 | ``UInt16 => some .u16 | ``UInt32 => some .u32 | ``UInt64 => some .u64
+  | ``Int8 => some .i8 | ``Int16 => some .i16 | ``Int32 => some .i32 | ``Int64 => some .i64
+  | ``USize => some .size | ``ISize => some .ssize
+  | _ => none
+
+/-- The Lean type `t` as a C type, unless it has none here. -/
+meta def tyOfLean? (t : Expr) : TermElabM (Option Ty) := do
+  return (← Meta.whnfR t).constName?.bind tyOfName?
+
+/-- The C type `t` with `stars` pointers, and its spelling. `none` for `void`. -/
+meta def transTy (t : Syntax) (stars : Nat) : FnM (Option (Ty × String)) := do
+  let star (s : String) := s ++ " *"
+  if let some s := scalarName? ⟨t⟩ then
+    if stars > 0 then refuse t "a pointer to a scalar is supported only as a parameter"
+    if s == "void" then return none
+    let some ty := (scalarInfo s).bind (tyOfName? <| match ·.1 with
+        | ``uint8_t => ``UInt8 | ``uint16_t => ``UInt16 | ``uint32_t => ``UInt32
+        | ``uint64_t | ``uintptr_t => ``UInt64 | ``int8_t => ``Int8 | ``int16_t => ``Int16
+        | ``int32_t => ``Int32 | ``int64_t => ``Int64 | ``size_t => ``USize | ``ssize_t => ``ISize
+        | n => n)
+      | refuse t "floating-point types are not supported"
+    -- `char` is unsigned in the kernel and on ARM64 Linux, and signed in the core.
+    return some (ty, if s == "char" then "int8_t" else s)
+  let src := (← get).src
+  let mut uses := #[]
+  let name ← try inScope src do
+      let x := typeRefs t
+      realizeGlobalConstNoOverload x[0]!
+    catch _ => refuse t "unknown type"
+  uses := uses.push name
+  modifyThe PrintState fun s => { s with types := s.types ++ uses }
+  let spelled := stxText t
+  if stars == 1 then
+    let handle ← inScope src do
+      let ty ← elabType (← liftMacroM (ptrType ⟨t⟩))
+      synthesizeSyntheticMVarsNoPostponing
+      isHandle ty
+    unless handle do refuse t "pointers to structs are not supported yet"
+    return some (.ptr spelled, star spelled)
+  if stars > 1 then refuse t "a pointer to a pointer is supported only as a parameter"
+  let some ty ← tyOfLean? (Lean.mkConst name) | refuse t "structs and unions are not supported yet"
+  return some (ty, spelled)
+
+meta def valueTy (t : Syntax) (stars : Nat) : FnM (Ty × String) := do
+  let some r ← transTy t stars | refuse t "`void` is not a value's type"
+  return r
+
+/-! ### Intervals -/
+
+meta def tyRange (t : Ty) : Int × Int := (t.min, t.max)
+
+/-- An interval holding every value of `e`. -/
+meta partial def rangeOf (facts : Facts) (e : E) : Int × Int :=
+  let within (t : Ty) (r : Int × Int) := if t.min ≤ r.1 && r.2 ≤ t.max then r else tyRange t
+  match e with
+  | .lit _ v _ | .named _ _ v => (v, v)
+  | .var t x => facts.getD x (tyRange t)
+  | .index t .. | .call t .. => tyRange t
+  | .neg t a => let (l, h) := rangeOf facts a; within t (-h, -l)
+  | .compl t _ => tyRange t
+  | .not _ | .cmp .. | .land .. | .lor .. => (0, 1)
+  | .cast t _ a => within t (rangeOf facts a)
+  | .cond _ _ a b =>
+    let (a, b) := (rangeOf facts a, rangeOf facts b)
+    (min a.1 b.1, max a.2 b.2)
+  | .bin op t a b =>
+    let ((al, ah), (bl, bh)) := (rangeOf facts a, rangeOf facts b)
+    match op with
+    | .add => within t (al + bl, ah + bh)
+    | .sub => within t (al - bh, ah - bl)
+    | .mul =>
+      let ps := [al * bl, al * bh, ah * bl, ah * bh]
+      within t (ps.foldl min ps.head!, ps.foldl max ps.head!)
+    | .div => if al ≥ 0 && bl > 0 then (0, ah / bl) else tyRange t
+    | .mod => if bl > 0 then
+        if al ≥ 0 then (0, min ah (bh - 1)) else (-(bh - 1), bh - 1)
+      else tyRange t
+    | .and =>
+      if al ≥ 0 && bl ≥ 0 then (0, min ah bh) else if al ≥ 0 then (0, ah)
+      else if bl ≥ 0 then (0, bh) else tyRange t
+    | .or | .xor =>
+      if al ≥ 0 && bl ≥ 0 then (0, 2 ^ ((max ah bh).toNat.log2 + 1) - 1) else tyRange t
+    | .shr => if al ≥ 0 && bl ≥ 0 && bh < t.bits then (0, ah >>> bl.toNat) else tyRange t
+    | .shl => tyRange t
+
+/-- The variable `e` reads, through conversions that keep its value. -/
+meta partial def factVar? : E → Option (Ty × String)
+  | .var t x => some (t, x)
+  | .cast t s a => if t.holds s then factVar? a else none
+  | _ => none
+
+/-- `facts` where `c` is true, or false for `holds := false`. -/
+meta partial def assume (facts : Facts) (c : E) (holds : Bool) : Facts :=
+  match c with
+  | .not a => assume facts a (!holds)
+  | .land a b => if holds then assume (assume facts a true) b true else facts
+  | .lor a b => if holds then facts else assume (assume facts a false) b false
+  | .cmp op _ a b =>
+    let op := if holds then op else match op with
+      | .lt => .ge | .le => .gt | .gt => .le | .ge => .lt | .eq => .ne | .ne => .eq
+    let refine (facts : Facts) (x : E) (f : Int × Int → Int × Int) : Facts :=
+      match factVar? x with
+      | some (t, x) =>
+        let r := facts.getD x (tyRange t)
+        facts.insert x (f r)
+      | none => facts
+    let (ra, rb) := (rangeOf facts a, rangeOf facts b)
+    let below (facts : Facts) (a b : E) (ra rb : Int × Int) (k : Int) :=
+      refine (refine facts a fun (l, h) => (l, min h (rb.2 - k))) b
+        fun (l, h) => (max l (ra.1 + k), h)
+    match op with
+    | .lt => below facts a b ra rb 1
+    | .le => below facts a b ra rb 0
+    | .gt => below facts b a rb ra 1
+    | .ge => below facts b a rb ra 0
+    | .eq => refine (refine facts a fun (l, h) => (max l rb.1, min h rb.2)) b
+        fun (l, h) => (max l ra.1, min h ra.2)
+    | .ne =>
+      let drop (facts : Facts) (x : E) (r : Int × Int) := if r.1 != r.2 then facts else
+        refine facts x fun (l, h) =>
+          (if l == r.1 then l + 1 else l, if h == r.1 then h - 1 else h)
+      drop (drop facts a rb) b ra
+  | _ => facts
+
+meta def joinFacts (a b : Facts) : Facts :=
+  a.fold (init := {}) fun out x (l, h) =>
+    match b[x]? with
+    | some (l', h') => out.insert x (min l l', max h h')
+    | none => out
+
+/-! ### Expressions -/
+
+/-- An expression and its type. -/
+meta structure Typed where
+  e : E
+  t : Ty
+  deriving Inhabited
+
+meta def conv (x : Typed) (t : Ty) : E :=
+  if x.t == t then x.e
+  else match x.e with
+    | .lit _ v hex => if t.isPtr then .cast t x.t x.e else .lit t (t.wrap v) hex
+    | e => .cast t x.t e
+
+/-- C's integer promotion. -/
+meta def promote (x : Typed) : Typed :=
+  if x.t.bits < 32 && x.t != .bool then ⟨conv x .i32, .i32⟩ else x
+
+/-- The type of `a op b` for promoted operands, by C's usual arithmetic conversions. -/
+meta def commonTy (a b : Ty) : Ty :=
+  if a == b then a
+  else if a.signed == b.signed then
+    -- `size_t` and `uint64_t` are one type in C, or of one rank.
+    if b.bits > a.bits then b else a
+  else
+    let (u, s) := if a.signed then (b, a) else (a, b)
+    if u.bits ≥ s.bits then u else s
+
+/-- The constant of the Lean definition `n`, of type `t`. -/
+meta def constValue? (n : Name) (t : Ty) : TermElabM (Option Int) := do
+  let env ← getEnv
+  let whnf (e : Expr) : Option Expr := (Kernel.whnf env {} e).toOption
+  let nat? (e : Expr) : Option Nat := do
+    match ← whnf e with
+    | .lit (.natVal v) => some v
+    | .const ``Nat.zero _ => some 0
+    | _ => none
+  let c := Lean.mkConst n
+  let toNat (f : Name) := (nat? (mkApp (Lean.mkConst f) c)).map fun (v : Nat) => (v : Int)
+  let toInt (f : Name) : Option Int := do
+    match ← whnf (mkApp (Lean.mkConst f) c) with
+    | .app (.const ``Int.ofNat _) v => return ((← nat? v : Nat) : Int)
+    | .app (.const ``Int.negSucc _) v => return -((← nat? v : Nat) : Int) - 1
+    | _ => none
+  return match t with
+    | .bool => match whnf c with
+      | some (.const ``Bool.true _) => some 1
+      | some (.const ``Bool.false _) => some 0
+      | _ => none
+    | .u8 => toNat ``UInt8.toNat | .u16 => toNat ``UInt16.toNat
+    | .u32 => toNat ``UInt32.toNat | .u64 => toNat ``UInt64.toNat
+    | .i8 => toInt ``Int8.toInt | .i16 => toInt ``Int16.toInt
+    | .i32 => toInt ``Int32.toInt | .i64 => toInt ``Int64.toInt
+    | _ => none
+
+/-- A global name in an expression: a constant or an enumerator. -/
+meta def transGlobal (s : Syntax) (x : Name) : FnM Typed := do
+  let src := (← get).src
+  let n ← try inScope src (realizeGlobalConstNoOverload (mkIdent x)) catch _ =>
+    refuse s "not a variable, a constant or an enumerator"
+  let env ← getEnv
+  let c := x.getString!
+  if let some v := enumeratorValue? env n then
+    -- Its enum's declaration declares it.
+    if let some ty := (← getConstInfo n).type.constName? then
+      modifyThe PrintState fun s => { s with types := s.types.push ty }
+    return ⟨.named c .i32 v, .i32⟩
+  let some t ← tyOfLean? (← getConstInfo n).type | refuse s "its type is not supported yet"
+  let some v ← constValue? n t | refuse s "its value is not a constant"
+  let st ← getThe PrintState
+  match st.consts.find? (·.2.1 == c) with
+  | some (m, _) => unless m == n do refuse s s!"two constants are named `{c}`"
+  | none =>
+    let text := (CAst.litText t v false).1
+    let text := if text.startsWith "-" || text.startsWith "(" then s!"({text})" else text
+    modifyThe PrintState fun s => { s with consts := s.consts.push (n, c, text) }
+  return ⟨.named c t v, t⟩
+
+/-- Whether `e` reads something a call could change. -/
+meta partial def readsShared (statics : Std.HashSet String) : E → Bool
+  | .lit .. | .named .. => false
+  | .var _ x => statics.contains x || x.startsWith "*"
+  | .index _ a _ i => statics.contains a || readsShared statics i
+  | .call .. => true
+  | .neg _ a | .compl _ a | .not a | .cast _ _ a => readsShared statics a
+  | .bin _ _ a b | .cmp _ _ a b | .land a b | .lor a b =>
+    readsShared statics a || readsShared statics b
+  | .cond _ c a b => readsShared statics c || readsShared statics a || readsShared statics b
+
+meta def staticNames : FnM (Std.HashSet String) := do
+  return (← getThe PrintState).statics.fold (fun s _ v => s.insert v.c) {}
+
+meta def forget (xs : List String) : FnM Unit :=
+  modify fun s => { s with facts := xs.foldl (·.erase ·) s.facts }
+
+/-- Forgets what is known of everything a call may write besides its arguments. -/
+meta def forgetShared : FnM Unit := do
+  let statics ← staticNames
+  let keep (x : String) (_ : Int × Int) : Bool := !statics.contains x && !x.startsWith "*"
+  modify fun s => { s with facts := s.facts.filter keep }
+
+meta def declareName (s : Syntax) (x : String) : FnM String := do
+  if reservedWords.contains x then refuse s s!"`{x}` is a word of C or its headers: rename it"
+  let st ← get
+  let used (y : String) := st.visible.contains y
+  let mut y := x
+  if used x then
+    let mut k := 1
+    while used s!"{x}_{k}" do k := k + 1
+    y := s!"{x}_{k}"
+  modify fun st => { st with visible := st.visible.insert y }
+  modifyThe PrintState fun st => { st with locals := st.locals.insert y }
+  return y
+
+/-- A static variable of the module the function is in. -/
+meta def static? (x : Name) : FnM (Option Var) := do
+  unless (← get).src.mod == (← getThe PrintState).mod do return none
+  return (← getThe PrintState).statics[x]?
+
+meta def lookup? (x : Name) : FnM (Option Var) := do
+  if let some v := (← get).vars[x]? then return some v
+  static? x
+
+/-- `s` where it may not be evaluated, or more than once. -/
+meta def unhoisted (x : FnM α) : FnM α := do
+  let old := (← get).hoist
+  modify fun s => { s with hoist := false }
+  let r ← x
+  modify fun s => { s with hoist := old }
+  return r
+
+/-- `x`, a pointer or `NULL`, as the pointer type `t`. -/
+meta def asPtr (x : Typed) (t : Ty) : E :=
+  if x.t == .ptr "void" then .lit t 0 else x.e
+
+/-- What `x` adds before the statement being translated, and its result. -/
+meta def hoisting (x : FnM α) : FnM (Array S × α) := do
+  let old := (← get).pre
+  modify fun s => { s with pre := #[] }
+  let r ← x
+  let pre := (← get).pre
+  modify fun s => { s with pre := old }
+  return (pre, r)
+
+/-- Checks that making the calls `pre` before evaluating `e` changes nothing `e` reads. -/
+meta def checkOrder (s : Syntax) (pre : Array S) (es : List E) : FnM Unit := do
+  if pre.isEmpty then return
+  let statics ← staticNames
+  if es.any (readsShared statics) then
+    refuse s "it calls a function that writes something, and also reads a static variable, \
+      through a pointer or through another call, which the call may change: make it two statements"
+
+/-- Translates `s` as an inner C scope: its declarations, and what is learned of them, end with
+it. -/
+meta def innerScope (x : FnM α) : FnM α := do
+  let st ← get
+  let r ← x
+  modify fun s => { s with vars := st.vars, visible := st.visible }
+  return r
+
+meta def learn (x : String) (t : Ty) (e? : Option E) : FnM Unit :=
+  modify fun s => { s with facts := match e? with
+    | some e =>
+      let r := rangeOf s.facts e
+      if r == tyRange t then s.facts.erase x else s.facts.insert x r
+    | none => s.facts.erase x }
+
+/-- The compound operator of the assignment `s`, if it is one. -/
+meta def compound? (s : Syntax) : Option String :=
+  if s.isOfKind ``assign then none
+  else
+    let op := if s[1].isAtom then s[1].getAtomVal else s[1][0].getAtomVal
+    some (op.trimAscii.dropEnd 1).toString
+
+meta def opOf? : String → Option CAst.Op
+  | "+" => some .add | "-" => some .sub | "*" => some .mul | "/" => some .div | "%" => some .mod
+  | "<<" => some .shl | ">>" => some .shr | "&" => some .and | "^" => some .xor | "|" => some .or
+  | _ => none
+
+/-- What is known at the top of every iteration of a loop: nothing of what it writes. -/
+meta def enterLoop (parts : Array Syntax) : FnM Unit := do
+  let xs := parts.flatMap assignedVars
+  let vars ← xs.filterMapM lookup?
+  forget (vars.toList.flatMap fun v => [v.c, "*" ++ v.c])
+  if parts.any (containsKind ``eCall []) then forgetShared
+
+/-- Whether `s` writes nothing but its function's own variables, and makes no call that does. -/
+meta partial def pureS (statics : Std.HashSet String) (s : S) : Bool :=
+  let own (x : String) := !statics.contains x && !x.startsWith "*"
+  match s with
+  | .skip | .decl .. | .declArr .. | .brk | .cont | .ret _ => true
+  | .assign x _ => own x
+  | .store _ a _ _ _ => own a
+  | .call .. => false
+  | .seq a b | .ite _ a b => pureS statics a && pureS statics b
+  | .while _ b | .doWhile b _ => pureS statics b
+  | .for i _ st b => pureS statics i && st.all (pureS statics) && pureS statics b
+  | .switch _ cs d => cs.all (pureS statics ·.2) && d.all (pureS statics)
+
+/-- Whether `e` is `x | c` for a constant `c` that keeps it from being 0. -/
+meta def setsBit : E → Bool
+  | .bin .or _ a b => a.const?.any (· != 0) || b.const?.any (· != 0)
+  | _ => false
+
+meta def arith (s : Syntax) (op : CAst.Op) (a b : Typed) : FnM Typed := do
+  if a.t.isPtr || b.t.isPtr then refuse s "arithmetic on a pointer"
+  if a.t == .bool || b.t == .bool then refuse s "arithmetic on a `bool`"
+  let (a, b) := (promote a, promote b)
+  let facts := (← get).facts
+  if op matches .shl | .shr then
+    let (l, h) := rangeOf facts b.e
+    if l ≥ 0 && h < a.t.bits then return ⟨.bin op a.t a.e b.e, a.t⟩
+    -- The core takes the count modulo the width.
+    if let .lit t v _ := b.e then
+      return ⟨.bin op a.t a.e (.lit t (v % a.t.bits)), a.t⟩
+    return ⟨.bin op a.t a.e (.bin .and b.t b.e (.lit b.t (a.t.bits - 1))), a.t⟩
+  let t := commonTy a.t b.t
+  let (a, b) := (conv a t, conv b t)
+  if op matches .div | .mod then
+    let (l, h) := rangeOf facts b
+    let zero := E.cmp .eq t b (.lit t 0)
+    -- The least value divided by -1 overflows, which traps even with `-fwrapv`.
+    let overflow := t.signed && l ≤ -1 && h ≥ -1 && (rangeOf facts a).1 == t.min
+    let mut e := E.bin op t a b
+    if overflow then
+      e := .cond t (.cmp .eq t b (.lit t (-1))) (if op == .div then .neg t a else .lit t 0) e
+    -- The core divides by zero to 0, with the dividend as the remainder.
+    if l ≤ 0 && h ≥ 0 && !setsBit b then
+      e := .cond t zero (if op == .div then .lit t 0 else a) e
+    return ⟨e, t⟩
+  return ⟨.bin op t a b, t⟩
+
+mutual
+
+/-- `x` as a condition. -/
+meta partial def transCondE (s : Syntax) : FnM E := do
+  let x ← transE s
+  if x.t == .bool then return x.e
+  return .cmp .ne x.t x.e (.lit x.t 0)
+
+/-- The index `i` into an array of `n`, in a type that holds it, and the test it needs, if any. -/
+meta partial def transIndex (s : Syntax) (n : Nat) : FnM (E × Option E) := do
+  let i := promote (← transE s)
+  if i.t.isPtr || i.t == .bool then refuse s "not an index"
+  let (l, h) := rangeOf (← get).facts i.e
+  -- A negative index is 0 in the core.
+  let (i, l) : Typed × Int := if l ≥ 0 then (i, l) else
+    (⟨.cond i.t (.cmp .lt i.t i.e (.lit i.t 0)) (.lit i.t 0) i.e, i.t⟩, 0)
+  if l ≥ 0 && h < n then return (i.e, none)
+  return (i.e, some (.cmp .lt i.t i.e (.lit i.t n)))
+
+/-- The array `s` names. -/
+meta partial def arrayOf (s : Syntax) : FnM (Var × Nat) := do
+  let s := unparen s
+  unless s.isOfKind ``eVar && s[0].getId.isAtomic do refuse s "only an array variable can be indexed"
+  let some v ← lookup? s[0].getId | refuse s "unknown array"
+  let .array n := v.kind | refuse s "its length is not known in C, so it cannot be checked"
+  return (v, n)
+
+/-- A callee's arguments. -/
+meta partial def transArgs (s : Syntax) (f : Callee) (args : Array Syntax) : FnM (List CAst.Arg) := do
+  unless args.size == f.params.size do refuse s "the wrong number of arguments"
+  let mut out := #[]
+  for (a, (t, isOut)) in args.zip f.params do
+    let a := unparen a
+    if !isOut then
+      out := out.push (.val (conv (← transE a) t))
+      continue
+    if a.isOfKind ``eAddr && (unparen a[1]).isOfKind ``eVar then
+      let x := (unparen a[1])[0].getId
+      let some v ← lookup? x | refuse a "unknown variable"
+      unless v.kind == .scalar && v.t == t do refuse a "not a pointer to a variable of that type"
+      out := out.push (.ref v.c)
+    else if a.isOfKind ``eVar then
+      let some v ← lookup? a[0].getId | refuse a "unknown variable"
+      unless v.kind == .out && v.t == t do refuse a "not a pointer to a variable of that type"
+      out := out.push (.ref ("*" ++ v.c))
+    else refuse a "only a variable's address can be passed"
+  return out.toList
+
+/-- The call `s`. One with effects becomes a statement before the expression, its result going to
+`dest`, or a new variable; this gives the result, `none` for `void` or where `dest` took it. -/
+meta partial def transCall (s : Syntax) (dest : Option (Ty → Option CAst.Dest) := none) :
+    FnM (Option Typed) := do
+  let f ← calleeOf s s[0].getId
+  let args := s[2].getSepArgs
+  if f.pure then
+    let args ← transArgs s f args
+    let es ← args.mapM fun
+      | .val e => pure e
+      | .ref _ => refuse s "unreachable"
+    let some (t, _) := f.ret | return none
+    return some ⟨.call t f.c es, t⟩
+  let hoist := (← get).hoist
+  let args ← transArgs s f args
+  unless hoist do
+    refuse s "a call that writes something is not supported under `&&`, `||` or `?:`, or in the \
+      condition or step of a `for` or `do`: make it a statement of its own"
+  let d? := match dest, f.ret with
+    | some d, some (t, _) => d t
+    | _, _ => none
+  let (d?, r) ← match d?, f.ret with
+    | some d, _ => pure (some d, none)
+    | none, none => pure (none, none)
+    | none, some (t, c) =>
+      let x ← declareName s "ret"
+      pure (some (.decl c x), some (⟨.var t x, t⟩ : Typed))
+  modify fun st => { st with pre := st.pre.push (.call d? f.c args) }
+  forgetShared
+  forget (args.filterMap fun | .ref x => some x | _ => none)
+  return r
+
+meta partial def transE (s : Syntax) : FnM Typed := do
+  if s.isOfKind choiceKind then return ← transE (← resolve s)
+  match s.getKind with
+  | ``eParen => transE s[1]
+  | ``eVar =>
+    let x := s[0].getId
+    if x == `NULL then return ⟨.lit (.ptr "void") 0, .ptr "void"⟩
+    if x == `true then return ⟨.lit .bool 1, .bool⟩
+    if x == `false then return ⟨.lit .bool 0, .bool⟩
+    if let some v ← lookup? x then
+      match v.kind with
+      | .scalar => return ⟨.var v.t v.c, v.t⟩
+      | .array _ => refuse s "an array can only be indexed"
+      | .out => refuse s "a pointer parameter can only be read and written through, as `*p`"
+    if let some root := x.components.head? then
+      if !x.isAtomic && (← lookup? root).isSome then refuse s "structs are not supported yet"
+    transGlobal s x
+  | ``eNum =>
+    let n := s[0].isNatLit?.getD 0
+    let text := numText s[0]
+    let hex := text.startsWith "0x" || text.startsWith "0X"
+    let leaf := s[0]
+    let t ← match litTy leaf with
+      | .ok t => pure ((tyOfName? t.name).getD .i32)
+      | .error msg => refuse s msg
+    return ⟨.lit t n hex, t⟩
+  | ``eSuffixed =>
+    let t ← match s[1].getId.toString.toLower with
+      | "u" => pure .u32
+      | "l" | "ll" => pure .i64
+      | "ul" | "lu" | "ull" | "llu" => pure .u64
+      | _ => refuse s "floating-point values are not supported"
+    let some n := s[0].isNatLit? | refuse s "floating-point values are not supported"
+    let text := numText s[0]
+    return ⟨.lit t (t.wrap n) (text.startsWith "0x" || text.startsWith "0X"), t⟩
+  | ``eSci => refuse s "floating-point values are not supported"
+  | ``eChar => return ⟨.lit .i32 (← liftMacroM (charLitValue s[0])), .i32⟩
+  | ``eNeg =>
+    let x ← transE s[1]
+    if x.t == .bool || x.t.isPtr then refuse s "not a number"
+    let x := promote x
+    if let .lit t v hex := x.e then return ⟨.lit t (t.wrap (-v)) hex, t⟩
+    return ⟨.neg x.t x.e, x.t⟩
+  | ``eCompl =>
+    let x ← transE s[1]
+    if x.t == .bool || x.t.isPtr then refuse s "not an integer"
+    let x := promote x
+    return ⟨.compl x.t x.e, x.t⟩
+  | ``eNot =>
+    let c ← transCondE s[1]
+    return ⟨match c with
+      | .cmp .eq t a b => .cmp .ne t a b
+      | .cmp .ne t a b => .cmp .eq t a b
+      | c => .not c, .bool⟩
+  | ``eDeref =>
+    let p := unparen s[1]
+    unless p.isOfKind ``eVar do refuse s "only a pointer parameter can be dereferenced"
+    let some v ← lookup? p[0].getId | refuse s "unknown pointer"
+    unless v.kind == .out do refuse s "only a pointer parameter to a scalar can be dereferenced"
+    return ⟨.var v.t ("*" ++ v.c), v.t⟩
+  | ``eIndex =>
+    let (v, n) ← arrayOf s[0]
+    let (i, test?) ← transIndex s[2] n
+    let e := E.index v.t v.c n i
+    match test? with
+    | none => return ⟨e, v.t⟩
+    -- Out of bounds the core reads zero.
+    | some c => return ⟨.cond v.t c e (.lit v.t 0), v.t⟩
+  | ``eCast =>
+    -- `(x) - y` and the like, for a variable `x`, parse as casts.
+    let name? := if s[1].isOfKind ``tyName && (scalarName? ⟨s[1]⟩).isNone then some s[1][0].getId
+      else none
+    if let some x := name? then
+      if (← lookup? x).isSome then
+        if s[3].isOfKind ``eNeg then
+          return ← arith s .sub (← transE (Syntax.node .none ``eVar #[s[1][0]])) (← transE s[3][1])
+        refuse s "ambiguous with a cast: write it without the parentheses"
+    let (t, _) ← valueTy s[1] 0
+    let x ← transE s[3]
+    if t.isPtr then refuse s "unreachable"
+    return ⟨conv x t, t⟩
+  | ``ePtrCast =>
+    let (t, _) ← valueTy s[2] 1
+    let x ← transE s[5]
+    if x.t == .ptr "void" then return ⟨.lit t 0, t⟩
+    return ⟨if x.t == t then x.e else .cast t .u64 (conv x .u64), t⟩
+  | ``eSizeof =>
+    if s[3].getNumArgs > 0 then return ⟨.named "sizeof(void *)" .size 8, .size⟩
+    let (t, c) ← valueTy s[2] 0
+    return ⟨.named s!"sizeof({c})" .size (if t == .bool then 1 else t.bits / 8), .size⟩
+  | ``eCond =>
+    let c ← transCondE s[0]
+    let facts := (← get).facts
+    modify fun st => { st with facts := assume facts c true }
+    let a ← unhoisted (transE s[2])
+    modify fun st => { st with facts := assume facts c false }
+    let b ← unhoisted (transE s[4])
+    modify fun st => { st with facts }
+    if a.t == .bool && b.t == .bool then return ⟨.cond .bool c a.e b.e, .bool⟩
+    if a.t.isPtr || b.t.isPtr then
+      let t := if a.t == .ptr "void" then b.t else a.t
+      return ⟨.cond t c (asPtr a t) (asPtr b t), t⟩
+    if a.t == .bool || b.t == .bool then refuse s "its arms have different types"
+    let (a, b) := (promote a, promote b)
+    let t := commonTy a.t b.t
+    return ⟨.cond t c (conv a t) (conv b t), t⟩
+  | ``eCall =>
+    match ← transCall s with
+    | some x => return x
+    | none => refuse s "its result is `void`"
+  | ``eMember | ``eArrow | ``eBraceInit | ``eBraceList | ``eCompound =>
+    refuse s "structs are not supported yet"
+  | ``eStr => refuse s "strings are not supported yet"
+  | _ =>
+    let some op := binaryOp? ⟨s⟩ | refuse s "this expression is not supported"
+    if op == "&&" || op == "||" then
+      let a ← transCondE s[0]
+      let facts := (← get).facts
+      modify fun st => { st with facts := assume facts a (op == "&&") }
+      let b ← unhoisted (transCondE s[2])
+      modify fun st => { st with facts }
+      return ⟨if op == "&&" then .land a b else .lor a b, .bool⟩
+    let a ← transE s[0]
+    let b ← transE s[2]
+    let cmp? : Option CAst.Cmp := match op with
+      | "<" => some .lt | "<=" => some .le | ">" => some .gt | ">=" => some .ge
+      | "==" => some .eq | "!=" => some .ne | _ => none
+    if let some c := cmp? then
+      if a.t.isPtr || b.t.isPtr then
+        let t := if a.t == .ptr "void" then b.t else a.t
+        return ⟨.cmp c t (asPtr a t) (asPtr b t), .bool⟩
+      if a.t == .bool && b.t == .bool then return ⟨.cmp c .bool a.e b.e, .bool⟩
+      if a.t == .bool || b.t == .bool then refuse s "comparing a `bool` with a number"
+      let (a, b) := (promote a, promote b)
+      let t := commonTy a.t b.t
+      return ⟨.cmp c t (conv a t) (conv b t), .bool⟩
+    let op : CAst.Op ← match op with
+      | "+" => pure .add | "-" => pure .sub | "*" => pure .mul | "/" => pure .div
+      | "%" => pure .mod | "<<" => pure .shl | ">>" => pure .shr | "&" => pure .and
+      | "^" => pure .xor | "|" => pure .or
+      | _ => refuse s "this operator is not supported"
+    arith s op a b
+
+/-- The alternative of an ambiguous parse that C's declarations choose: `(x) - y` is a cast if `x`
+is not a variable. -/
+meta partial def resolve (s : Syntax) : FnM Syntax := do
+  -- `sizeof(T)` also parses as a call.
+  if let some e := sizeofType? s then return e
+  let alts := s.getArgs
+  let some c := alts.find? (·.isOfKind ``eCast) | refuse s "ambiguous"
+  let isVar ← if c[1].isOfKind ``tyName && (scalarName? ⟨c[1]⟩).isNone then
+      (·.isSome) <$> lookup? c[1][0].getId
+    else pure false
+  if !isVar then return c
+  let some e := alts.find? (!·.isOfKind ``eCast) | refuse s "ambiguous"
+  return e
+
+/-- The function `g` names where it is called, translated if it is not an `extern`. -/
+meta partial def calleeOf (s : Syntax) (g : Name) : FnM Callee := do
+  let src := (← get).src
+  let st := sourceExt.getState (← getEnv)
+  let find (kind : String) (ns : Name) : Option CSource :=
+    let p (e : CSource) := e.name == ns ++ g && e.kind == kind
+    (st.2.find? p) <|> st.1.findSome? (·.find? p)
+  let rec scopes (n : Name) : List Name := match n with
+    | .str p _ => n :: scopes p
+    | _ => [.anonymous]
+  let nss := scopes src.ns ++ src.opens.filterMap fun
+    | .simple n _ => some n
+    | _ => none
+  for ns in nss do
+    -- An export with an implementation is that, as C would call it.
+    if let some e := find "implements" ns <|> find "function" ns then
+      let key := (e.mod, e.name)
+      if let some c := (← getThe PrintState).callees[key]? then return c
+      if (← getThe PrintState).open_.contains key then
+        refuse s "functions calling each other are not supported yet"
+      return ← transFn e
+  let some proto ← inScope src (recordOf? (mkIdent g) `cExtern) |
+    refuse s "only functions written in C, implementations and `extern`s can be called"
+  let .ok d := Parser.runParserCategory (← getEnv) `cdecl proto |
+    refuse s "its prototype cannot be read"
+  let d := normalizeNames d
+  let (ret, params) ← signature d
+  let c := g.getString!
+  modifyThe PrintState fun st =>
+    if st.externs.any (·.2.1 == proto) then st
+    else { st with externs := st.externs.push (c, proto, ret, params) }
+  return { c, ret, params := params.map fun v => (v.t, v.kind == .out), pure := false }
+
+/-- The result and parameters of the function `d`, each parameter named as in C. -/
+meta partial def signature (d : Syntax) : FnM (Option (Ty × String) × Array Var) := do
+  let ret ← transTy d[2] d[3].getNumArgs
+  let mut out := #[]
+  for p in d[6].getSepArgs do
+    if isVoidParam p then continue
+    let stars := p[2].getNumArgs
+    let x := (optional? p[3]).map (·.getId.toString) |>.getD ""
+    if p[3].getNumArgs > 0 && p[3][1].getNumArgs > 0 then
+      refuse p "an array parameter's length is not known in C, so its indexes cannot be checked"
+    let isConst := (optional? p[0]).isSome
+    -- `T *p` is a handle for an incomplete `T`, and otherwise a pointer to a `T`.
+    let scalar := (scalarName? ⟨p[1]⟩).isSome
+    let value? ← if stars == 0 || (stars == 1 && !scalar) then
+        try some <$> valueTy p[1] stars catch ex =>
+          if stars == 0 then throw ex else pure none
+      else pure none
+    match value? with
+    | some (t, _) => out := out.push { c := x, t, kind := .scalar }
+    | none =>
+      let (t, _) ← valueTy p[1] (stars - 1)
+      out := out.push { c := x, t, kind := .out, isConst }
+  return (ret, out)
+
+meta partial def transBlock (s : Syntax) : FnM S := innerScope (seqOf <$> transStmtM s)
+
+/-- The value `s`, stored as a `t`; a call may store it itself, through `dest`. -/
+meta partial def storing (s : Syntax) (t : Ty) (dest : CAst.Dest) : FnM (Array S × Option E) := do
+  let s := unparen s
+  let (pre, e?) ← hoisting do
+    if s.isOfKind ``eCall then
+      let r ← transCall s (some fun t' => if t' == t then some dest else none)
+      return r.map (conv · t)
+    let x ← transE s
+    return some (if t.isPtr then asPtr x t else conv x t)
+  if let some e := e? then checkOrder s pre [e]
+  return (pre, e?)
+
+meta partial def transAssignS (s : Syntax) : FnM (Array S) := do
+  unless s.isOfKind ``assign || s.isOfKind ``compoundAssign do
+    refuse s "this statement is not supported"
+  let lv := unparen s[0]
+  let op? ← match compound? s with
+    | some o => match opOf? o with
+      | some op => pure (some op)
+      | none => refuse s "this operator is not supported"
+    | none => pure none
+  if lv.isOfKind ``eIndex then
+    let (v, n) ← arrayOf lv[0]
+    if v.isConst then refuse s "it is `const`"
+    let (pre, (i, test?, e)) ← hoisting do
+      let (i, test?) ← transIndex lv[2] n
+      let e ← match op? with
+        | none => do
+          let x ← transE s[2]
+          pure (if v.t.isPtr then asPtr x v.t else conv x v.t)
+        | some op => do
+          pure (conv (← arith s op ⟨.index v.t v.c n i, v.t⟩ (← transE s[2])) v.t)
+      return (i, test?, e)
+    checkOrder s pre [i, e]
+    let st := S.store v.t v.c n i e
+    -- Out of bounds the core writes nothing.
+    return pre.push (match test? with
+      | some c => .ite c st .skip
+      | none => st)
+  let (x, t, isConst) ← do
+    if lv.isOfKind ``eVar then
+      let some v ← lookup? lv[0].getId | refuse lv "only variables, elements and `*p` can be assigned"
+      unless v.kind == .scalar do refuse lv "only variables, elements and `*p` can be assigned"
+      pure (v.c, v.t, v.isConst)
+    else if lv.isOfKind ``eDeref then
+      let p := unparen lv[1]
+      let v? ← if p.isOfKind ``eVar then lookup? p[0].getId else pure none
+      let some v := v? | refuse lv "only a pointer parameter can be written through"
+      unless v.kind == .out do refuse lv "only a pointer parameter can be written through"
+      pure ("*" ++ v.c, v.t, v.isConst)
+    else refuse lv "only variables, elements and `*p` can be assigned"
+  if isConst then refuse s "it is `const`"
+  let (pre, e?) ← match op? with
+    | none => storing s[2] t (.var x)
+    | some op => do
+      let (pre, e) ← hoisting do
+        return conv (← arith s op ⟨.var t x, t⟩ (← transE s[2])) t
+      checkOrder s pre [e]
+      pure (pre, some e)
+  learn x t e?
+  return match e? with
+    | some e => pre.push (.assign x e)
+    | none => pre
+
+/-- The constant the syntax `s` is. -/
+meta partial def constOf (s : Syntax) : FnM Int := do
+  let some v := (← transE s).e.const? | refuse s "not a constant"
+  return v
+
+meta partial def transDecls (d : Syntax) : FnM (Array S) := do
+  let isConst := (optional? d[0]).isSome
+  let mut out := #[]
+  for decl in d[2].getSepArgs do
+    let x := decl[1].getId
+    let (t, c) ← valueTy d[1] decl[0].getNumArgs
+    let init := (if decl[3].getNumArgs == 2 then some decl[3][1] else none).map (·[0])
+    let brace := init.filter fun i => i.getNumArgs == 3 && i[0].isToken "{"
+    let isArray := decl[2].getNumArgs > 0
+    if isArray then
+      let (n, es) ← arrayDecl decl t
+      let y ← declareName decl x.toString
+      modify fun st => { st with vars := st.vars.insert x { c := y, t, kind := .array n, isConst } }
+      out := out.push (.declArr c y n es)
+      continue
+    if brace.isSome then refuse decl "a braced initializer is supported only for an array"
+    -- The initializer is in the scope before the variable, where `int x = x;` reads the outer one.
+    let y ← declareName decl x.toString
+    match init with
+    | some i =>
+      let (pre, e?) ← storing i t (.decl c y)
+      out := out ++ pre
+      if let some e := e? then out := out.push (.decl c y e)
+      learn y t e?
+    -- An uninitialized variable reads as zero in the core.
+    | none =>
+      out := out.push (.decl c y (.lit t 0))
+      learn y t (some (.lit t 0))
+    modify fun st => { st with vars := st.vars.insert x { c := y, t, kind := .scalar, isConst } }
+  return out
+
+/-- The length and the elements given of the array that `decl` declares, of `t`s. -/
+meta partial def arrayDecl (decl : Syntax) (t : Ty) : FnM (Nat × List E) := do
+  let init := (if decl[3].getNumArgs == 2 then some decl[3][1] else none).map (·[0])
+  let es ← match init with
+    | none => pure #[]
+    | some i =>
+      unless i.getNumArgs == 3 && i[0].isToken "{" do
+        refuse decl "an array is initialized with a list of elements"
+      let (pre, es) ← hoisting <| i[1].getSepArgs.mapM fun a => do
+        if a.isOfKind ``cfieldInit then refuse a "structs are not supported yet"
+        let x ← transE a
+        return if t.isPtr then asPtr x t else conv x t
+      unless pre.isEmpty do refuse decl "a call that writes something in an initializer"
+      pure es
+  let size := optional? decl[2][1]
+  let n ← match size with
+    | some n => do
+      let v ← constOf n
+      if v ≤ 0 then refuse decl "an array needs a length"
+      pure v.toNat
+    | none => pure es.size
+  if n == 0 then refuse decl "an array needs a length"
+  if es.size > n then refuse decl "more elements than the array holds"
+  return (n, es.toList)
+
+/-- The statement `s`, and whether what follows it is never reached. -/
+meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
+  if s.isOfKind choiceKind then
+    if let some d := s.getArgs.find? (·.isOfKind ``sDecl) then return ← transStmtM d
+    refuse s "ambiguous"
+  match s.getKind with
+  | ``sBlock =>
+    -- A bare block's statements join those around it, its variables renamed where they must be.
+    let vars := (← get).vars
+    let mut out := #[]
+    for t in s[0][1].getArgs do
+      out := out ++ (← transStmtM t)
+    modify fun st => { st with vars }
+    return out
+  | ``sDecl => transDecls s[0]
+  | ``sSimple => transAssignS s[0]
+  | ``sExpr =>
+    let e := unparen s[0]
+    if e.isOfKind ``eCall then
+      let (pre, r) ← hoisting (transCall e (some fun _ => none))
+      -- A result nobody uses is not stored.
+      match pre.back?, r with
+      | some (.call (some (.decl ..)) f args), some _ => return pre.pop.push (.call none f args)
+      | _, some x => if let .call _ f args := x.e then
+          return pre.push (.call none f (args.map .val))
+      | _, _ => pure ()
+      return pre
+    let (pre, _) ← hoisting (transE e)
+    return pre
+  | ``sBreak => return #[.brk]
+  | ``sContinue => return #[.cont]
+  | ``sReturn =>
+    match optional? s[1], (← get).ret with
+    | none, _ => return #[.ret none]
+    | some e, some (t, _) =>
+      let (pre, e?) ← storing e t .ret
+      return match e? with
+        | some e => pre.push (.ret (some e))
+        | none => pre
+    | some e, none => refuse e "a `void` function returns no value"
+  | ``sIf =>
+    let (pre, c) ← hoisting (transCondE s[2])
+    checkOrder s[2] pre [c]
+    let facts := (← get).facts
+    modify fun st => { st with facts := assume facts c true }
+    let a ← transBlock s[4]
+    let fa := (← get).facts
+    modify fun st => { st with facts := assume facts c false }
+    let b ← match optional? s[5] with
+      | some _ => transBlock s[5][1]
+      | none => pure .skip
+    let fb := (← get).facts
+    modify fun st => { st with
+      facts := if a.exits then fb else if b.exits then fa else joinFacts fa fb }
+    return pre.push (.ite c a b)
+  | ``sWhile =>
+    enterLoop #[s[2], s[4]]
+    let top := (← get).facts
+    let (pre, c) ← hoisting (transCondE s[2])
+    checkOrder s[2] pre [c]
+    modify fun st => { st with facts := assume st.facts c true }
+    let body ← transBlock s[4]
+    modify fun st => { st with facts := top }
+    if pre.isEmpty then return #[.while c body]
+    -- The calls in the condition are made at the top of each iteration.
+    return #[.while (.lit .bool 1) (seqOf (pre ++ #[.ite (.not c) .brk .skip, body]))]
+  | ``sDoWhile =>
+    enterLoop #[s[1], s[4]]
+    let top := (← get).facts
+    let body ← transBlock s[1]
+    modify fun st => { st with facts := top }
+    let c ← unhoisted (transCondE s[4])
+    return #[.doWhile body c]
+  | ``sFor => innerScope do
+    let mut out := #[]
+    let mut init := S.skip
+    if let some i := optional? s[2] then
+      let i := i[0]
+      let ss ← if i.isOfKind ``cvardecl then transDecls i
+        else i.getSepArgs.foldlM (fun acc a => (acc ++ ·) <$> transAssignS a) #[]
+      -- C's `for` has one declaration; the others go before it.
+      if ss.size == 1 && (ss[0]! matches .decl .. | .assign ..) then init := ss[0]!
+      else out := ss
+    let steps := s[6].getSepArgs
+    let start := (← get).facts
+    enterLoop (#[s[4], s[8]] ++ steps)
+    if let some (v, lit) := forLowerBound? (optional? s[2]) (optional? s[4]) steps s[8] then
+      if let some v ← lookup? v.getId then
+        let (_, h) := tyRange v.t
+        let lo : Int := lit.isNatLit?.getD 0
+        modify fun st => { st with facts := st.facts.insert v.c (lo, h) }
+    let _ := start
+    let top := (← get).facts
+    let c ← match optional? s[4] with
+      | some c => unhoisted (transCondE c)
+      | none => pure (.lit .bool 1)
+    modify fun st => { st with facts := assume st.facts c true }
+    let body ← transBlock s[8]
+    modify fun st => { st with facts := top }
+    let stepS ← unhoisted <| steps.mapM fun a => do
+      let ss ← transAssignS a
+      let #[x] := ss | refuse a "this step of a `for` is not supported"
+      unless x matches .assign .. | .store .. do
+        refuse a "a step of a `for` that writes an element must have its index in bounds"
+      return x
+    modify fun st => { st with facts := top }
+    return out.push (.for init c stepS.toList body)
+  | ``sSwitch => transSwitchS s
+  | _ => refuse s "this statement is not supported"
+
+meta partial def transSwitchS (s : Syntax) : FnM (Array S) := do
+  let (pre, e) ← hoisting (return promote (← transE s[2]))
+  if e.t == .bool || e.t.isPtr then refuse s[2] "a `switch` is on an integer"
+  checkOrder s[2] pre [e.e]
+  let facts := (← get).facts
+  let mut labels : Array E := #[]
+  let mut isDefault := false
+  let mut cases := #[]
+  let mut default? := none
+  let mut after : Option Facts := none
+  let mut seen : Array Int := #[]
+  for c in s[5].getArgs do
+    let label := if c[0].getNumArgs == 1 then c[0][0] else c[0]
+    if label.getNumArgs == 2 then
+      let l := conv (← transE label[1]) e.t
+      let some v := l.const? | refuse label "not a constant"
+      if seen.contains v then refuse label "this case is already taken"
+      seen := seen.push v
+      labels := labels.push l
+    else isDefault := true
+    let stmts := c[2].getArgs.map (·[0])
+    if stmts.isEmpty then continue
+    let stmts := if stmts.back!.isOfKind ``sBreak then stmts.pop else stmts
+    modify fun st => { st with facts }
+    let body ← innerScope do
+      let mut out := #[]
+      for t in stmts do out := out ++ (← transStmtM t)
+      return seqOf out
+    unless body.exits do
+      let f := (← get).facts
+      after := some (match after with
+        | some g => joinFacts f g
+        | none => f)
+    if isDefault then default? := some body else cases := cases.push (labels.toList, body)
+    labels := #[]
+    isDefault := false
+  let end_ := match after, default? with
+    | some f, some _ => f
+    | some f, none => joinFacts f facts
+    | none, _ => facts
+  modify fun st => { st with facts := end_ }
+  return pre.push (.switch e.e cases.toList default?)
+
+/-- Translates the function `src`, adding it to those printed. -/
+meta partial def transFn (src : CSource) : PrintM Callee := do
+  let key := (src.mod, src.name)
+  let d := src.stx
+  let c := src.name.getString!
+  modify fun st => { st with open_ := st.open_.push key }
+  let go : FnM Callee := do
+    if reservedWords.contains c then refuse d[4] s!"`{c}` is a word of C or its headers: rename it"
+    let ps := d[6].getSepArgs
+    for t in #[d[2]] ++ ps.map (·[1]) do
+      if t.isOfKind ``tyName && t[0].getId == `char then
+        refuse t "`char` is unsigned on some targets and in the kernel: write `int8_t` or `uint8_t`"
+    let (ret, params) ← signature d
+    let mut vars : Std.HashMap Name Var := {}
+    for v in params do
+      let _ ← declareName d[4] v.c
+      vars := vars.insert (.mkSimple v.c) v
+    modify fun st => { st with ret, vars }
+    -- A call of itself writes at least what its own pointers and static variables say; its
+    -- callers learn more once it is translated.
+    let callee : Callee := { c, ret, params := params.map fun v => (v.t, v.kind == .out), pure := false }
+    modifyThe PrintState fun st => { st with callees := st.callees.insert key callee }
+    let mut out := #[]
+    for t in d[8][1].getArgs do out := out ++ (← transStmtM t)
+    let body := seqOf out
+    let statics ← staticNames
+    let callee := { callee with pure := pureS statics body && params.all (·.kind != .out) }
+    let sig := (abiSignature d[2] d[3].getNumArgs d[4] ps).dropEnd 1 |>.toString
+    let fn : Fn := { name := c, sig, static := src.kind != "implements", body }
+    if (← getThe PrintState).fns.any (·.name == c) then
+      refuse d[4] s!"two functions are named `{c}`"
+    modifyThe PrintState fun st => { st with
+      callees := st.callees.insert key callee, fns := st.fns.push fn }
+    return callee
+  let r ← go.run' { src }
+  modify fun st => { st with open_ := st.open_.pop }
+  return r
+
+end
+
+/-! ### Files -/
+
+/-- The static variables of the module printed: their declarations, and how its functions see
+them. -/
+meta def addStatics : PrintM Unit := do
+  let (imported, new) := sourceExt.getState (← getEnv)
+  let mod := (← get).mod
+  for src in imported.push new |>.flatMap id do
+    unless src.kind == "static" && src.mod == mod do continue
+    let d := src.stx
+    let decl := d[2].getSepArgs[0]!
+    let x := decl[1].getId
+    let go : FnM (Var × String) := do
+      if reservedWords.contains x.toString then
+        refuse decl s!"`{x}` is a word of C or its headers: rename it"
+      let (t, c) ← valueTy d[1] decl[0].getNumArgs
+      let head := "static " ++ CAst.declText c x.toString
+      let value (e : E) : FnM Int := do
+        let some v := e.const? | refuse decl "its initial value is not a constant"
+        return v
+      if decl[2].getNumArgs > 0 then
+        let (n, es) ← arrayDecl decl t
+        let vs ← es.mapM value
+        let init := if vs.all (· == 0) then "" else
+          s!" = \{{", ".intercalate (vs.map fun v => E.stored (.lit t v))}}"
+        return ({ c := x.toString, t, kind := .array n, static := true }, s!"{head}[{n}]{init};")
+      let init := if decl[3].getNumArgs == 2 then some decl[3][1][0] else none
+      let v ← match init with
+        | none => pure 0
+        | some i => do
+          let e ← transE i
+          value (if t.isPtr then asPtr e t else conv e t)
+      let init := if v == 0 then "" else " = " ++ E.stored (.lit t v)
+      return ({ c := x.toString, t, kind := .scalar, static := true }, s!"{head}{init};")
+    -- A static variable that cannot be printed matters only to the functions using it, which
+    -- then do not find it.
+    let saved ← get
+    match ← (try some <$> go.run' { src } catch _ => pure none) with
+    | some (v, text) =>
+      modify fun st => { st with
+        statics := st.statics.insert (.mkSimple x.toString) v, staticDecls := st.staticDecls.push text }
+    | none => set saved
+
+/-- Checks that no macro of the file's constants renames something else in it. -/
+meta def checkNames : PrintM Unit := do
+  let st ← get
+  for (_, c, _) in st.consts do
+    if st.locals.contains c || st.statics.fold (fun b _ v => b || v.c == c) false ||
+        st.fns.any (·.name == c) then
+      throwError "cannot print as C: the constant `{c}` is a macro in C, and a variable or function \
+        has the same name: rename one"
+  for (_, v) in st.statics.toList do
+    if st.locals.contains v.c || st.fns.any (·.name == v.c) then
+      throwError "cannot print as C: the static variable `{v.c}` shares its name with a variable or \
+        function: rename one"
+
+/-- The includes of a printed file, which a kernel module has under other names. -/
+meta def printedIncludes : String := "#ifdef __KERNEL__
+#include <linux/types.h>
+#else
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#endif
+"
+
+/-- The parts of a printed file: what precedes its static variables, and the rest. -/
+meta def printedParts (header? : Option String) (exports : Array Name) :
+    PrintM (Array String × Array String) := do
+  checkNames
+  let st ← get
+  let env ← getEnv
+  let (_, hs) ← (do
+    -- What the header declares, it alone does.
+    for f in exports do
+      for u in usesOf env (f ++ `cExportUses) do declareType f u
+    if header?.isSome then modify fun s => { s with decls := #[] }
+    for t in st.types do declareType (.mkSimple "c_source%") t : StateT HeaderState TermElabM Unit).run {}
+  let mut head := #[printedIncludes]
+  if let some h := header? then head := head.push s!"#include \"{h}\"\n"
+  let block (ls : Array String) := "\n".intercalate ls.toList ++ "\n"
+  unless hs.decls.isEmpty do head := head.push ("\n\n".intercalate hs.decls.toList ++ "\n")
+  let mut body := #[]
+  unless st.consts.isEmpty do
+    body := body.push (block (st.consts.map fun (_, c, v) => s!"#define {c} {v}"))
+  unless st.externs.isEmpty do body := body.push (block (st.externs.map (·.2.1)))
+  let used := st.staticDecls
+  unless used.isEmpty do body := body.push (block used)
+  if header?.isNone then
+    let protos := st.fns.filter (!·.static)
+    unless protos.isEmpty do body := body.push (block (protos.map (·.sig ++ ";")))
+  return (head, body ++ st.fns.map (·.print))
+
+/-- The implementations of the module `m`, in the order it declares them. -/
+meta def implementationsOf (ref : Syntax) (m : Name) : TermElabM (Array CSource) := do
+  let env ← getEnv
+  let es ← if m == env.mainModule then pure (sourceExt.getState env).2 else do
+    let some idx := env.getModuleIdx? m | throwErrorAt ref "`{m}` is not an imported module"
+    pure ((sourceExt.getState env).1[idx.toNat]?.getD #[])
+  return es.filter (·.kind == "implements")
+
+/-- Translates `srcs`, and what they call, as functions of the module `mod`. -/
+meta def printFns (mod : Name) (srcs : Array CSource) : PrintM Unit := do
+  modify ({ · with mod })
+  addStatics
+  for src in srcs do
+    unless (← get).callees.contains (src.mod, src.name) do discard <| transFn src
+
+end Print
+
+namespace ApiRule
+/-- `c_source% M`: a C file of the implementations in the module `M` and the functions they call,
+which needs nothing of Lean. `c_source% M "api.h"` includes the header `api.h`, which declares the
+exports and their types, instead of declaring them. `c_source% [f, g]`: the functions `f` and `g`.
+
+Compile it with `-fwrapv`, as the kernel does: signed overflow wraps in the core. -/
+scoped syntax (name := cSourceTerm) (priority := high)
+  "c_source%" (("[" ident,* "]") <|> (ident (str)?)) : term
+/-- `c_difftest% M`: a C program text that compares the functions of `c_source% M` with those of
+`c_glue% M`, which run the code Lean compiles (see `CStyle.Difftest`). -/
+scoped syntax (name := cDifftestTerm) (priority := high) "c_difftest%" ident : term
+end ApiRule
+namespace Ext.Api
+attribute [scoped term_parser high] ApiRule.cSourceTerm
+attribute [scoped term_parser high] ApiRule.cDifftestTerm
+end Ext.Api
+
+/-- `c_source%` where `CStyle.Ext.Api` is not open. -/
+syntax (name := cSourceClosed) "c_source%" (("[" ident,* "]") <|> (ident (str)?)) : term
+
+@[term_elab cSourceClosed] meta def elabCSourceClosed : TermElab := fun stx _ =>
+  throwErrorAt stx[0] "`c_source%` is the API pattern's, which needs `open CStyle.Ext.Api`"
+
+open Print
+
+meta def printedHeading : String := "// Generated by CStyle. Do not edit.
+// Compile with -fwrapv, which the kernel's -fno-strict-overflow implies: signed overflow wraps.
+"
+
+@[term_elab CStyle.ApiRule.cSourceTerm] meta def elabCSource : TermElab := fun stx _ => do
+  let arg := stx[1]
+  let (head, body) ← StateRefT'.run' (s := ({ mod := .anonymous } : PrintState)) <| withRef arg do
+    if arg[0].isToken "[" then
+      let (imported, new) := sourceExt.getState (← getEnv)
+      let srcs ← arg[1].getSepArgs.mapM fun f => do
+        let ns ← getCurrNamespace
+        let p (e : CSource) := (e.name == f.getId || e.name == ns ++ f.getId) && e.kind != "static"
+        let some e := (new.find? p) <|> imported.findSome? (·.find? p) |
+          throwErrorAt f "`{f.getId}` is not a function written in C"
+        return { e with kind := "implements" }
+      printFns (srcs[0]?.map (·.mod) |>.getD .anonymous) srcs
+      printedParts none #[]
+    else
+      let m := arg[0].getId
+      let srcs ← implementationsOf arg[0] m
+      if srcs.isEmpty then throwErrorAt arg[0] "`{m}` has no implementations (`implements`)"
+      printFns m srcs
+      printedParts (arg[1][0]?.bind (·.isStrLit?)) (srcs.map (·.name))
+  return mkStrLit (printedHeading ++ "\n" ++ "\n".intercalate (head ++ body).toList)
+
+/-! ### Differential tests -/
+
+namespace Print
+
+/-- The part of a differential test that does not depend on the functions. -/
+meta def difftestPrelude : String := "#include <stdio.h>
+#include <string.h>
+
+// Platform calls answer from `rng` and are noted in `log`, the same for both sides of a call.
+struct side { uint64_t rng, log; };
+static struct side sides[2], *side = &sides[0];
+static uint64_t master = 0x9e3779b97f4a7c15ull;
+static uint64_t seen[16];
+
+static uint64_t next_random(uint64_t *s) {
+  uint64_t x = *s += 0x9e3779b97f4a7c15ull;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+  return x ^ (x >> 31);
+}
+
+// Mostly small numbers, values seen before and the edges of types.
+static uint64_t pick(uint64_t *s) {
+  uint64_t r = next_random(s);
+  uint64_t v = r >> 8;
+  switch (r & 15) {
+  case 0: case 1: case 2: return 0;
+  case 3: case 4: case 5: case 6: return v % 5;
+  case 7: case 8: return v % 70;
+  case 9: case 10: return s == &master ? seen[v % 16] : v % 3;
+  case 11: return -(uint64_t)(v % 4) - 1;
+  case 12: return ((uint64_t)1 << (v % 64)) - (v >> 6) % 3;
+  case 13: return v & 0xffffffff;
+  default: return next_random(s);
+  }
+}
+
+__attribute__((unused)) static void note(uint64_t v) {
+  side->log = (side->log ^ v) * 0x100000001b3ull + 1;
+}
+"
+
+/-- The bits of the C expression `e` of type `t`, as a `uint64_t`. -/
+meta def toBits (t : Ty) (e : String) : String :=
+  if t.isPtr then s!"(uint64_t)(uintptr_t){e}" else s!"(uint64_t){e}"
+
+/-- A value of type `t`, spelled `c`, from the bits `e`. -/
+meta def ofBits (t : Ty) (e : String) : String :=
+  match t with
+  | .ptr _ => s!"({t.c})(uintptr_t){e}"
+  | .bool => s!"(({e}) & 1) != 0"
+  | _ => s!"({t.c}){e}"
+
+/-- The platform call `c`, whose answers are random and whose arguments are noted. -/
+meta def externStub (c proto : String) (ret : Option (Ty × String)) (params : Array Var) : String :=
+  let notes := params.map fun p =>
+    s!"  note({toBits p.t (if p.kind == .out then "*" ++ p.c else p.c)});\n"
+  let outs := params.filter (fun p => p.kind == .out && !p.isConst) |>.map fun p =>
+    s!"  *{p.c} = {ofBits p.t "pick(&side->rng)"};\n"
+  let result := match ret with
+    | some (t, _) => s!"  return {ofBits t "pick(&side->rng)"};\n"
+    | none => ""
+  let name := "\"".intercalate ["", c, ""]
+  s!"{(proto.dropEnd 1).toString} \{\n  for (const char *s = {name}; *s; s++) note((uint64_t)*s);\n\
+    {String.join notes.toList}{String.join outs.toList}{result}}\n"
+
+/-- The test of the `k`th function: one call of it on each side. -/
+meta def callTest (k : Nat) (f : Callee) : String := Id.run do
+  let mut src := s!"  case {k}: \{\n"
+  let mut args : Array String := #[]
+  for ((t, isOut), i) in f.params.zipIdx do
+    src := src ++ s!"    {CAst.declText t.c s!"a{i}"} = {ofBits t "pick(&master)"};\n"
+    if isOut then
+      src := src ++ s!"    {CAst.declText t.c s!"b{i}"}[2] = \{a{i}, a{i}};\n"
+      args := args.push s!"&b{i}[#]"
+    else args := args.push s!"a{i}"
+  let call (side : Nat) (name : String) : String :=
+    let args := ", ".intercalate (args.toList.map (·.replace "#" (toString side)))
+    let call := s!"{name}({args})"
+    s!"    side = &sides[{side}];\n    " ++
+      (if f.ret.isSome then s!"r[{side}] = {call};\n" else s!"{call};\n")
+  if let some (t, _) := f.ret then src := src ++ s!"    {CAst.declText t.c "r"}[2];\n"
+  src := src ++ call 0 f.c ++ call 1 s!"cstyle_printed_{f.c}"
+  let mut same := #["sides[0].log == sides[1].log"]
+  if f.ret.isSome then same := same.push "r[0] == r[1]"
+  for ((_, isOut), i) in f.params.zipIdx do
+    if isOut then same := same.push s!"b{i}[0] == b{i}[1]"
+  src := src ++ s!"    if ({" && ".intercalate same.toList}) \{\n"
+  let remember (t : Ty) (e : String) := s!"      seen[next_random(&master) % 16] = {toBits t e};\n"
+  if let some (t, _) := f.ret then src := src ++ remember t "r[0]"
+  for ((t, isOut), i) in f.params.zipIdx do
+    if isOut then src := src ++ remember t s!"b{i}[0]"
+  src := src ++ "      break;\n    }\n"
+  src := src ++ s!"    fprintf(stderr, \"call %u: {f.c} differs\\n\", call);\n"
+  let show_ (label : String) (t : Ty) (e : String) :=
+    s!"    fprintf(stderr, \"  {label}: %lld\\n\", (long long){toBits t e});\n"
+  for ((t, _), i) in f.params.zipIdx do
+    src := src ++ show_ s!"argument {i + 1}" t s!"a{i}"
+  for (who, j) in [("compiled by Lean", 0), ("printed as C", 1)] do
+    if let some (t, _) := f.ret then src := src ++ show_ s!"{who}, result" t s!"r[{j}]"
+    for ((t, isOut), i) in f.params.zipIdx do
+      if isOut then src := src ++ show_ s!"{who}, *argument {i + 1}" t s!"b{i}[{j}]"
+  return src ++ "    if (sides[0].log != sides[1].log)\n      \
+    fprintf(stderr, \"  the platform calls differ\\n\");\n    return 1;\n  }\n"
+
+end Print
+
+@[term_elab CStyle.ApiRule.cDifftestTerm] meta def elabCDifftest : TermElab := fun stx _ => do
+  let m := stx[1].getId
+  let src ← StateRefT'.run' (s := ({ mod := .anonymous } : PrintState)) <| withRef stx[1] do
+    let srcs ← implementationsOf stx[1] m
+    if srcs.isEmpty then throwErrorAt stx[1] "`{m}` has no implementations (`implements`)"
+    printFns m srcs
+    let (head, body) ← printedParts none #[]
+    let st ← get
+    let fs := srcs.filterMap fun e => st.callees[(e.mod, e.name)]?
+    let renames := fs.map fun f => s!"#define {f.c} cstyle_printed_{f.c}\n"
+    let undefs := fs.map fun f => s!"#undef {f.c}\n"
+    let protos := st.fns.filter (!·.static) |>.map (·.sig ++ ";\n")
+    let stubs := st.externs.map fun (c, proto, ret, params) => externStub c proto ret params
+    let cases := fs.zipIdx.map fun (f, k) => callTest k f
+    let join (xs : Array String) := String.join xs.toList
+    return printedHeading ++ s!"// The implementations in {m}, compiled by Lean and printed as C, make the \
+      same random calls.\n\n" ++ "\n".intercalate head.toList ++ "\n" ++ join renames ++ "\n" ++
+      "\n".intercalate body.toList ++ "\n" ++ join undefs ++ "\n" ++ join protos ++ "\n" ++
+      difftestPrelude ++ "\n" ++ "\n".intercalate stubs.toList ++ s!"
+// Makes `calls` random calls of both. Returns 1 at the first that differs.
+uint32_t cstyle_difftest(uint32_t calls, uint32_t seed);
+uint32_t cstyle_difftest(uint32_t calls, uint32_t seed) \{
+  master += seed;
+  for (unsigned call = 0; call < calls; call++) \{
+  sides[0].rng = sides[1].rng = next_random(&master);
+  sides[0].log = sides[1].log = 0;
+  switch (next_random(&master) % {fs.size}) \{
+{join cases}  }
+  }
+  return 0;
+}
+"
+  return mkStrLit src
+
+end CStyle
+
+end

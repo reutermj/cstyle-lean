@@ -684,6 +684,10 @@ and handles. Anything else is an error, for an export with an implementation and
 it calls. Not supported yet: an implementation or helper among functions calling each other
 through prototypes; a helper calling an export's implementation.
 
+For C that cannot link Lean's runtime, such as a kernel module, `c_source%` and the Bazel macro
+`cstyle_c_source` print an implementation as ordinary C instead: see
+[docs/printing-c.md](docs/printing-c.md).
+
 [CStyleTest/Implements.lean](CStyleTest/Implements.lean) has the examples above, and
 [CStyleTest/implements_ffi.c](CStyleTest/implements_ffi.c) calls them from C, with a driver of its
 own.

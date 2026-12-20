@@ -1,6 +1,6 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_lean//lean:defs.bzl", "lean_module", "lean_test")
-load("//:defs.bzl", "cstyle_api")
+load("//:defs.bzl", "cstyle_api", "cstyle_c_source")
 
 # The API's header, its implementation's C functions, and its checks: no `sorry` or non-standard
 # axiom, every property and witness proved, every export refined.
@@ -11,6 +11,15 @@ cstyle_api(
     spec = ":Spec",
     spec_module = "CStyleTest.TicketApi.Spec",
     implementation = ":Implementation",
+)
+
+# The implementation as C that needs no Lean, for a kernel module say.
+cstyle_c_source(
+    name = "ticket_api_c",
+    api = ":ticket_api",
+    impl = ":ticket_api_impl",
+    module = ":Implementation",
+    module_name = "CStyleTest.TicketApi.Implementation",
 )
 
 cc_library(

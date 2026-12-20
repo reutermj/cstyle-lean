@@ -48,6 +48,8 @@ lean_module(
         "//CStyle:Implements",
         "//CStyle:Refines",
         "//CStyle:Check",
+        "//CStyle:CAst",
+        "//CStyle:Print",
     ],
     visibility = ["//visibility:public"],
 )

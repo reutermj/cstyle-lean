@@ -4071,7 +4071,8 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
       out := out.push (← `(command| @[expose] private def $x := Id.run do $seq))
       let kind := if isArray then "array" else if isPointer then "pointer" else "value"
       out := out.push ⟨Syntax.node .none `CStyle.cStaticDecl #[Syntax.atom .none "cstyle_static%", x,
-        Syntax.mkStrLit kind, mkNullNode (if isConst then #[mkAtom "const"] else #[]), vd[1]]⟩
+        Syntax.mkStrLit kind, mkNullNode (if isConst then #[mkAtom "const"] else #[]), vd[1],
+        mkNullNode #[one]]⟩
     return out
   | ``dConst =>
     return #[← `(command| @[expose] public def $(⟨raw[2]⟩):ident : $(← transType ⟨raw[1]⟩) := $(← storedAs raw[4] (← transExpr ⟨raw[4]⟩)))]
@@ -4095,6 +4096,48 @@ syntax (name := cdeclCmd) cdeclChecked : command
       let inner := attrs[0]
       pure (Lean.mkNullNode #[inner.setArg 1 (Lean.mkNullNode (Lean.mkSepArray (inner[1].getSepArgs.push attr.raw) (Lean.mkAtom ",")))])
   Lean.Elab.Command.elabCommand (cmd.setArg 0 (mods.setArg 1 attrs))
+
+/-! ### Sources
+
+The C text of a function is a program of its own for `c_source%` (`CStyle.Print`), which prints it
+as C that needs no Lean. The translation to Lean does not keep it, so each function, implementation
+and static variable is recorded as it was written. -/
+
+/-- A function or static variable as written, with C names normalized. -/
+structure CSource where
+  /-- Its Lean name, without the prefix of a private one. An implementation has its export's. -/
+  name : Name
+  /-- `function`, `implements` or `static`. -/
+  kind : String
+  mod : Name
+  /-- The function as a `dFun`, or the static variable's `cvardecl`, without positions. -/
+  stx : Syntax
+  /-- Where its names are resolved. -/
+  ns : Name
+  opens : List OpenDecl
+
+meta instance : Inhabited CSource := ⟨⟨.anonymous, "", .anonymous, .missing, .anonymous, []⟩⟩
+
+/-- Every function and static variable recorded, the imported ones by module. -/
+meta initialize sourceExt :
+    Lean.SimplePersistentEnvExtension CSource (Array (Array CSource) × Array CSource) ←
+  Lean.registerSimplePersistentEnvExtension {
+    addImportedFn := fun es => (es, #[])
+    addEntryFn := fun (es, new) e => (es, new.push e) }
+
+/-- `s` without its positions, which mean nothing in another file. -/
+meta partial def withoutInfo : Syntax → Syntax
+  | .node _ k args => .node .none k (args.map withoutInfo)
+  | .atom _ v => .atom .none v
+  | .ident _ _ n _ => .ident .none n.toString.toRawSubstring n []
+  | .missing => .missing
+
+/-- Records the function or static variable `x`, written as `s`. -/
+meta def recordSource (kind : String) (x : Name) (s : Syntax) : Lean.Elab.Command.CommandElabM Unit := do
+  let ns ← Lean.getCurrNamespace
+  let entry : CSource := { name := ns ++ x.eraseMacroScopes, kind, mod := (← getEnv).mainModule,
+                           stx := withoutInfo s, ns, opens := ← Lean.getOpenDecls }
+  modifyEnv (sourceExt.addEntry · entry)
 
 /-! ### Functions calling each other
 
@@ -4273,7 +4316,7 @@ end
 
 /-- `cstyle_static% x kind const type`: `x` is a static variable of the module, of `kind` `value`,
 `array` or `pointer` (see `StaticVar`). -/
-syntax (name := cStaticDecl) "cstyle_static%" ident str (&"const")? ctype : command
+syntax (name := cStaticDecl) "cstyle_static%" ident str (&"const")? ctype (cvardecl)? : command
 meta instance : Inhabited StaticVar := ⟨⟨.anonymous, false, false, false, .missing⟩⟩
 
 /-- The module's static variables, in the order they are declared. -/
@@ -4284,6 +4327,7 @@ meta initialize staticsExt : Lean.EnvExtension (Array StaticVar) ← Lean.regist
   let v : StaticVar := ⟨stx[1].getId, kind == "array", kind == "pointer", (optional? stx[3]).isSome,
     stx[4]⟩
   modifyEnv fun env => staticsExt.modifyState env (·.push v)
+  if let some d := optional? stx[5] then recordSource "static" v.name d
 
 /-- The functions `s` calls. -/
 meta partial def calleesIn (s : Syntax) : Array Syntax :=
@@ -4396,6 +4440,8 @@ meta def staticsDefn (d : Syntax) : Lean.Elab.Command.CommandElabM (Syntax × Ar
       throw ex
   let cmds ← cmds.flatMapM fun c => do
     unless c.isOfKind ``cDefn do return #[c]
+    if (← Lean.Elab.Command.liftTermElabM (modelParamsOf c[1][4])) == 0 then
+      recordSource "function" f c[1]
     let (d, statics) ← staticsDefn c[1]
     let handles ← handleParams d
     return statics ++ (← Lean.Elab.liftMacroM (transFun d handles)).map (·.raw)

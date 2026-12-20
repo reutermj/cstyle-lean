@@ -1,0 +1,282 @@
+module
+
+public import CStyle
+
+/-! Implementations printed as C (`c_source%`), covering what the printer supports. The Bazel test
+`printed_c_difftest` makes random calls of these as Lean compiles them and as printed;
+`CStyleTest/PrintedText.lean` checks the text. Each spec is trivial: only the implementations
+matter here. -/
+
+open CStyle.Ext.Api
+
+-- The specs ignore their parameters.
+set_option linter.unusedVariables false
+
+typedef struct dev dev;
+typedef int32_t status;
+enum color { RED, GREEN = 5, BLUE };
+
+const uint32_t LEN = 8;
+const status OK = 0;
+const status FULL = -1;
+const uint8_t MASK = 0x0f;
+const bool STRICT = true;
+
+typedef struct { uint32_t unused; } model;
+
+-- The platform, which the test answers for at random. Both calls write their model: to Lean's
+-- compiler one that only reads it is a pure function, whose calls it may merge or leave out.
+extern int32_t plat_reserve<model *m>(dev *d, uint32_t *slot) {
+  m->unused += 1;
+  *slot = m->unused;
+  return 0;
+}
+extern uint32_t plat_read<model *m>(uint32_t reg) { m->unused += 1; return m->unused + reg; }
+
+static uint32_t table[8] = {1, 2, 3};
+static int16_t total = -3;
+static uint32_t next = 1;
+static uint8_t flags[300];
+static dev *last = NULL;
+
+/-! Helpers, printed `static`. -/
+
+uint32_t sum(void) {
+  uint32_t s = 0;
+  for (uint32_t i = 0; i < LEN; i += 1) s += table[i];
+  return s;
+}
+
+bool put(uint32_t i, uint32_t v, uint32_t *old) {
+  if (i >= LEN) return false;
+  *old = table[i];
+  table[i] = v;
+  total += 1;
+  return true;
+}
+
+uint64_t mix(uint64_t x) {
+  x ^= x >> 33;
+  x *= 0xff51afd7ed558ccdull;
+  return x ^ (x >> 29);
+}
+
+uint32_t fact(uint32_t n) {
+  if (n < 2) return 1;
+  return n * fact(n - 1);
+}
+
+/-! Ring: a masked counter. -/
+export uint32_t ring_next<model *m>(void) { return m->unused; }
+implements uint32_t ring_next(void) {
+  uint32_t slot = next & 63;
+  next += 1;
+  return slot;
+}
+
+/-! Arithmetic: promotion, conversions, and what C leaves undefined. -/
+export int32_t arith32<model *m>(int32_t a, int32_t b, uint32_t n) { return a; }
+implements int32_t arith32(int32_t a, int32_t b, uint32_t n) {
+  int32_t r = a / b + a % b;
+  r ^= a << n;
+  r -= (a >> n) * b;
+  r += -a & ~b | 7;
+  return r;
+}
+
+export int64_t arith64<model *m>(int64_t a, int64_t b, int32_t n) { return a; }
+implements int64_t arith64(int64_t a, int64_t b, int32_t n) {
+  int64_t q = a / b;
+  q -= a % (b | 1);
+  q ^= a << n;
+  return q * -9223372036854775807 + (a >> 70);
+}
+
+export uint32_t narrow<model *m>(uint8_t a, int8_t b, uint16_t c, int16_t d, bool e) { return a; }
+implements uint32_t narrow(uint8_t a, int8_t b, uint16_t c, int16_t d, bool e) {
+  uint8_t w = (uint8_t)(a * 2 + 1);
+  int8_t x = (int8_t)(b - 100);
+  uint16_t y = (uint16_t)(c << 3);
+  int16_t z = (int16_t)(d * d);
+  w += 200;
+  w /= 3;
+  x = (int8_t)(x >> 1);
+  y -= c;
+  z |= 'a';
+  int32_t all = (a + b) * (c - d) + (e ? w : x) + ~a;
+  all += a / b + c % a;
+  return (uint32_t)all ^ (uint32_t)(y * 3) ^ (uint32_t)z ^ (uint32_t)(a & MASK);
+}
+
+export uint64_t wide<model *m>(uint32_t a, uint64_t b, size_t c) { return b; }
+implements uint64_t wide(uint32_t a, uint64_t b, size_t c) {
+  uint64_t x = a;
+  x = x * 0xFFFFFFFF + (a + 1);
+  x += mix(b) / a;
+  x ^= b % (a & 1023);
+  return x + (c > 100 ? 1ull : 0ull) + sizeof(uint32_t);
+}
+
+/-! Grouping, which the printed text must keep. -/
+export uint32_t group<model *m>(uint32_t a, uint32_t b, uint32_t c) { return a; }
+implements uint32_t group(uint32_t a, uint32_t b, uint32_t c) {
+  uint32_t r = a - (b - c) + (a - b - c) * (a + b);
+  r ^= (a | b) & c ^ (a & (b | c));
+  r += a * (b % 7) % 5 + a * b % 5 + 100 / (b % 7 + 1) / 2 + 100 / ((b % 7 + 1) / 2 + 1);
+  r -= (a << (b & 3)) + (a << (b & 3) + 1) - (~(a + b) >> 2);
+  r += (a < b) == (b < c) ? 1 : 2;
+  r += (a < b ? b < c : a == c) ? a < c ? 3 : 4 : 5;
+  r ^= !(a < b && b < c || a == c) ? 6 : 7;
+  return r - -(a + 1);
+}
+
+/-! Arrays, with indexes in bounds, out of bounds and unknown. -/
+export uint32_t lookup<model *m>(uint32_t i, int32_t j, uint8_t k) { return i; }
+implements uint32_t lookup(uint32_t i, int32_t j, uint8_t k) {
+  uint32_t r = table[i] + table[i & 7] + table[i % LEN] * 3;
+  r += table[j];
+  if (j >= 0 && j < 8) r += table[j];
+  if (j < 0 || j > 7) r += 1; else r ^= table[j];
+  r += flags[k];
+  return i < LEN ? r + table[i] : r;
+}
+
+export void update<model *m>(uint32_t i, int32_t j, uint8_t v) {}
+implements void update(uint32_t i, int32_t j, uint8_t v) {
+  flags[i] = v;
+  flags[j] += v;
+  if (i < 299) flags[i + 1] ^= 1;
+  table[v & 7] *= i;
+  table[j] = i;
+}
+
+/-! What a condition says of a variable holds until it is written: by a call, through a pointer,
+in a loop or in a branch. -/
+uint32_t jump(uint32_t by) { next += by; return next; }
+
+export uint32_t stale<model *m>(uint32_t i, uint32_t by, uint32_t *p) { return i; }
+implements uint32_t stale(uint32_t i, uint32_t by, uint32_t *p) {
+  uint32_t r = 0;
+  next = next % 8;
+  r += table[next];
+  jump(by);
+  r += table[next];
+  if (i < 8) {
+    if (by == 3) i += by;
+    r += table[i];
+    put(by & 7, i, &i);
+    r += table[i];
+  }
+  if (*p < 8) {
+    jump(1);
+    r += table[*p];
+    *p += by;
+    r += table[*p];
+  }
+  uint32_t k = 0;
+  while (k < 12) {
+    r += table[k] * k;
+    k += 1 + (by & 3);
+  }
+  return r;
+}
+
+/-! Loops, with `break`, `continue`, shadowing and nesting. -/
+export uint32_t loops<model *m>(uint32_t n, int32_t k) { return n; }
+implements uint32_t loops(uint32_t n, int32_t k) {
+  uint32_t acc = 0;
+  uint32_t local[5] = {3, n, 7};
+  for (int32_t i = 0; i < 5; i += 1) {
+    if (local[i] == 7) continue;
+    acc = acc * 31 + local[i];
+    if (acc % 11 == 0) break;
+  }
+  for (uint32_t i = 0; i < LEN; i += 1) {
+    for (uint32_t j = i; j > 0; j -= 1) {
+      if (table[j - 1] <= table[j]) break;
+      uint32_t t = table[j];
+      table[j] = table[j - 1];
+      table[j - 1] = t;
+    }
+  }
+  uint32_t i = n & 31;
+  while (i != 0) {
+    i -= 1;
+    if (i == 13) continue;
+    if (i == 5) { uint32_t acc = 4; acc += i; next += acc; }
+    acc += i;
+  }
+  do {
+    acc ^= (uint32_t)k;
+    k = k / 2;
+  } while (k != 0);
+  for (uint32_t a = 0, b = 9; a < b; a += 1, b -= 1) acc += a * b;
+  return acc + fact(n % 13);
+}
+
+export uint32_t skips<model *m>(uint32_t n) { return n; }
+implements uint32_t skips(uint32_t n) {
+  uint32_t acc = n;
+  n = n % 50;
+  do {
+    acc += n;
+    if (n % 3 == 1) { n = n / 2; continue; }
+    n = n / 3;
+    acc ^= 5;
+  } while (n > 2);
+  return acc;
+}
+
+/-! `switch`, enums and calls with effects. -/
+export uint32_t dispatch<model *m>(uint32_t x, int32_t y, uint32_t *out) { return x; }
+implements uint32_t dispatch(uint32_t x, int32_t y, uint32_t *out) {
+  enum color c = y > 3 ? BLUE : GREEN;
+  uint32_t old = 0;
+  switch (x) {
+    case 0:
+    case 1: return 5;
+    case RED + 2: old = 4; break;
+    case 3:
+      if (y == 2) return 9;
+      old = 8;
+      break;
+    default:
+      if (put(x, 3, &old)) old += 1;
+      break;
+  }
+  if (!put((uint32_t)y, x, &old)) return old;
+  if (put(2, x, out) && STRICT) *out += 1;
+  switch (y) {
+    case -1: old += 1; break;
+    case 'a': old += 2; break;
+  }
+  return sum() + (c == BLUE ? 1 : 0) + x / old + (uint32_t)total;
+}
+
+/-! Platform calls and handles. Calls in one expression are made left to right. -/
+export uint32_t order<model *m>(dev *d, uint32_t x) { return x; }
+implements uint32_t order(dev *d, uint32_t x) {
+  uint32_t slot = x;
+  uint32_t r = plat_read(x + 1) * 3 - plat_read(plat_read(7) + 2);
+  if (plat_reserve(d, &slot) < (int32_t)plat_read(4)) r += slot;
+  return r ^ plat_read(slot);
+}
+
+export status claim<model *m>(dev *d, uint32_t *slot, dev **prev) { return 0; }
+implements status claim(dev *d, uint32_t *slot, dev **prev) {
+  if (d == NULL) return FULL;
+  uint32_t got = 0;
+  if (plat_reserve(d, &got) != 0) {
+    if (plat_reserve(d, slot) < 0) return FULL;
+  }
+  while (plat_read(got) > 100) got += 1;
+  *prev = last;
+  last = d == last ? NULL : (dev *)((uintptr_t)d + 8);
+  *slot = got;
+  return OK;
+}
+
+export bool is_last<model *m>(const dev *d) { return false; }
+implements bool is_last(const dev *d) {
+  return last && d == last || !last && d == NULL;
+}

@@ -1,0 +1,399 @@
+module
+
+/-!
+# The C programs CStyle prints
+
+A function to be printed as C (`c_source%`, see `CStyle.Print`) is first a program of this small
+language, with everything C leaves implicit spelled out: each operator has the type it computes in,
+each conversion is a cast, and a check the core makes where C has undefined behaviour (an index out
+of bounds, a division by zero) is an ordinary expression or statement around the operation.
+
+`Fn.print` writes such a program as C. It is trusted: what it writes for a construct must mean in C
+what the construct's documentation says. It knows nothing of CStyle or Lean's translation.
+-/
+
+public section
+
+namespace CStyle.CAst
+
+/-- A C type on the supported targets (LP64). `ptr c` is a pointer to the incomplete type `c`,
+which is only copied, compared and converted. -/
+inductive Ty where
+  | bool | u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64 | size | ssize
+  | ptr (c : String)
+  deriving BEq, Inhabited, Repr
+
+def Ty.c : Ty → String
+  | .bool => "bool"
+  | .u8 => "uint8_t" | .u16 => "uint16_t" | .u32 => "uint32_t" | .u64 => "uint64_t"
+  | .i8 => "int8_t" | .i16 => "int16_t" | .i32 => "int32_t" | .i64 => "int64_t"
+  | .size => "size_t" | .ssize => "ssize_t"
+  | .ptr c => c ++ " *"
+
+def Ty.bits : Ty → Nat
+  | .bool => 1
+  | .u8 | .i8 => 8
+  | .u16 | .i16 => 16
+  | .u32 | .i32 => 32
+  | _ => 64
+
+def Ty.signed : Ty → Bool
+  | .i8 | .i16 | .i32 | .i64 | .ssize => true
+  | _ => false
+
+def Ty.isPtr : Ty → Bool
+  | .ptr _ => true
+  | _ => false
+
+/-- The least and greatest values of a type. -/
+def Ty.min (t : Ty) : Int := if t.signed then -(2 ^ (t.bits - 1) : Int) else 0
+def Ty.max (t : Ty) : Int := if t.signed then 2 ^ (t.bits - 1) - 1 else 2 ^ t.bits - 1
+
+/-- Whether every value of `s` is a value of `t`. -/
+def Ty.holds (t s : Ty) : Bool :=
+  !t.isPtr && !s.isPtr && t.min ≤ s.min && s.max ≤ t.max
+
+/-- `v` converted to `t`: modulo 2^N, and to `bool`, whether it is nonzero. -/
+def Ty.wrap (t : Ty) (v : Int) : Int :=
+  if t == .bool then (if v == 0 then 0 else 1)
+  else
+    let m := v % (2 ^ t.bits : Int)
+    if t.signed && m > t.max then m - 2 ^ t.bits else m
+
+/-- Arithmetic operators. Signed ones wrap, which C compilers do with `-fwrapv`. -/
+inductive Op where
+  | add | sub | mul
+  /-- Undefined for a zero divisor. -/
+  | div | mod
+  /-- Undefined for a count outside `[0, N)`. -/
+  | shl | shr
+  | and | xor | or
+  deriving BEq, Inhabited, Repr
+
+inductive Cmp where
+  | lt | le | gt | ge | eq | ne
+  deriving BEq, Inhabited, Repr
+
+/-- Expressions. None has an effect. -/
+inductive E where
+  /-- The constant `v` of type `t`, written in hex if `hex`. -/
+  | lit (t : Ty) (v : Int) (hex : Bool := false)
+  /-- A name for the constant `v` of type `t`: a macro or an enumerator. -/
+  | named (x : String) (t : Ty) (v : Int)
+  /-- A variable of type `t`. `*p`, for a pointer parameter `p`, is the variable `"*p"`. -/
+  | var (t : Ty) (x : String)
+  /-- `a[i]`, for an array of `n` elements of type `t`. Undefined unless `0 ≤ i < n`. -/
+  | index (t : Ty) (a : String) (n : Nat) (i : E)
+  | neg (t : Ty) (a : E)
+  | compl (t : Ty) (a : E)
+  /-- `!a`, for a `bool`. -/
+  | not (a : E)
+  /-- `a op b`, both operands and the result of type `t`, which is at least as wide as `int`. A
+  shift's count has a type of its own. -/
+  | bin (op : Op) (t : Ty) (a b : E)
+  /-- `a op b`, both operands of type `t`; a `bool`. -/
+  | cmp (op : Cmp) (t : Ty) (a b : E)
+  | land (a b : E)
+  | lor (a b : E)
+  /-- `c ? a : b`, both arms of type `t`. -/
+  | cond (t : Ty) (c a b : E)
+  /-- `a`, of type `s`, converted to `t`. -/
+  | cast (t s : Ty) (a : E)
+  /-- A call of a function without effects. -/
+  | call (t : Ty) (f : String) (args : List E)
+  deriving BEq, Inhabited, Repr
+
+/-- What a call statement passes: a value, or a pointer to a variable the function may write. -/
+inductive Arg where
+  | val (e : E)
+  | ref (x : String)
+  deriving BEq, Inhabited, Repr
+
+/-- Where a call statement's result goes: a variable, one declared there, or the function's own
+result. -/
+inductive Dest where
+  | var (x : String)
+  | decl (c x : String)
+  | ret
+  deriving BEq, Inhabited, Repr
+
+/-- Statements. A type's `c` is its C spelling, such as a typedef's name. -/
+inductive S where
+  | skip
+  | seq (a b : S)
+  /-- `c x = e;`, the variable's scope the statements after it in its block. -/
+  | decl (c x : String) (e : E)
+  /-- `c x[n] = {es};`, the elements after `es` zero. -/
+  | declArr (c x : String) (n : Nat) (es : List E)
+  | assign (x : String) (e : E)
+  /-- `a[i] = e;`, for an array of `n` elements of type `t`. Undefined unless `0 ≤ i < n`. -/
+  | store (t : Ty) (a : String) (n : Nat) (i e : E)
+  | call (dest : Option Dest) (f : String) (args : List Arg)
+  | ite (c : E) (a b : S)
+  | while (c : E) (body : S)
+  | doWhile (body : S) (c : E)
+  /-- `for (init; c; steps) body`. `steps` are assignments. -/
+  | for (init : S) (c : E) (steps : List S) (body : S)
+  /-- `switch (e)`: each case's constants and body. No case falls through to the next; `break`
+  is implied at the end of each. -/
+  | switch (e : E) (cases : List (List E × S)) (default : Option S)
+  | brk
+  | cont
+  | ret (e : Option E)
+  deriving Inhabited, Repr
+
+/-- A function. `sig` is its C declaration, without the semicolon. -/
+structure Fn where
+  name : String
+  sig : String
+  static : Bool
+  body : S
+  deriving Inhabited, Repr
+
+/-! ## Evaluation of constants -/
+
+def Op.eval (op : Op) (t : Ty) (a b : Int) : Option Int :=
+  let nat (f : Nat → Nat → Nat) := some (t.wrap (f (a % 2 ^ t.bits).toNat (b % 2 ^ t.bits).toNat))
+  match op with
+  | .add => some (t.wrap (a + b))
+  | .sub => some (t.wrap (a - b))
+  | .mul => some (t.wrap (a * b))
+  | .div => if b == 0 then none else some (t.wrap (a.tdiv b))
+  | .mod => if b == 0 then none else some (t.wrap (a.tmod b))
+  | .shl => if b < 0 || b ≥ t.bits then none else some (t.wrap (a * 2 ^ b.toNat))
+  | .shr => if b < 0 || b ≥ t.bits then none else some (t.wrap (a >>> b.toNat))
+  | .and => nat (· &&& ·)
+  | .xor => nat (· ^^^ ·)
+  | .or => nat (· ||| ·)
+
+def Cmp.eval (op : Cmp) (a b : Int) : Bool :=
+  match op with
+  | .lt => a < b | .le => a ≤ b | .gt => a > b | .ge => a ≥ b | .eq => a == b | .ne => a != b
+
+/-- The value of an expression without variables or calls, unless it is undefined. -/
+def E.const? : E → Option Int
+  | .lit _ v _ | .named _ _ v => some v
+  | .var .. | .index .. | .call .. => none
+  | .neg t a => do return t.wrap (-(← a.const?))
+  | .compl t a => do return t.wrap (-(← a.const?) - 1)
+  | .not a => do return if (← a.const?) == 0 then 1 else 0
+  | .bin op t a b => do op.eval t (← a.const?) (← b.const?)
+  | .cmp op _ a b => do return if op.eval (← a.const?) (← b.const?) then 1 else 0
+  | .land a b => do if (← a.const?) == 0 then return 0 else b.const?
+  | .lor a b => do if (← a.const?) != 0 then return 1 else b.const?
+  | .cond _ c a b => do if (← c.const?) != 0 then a.const? else b.const?
+  | .cast t _ a => do return t.wrap (← a.const?)
+
+/-! ## Printing -/
+
+/-- `c x`, with a pointer's star at the name. -/
+def declText (c x : String) : String := if c.endsWith "*" then c ++ x else c ++ " " ++ x
+
+/-- C's precedence of the operators, as `CStyle.Syntax` has them. -/
+def Op.prec : Op → Nat
+  | .mul | .div | .mod => 70 | .add | .sub => 65 | .shl | .shr => 60
+  | .and => 45 | .xor => 40 | .or => 35
+
+def Op.c : Op → String
+  | .add => "+" | .sub => "-" | .mul => "*" | .div => "/" | .mod => "%" | .shl => "<<"
+  | .shr => ">>" | .and => "&" | .xor => "^" | .or => "|"
+
+def Cmp.prec : Cmp → Nat
+  | .eq | .ne => 50 | _ => 55
+
+def Cmp.c : Cmp → String
+  | .lt => "<" | .le => "<=" | .gt => ">" | .ge => ">=" | .eq => "==" | .ne => "!="
+
+def hexText (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
+
+/-- The constant `v` of type `t`, and its precedence. A type narrower than `int` has no constants:
+one is a cast. -/
+def litText (t : Ty) (v : Int) (hex : Bool) : String × Nat :=
+  let digits (n : Nat) := if hex then hexText n else toString n
+  let signed (suffix : String) : String × Nat :=
+    -- `-2147483648` negates a constant too big for `int`.
+    if v == t.min then (s!"(-{t.max}{suffix} - 1)", 1000)
+    else if v < 0 then (s!"-{digits v.natAbs}{suffix}", 100)
+    -- A hex constant that fits `int` or `long` has that type, as a decimal one does.
+    else (digits v.natAbs ++ suffix, 1000)
+  match t with
+  | .bool => (if v == 0 then "false" else "true", 1000)
+  | .i32 => signed ""
+  | .i64 => signed "ll"
+  | .ssize => signed "l"
+  | .u32 => (digits v.toNat ++ "u", 1000)
+  | .u64 => (digits v.toNat ++ "ull", 1000)
+  | .size => (digits v.toNat ++ "ul", 1000)
+  | .ptr c => if v == 0 then ("NULL", 1000) else (s!"({c} *)(uintptr_t){digits v.toNat}ull", 100)
+  | .u8 | .u16 | .i8 | .i16 => (s!"({t.c}){v}", 100)
+
+mutual
+
+/-- An expression's text and its precedence. -/
+def E.text : E → String × Nat
+  | .lit t v hex => litText t v hex
+  | .named x _ _ => (x, 1000)
+  | .var _ x => (x, if x.startsWith "*" then 100 else 1000)
+  | .index _ a _ i => (s!"{a}[{i.text.1}]", 1000)
+  | .neg _ a =>
+    -- `- -x` is not `--x`.
+    let (s, p) := a.text
+    (if p < 100 || s.startsWith "-" then s!"-({s})" else "-" ++ s, 100)
+  | .compl _ a => ("~" ++ E.atPrec a 100, 100)
+  | .not a => ("!" ++ E.atPrec a 100, 100)
+  | .bin op _ a b =>
+    (s!"{E.operand op.prec true a} {op.c} {E.operand op.prec false b}", op.prec)
+  | .cmp op _ a b => (s!"{E.operand op.prec true a} {op.c} {E.operand op.prec false b}", op.prec)
+  | .land a b => (s!"{E.atPrec a 30} && {E.atPrec b 31}", 30)
+  | .lor a b =>
+    -- `a || (b && c)`: compilers warn without the parentheses.
+    (s!"{E.atPrec a (if a matches .land .. then 31 else 25)} || {E.atPrec b 31}", 25)
+  | .cond _ c a b => (s!"{E.atPrec c 26} ? {E.arm a} : {E.arm b}", 20)
+  | .cast t s a =>
+    match t, s with
+    | .ptr _, _ => (s!"({t.c})(uintptr_t){E.atPrec a 100}", 100)
+    | _, .ptr _ =>
+      let p := s!"(uintptr_t){E.atPrec a 100}"
+      (if t == .u64 then p else s!"({t.c}){p}", 100)
+    | _, _ => (s!"({t.c}){E.atPrec a 100}", 100)
+  | .call _ f args => (s!"{f}({E.argTexts args})", 1000)
+
+/-- `e` in parentheses if it binds looser than `p`. -/
+def E.atPrec (e : E) (p : Nat) : String :=
+  let (s, q) := e.text
+  if q < p then s!"({s})" else s
+
+/-- An arm of `?:`, where a constant needs no type narrower than `int`. -/
+def E.arm : E → String
+  | .lit t v hex => if t.bits < 32 && t != .bool then (litText .i32 v hex).1 else (litText t v hex).1
+  | e => E.atPrec e 26
+
+/-- An operand of an operator of precedence `p`. Where C engineers and compilers want parentheses
+although C does not need them, under the bit operators and shifts, it has them. C promotes an
+operand narrower than `int` itself, so a cast that only does that is left out. -/
+def E.operand (p : Nat) (left : Bool) : E → String
+  | .cast .i32 s a =>
+    if s.bits < 32 && s != .bool then E.atPrec a (if left then p else p + 1)
+    else E.atPrec (.cast .i32 s a) p
+  | e =>
+    let (s, q) := e.text
+    let arith (r : Nat) := r == 70 || r == 65
+    let cmp := p == 50 || p == 55
+    let needed := q < (if left then p else p + 1)
+    let wanted := q < 100 && (if q == p then cmp else !(arith q && (arith p || cmp)))
+    if needed || wanted then s!"({s})" else s
+
+/-- `e` where C converts it to the type it has anyway: an initializer, an assigned or returned
+value, an argument. A cast to a type holding every value is left to C, and a small constant needs
+no type. -/
+def E.stored : E → String
+  | .cast t s a => if t.holds s then E.stored a else (E.text (.cast t s a)).1
+  | .lit t v hex =>
+    if t.bits < 32 && t != .bool then (litText .i32 v hex).1 else (litText t v hex).1
+  | e => e.text.1
+
+def E.argTexts : List E → String
+  | [] => ""
+  | [e] => E.stored e
+  | e :: es => E.stored e ++ ", " ++ E.argTexts es
+
+end
+
+def tabs (n : Nat) : String := String.ofList (List.replicate n '\t')
+
+/-- `lhs = e`, or `lhs op= e` where `e` is `lhs op e'` computed in the type of `lhs`. -/
+def assignText (lhs : String) (isLhs : E → Bool) (e : E) : String :=
+  match e with
+  | .bin op _ a b =>
+    if isLhs a then s!"{lhs} {op.c}= {b.text.1}" else s!"{lhs} = {E.stored e}"
+  | _ => s!"{lhs} = {E.stored e}"
+
+def Arg.text : Arg → String
+  | .val e => E.stored e
+  -- `&*p` is `p`.
+  | .ref x => if x.startsWith "*" then (x.drop 1).toString else "&" ++ x
+
+def callText (dest : Option Dest) (f : String) (args : List Arg) : String :=
+  let call := s!"{f}({", ".intercalate (args.map Arg.text)})"
+  match dest with
+  | none => call
+  | some (.var x) => s!"{x} = {call}"
+  | some (.decl c x) => s!"{declText c x} = {call}"
+  | some .ret => s!"return {call}"
+
+def declArrText (c x : String) (n : Nat) (es : List E) : String :=
+  s!"{declText c x}[{n}] = \{{if es.isEmpty then "0" else ", ".intercalate (es.map E.stored)}}"
+
+/-- A statement that fits on a `for`'s line, without its semicolon. -/
+def S.simple : S → String
+  | .decl c x e => s!"{declText c x} = {E.stored e}"
+  | .assign x e => assignText x (fun | .var _ y => y == x | _ => false) e
+  | .store t a n i e => assignText s!"{a}[{i.text.1}]" (· == .index t a n i) e
+  | _ => ""
+
+/-- A body's lines after its `head`, always in braces. -/
+def block (n : Nat) (head : String) (body : List String) : List String :=
+  s!"{tabs n}{head} \{" :: body ++ [tabs n ++ "}"]
+
+/-- Whether a statement never reaches what follows it. -/
+def S.exits : S → Bool
+  | .brk | .cont | .ret _ | .call (some .ret) .. => true
+  | .seq a b => a.exits || b.exits
+  | .ite _ a b => a.exits && b.exits
+  | _ => false
+
+mutual
+
+/-- The lines of a statement, indented by `n` tabs. -/
+def S.lines (n : Nat) : S → List String
+  | .skip => []
+  | .seq a b => S.lines n a ++ S.lines n b
+  | .decl c x e => [s!"{tabs n}{S.simple (.decl c x e)};"]
+  | .assign x e => [s!"{tabs n}{S.simple (.assign x e)};"]
+  | .store t a k i e => [s!"{tabs n}{S.simple (.store t a k i e)};"]
+  | .declArr c x k es => [s!"{tabs n}{declArrText c x k es};"]
+  | .call d f args => [s!"{tabs n}{callText d f args};"]
+  | .ite c a .skip => block n s!"if ({c.text.1})" (S.lines (n + 1) a)
+  | .ite c a b =>
+    let els := match b with
+      | .ite .. =>
+        -- `else if`.
+        match S.lines n b with
+        | l :: ls => (tabs n ++ "} else " ++ (l.drop n).toString) :: ls
+        | [] => []
+      | _ => (tabs n ++ "} else {") :: S.lines (n + 1) b ++ [tabs n ++ "}"]
+    (s!"{tabs n}if ({c.text.1}) \{" :: S.lines (n + 1) a) ++ els
+  | .while c body => block n s!"while ({c.text.1})" (S.lines (n + 1) body)
+  | .doWhile body c =>
+    (tabs n ++ "do {") :: S.lines (n + 1) body ++ [s!"{tabs n}} while ({c.text.1});"]
+  | .for init c steps body =>
+    let step := ", ".intercalate (steps.map S.simple)
+    block n s!"for ({S.simple init}; {c.text.1}; {step})" (S.lines (n + 1) body)
+  | .switch e cases d =>
+    (s!"{tabs n}switch ({e.text.1}) \{" :: S.caseLines n cases) ++
+      (match d with
+      | some b => (tabs n ++ "default: {") :: S.lines (n + 1) b ++
+          (if b.exits then [] else [tabs (n + 1) ++ "break;"]) ++ [tabs n ++ "}"]
+      | none => [tabs n ++ "default:", tabs (n + 1) ++ "break;"]) ++ [tabs n ++ "}"]
+  | .brk => [tabs n ++ "break;"]
+  | .cont => [tabs n ++ "continue;"]
+  | .ret none => [tabs n ++ "return;"]
+  | .ret (some e) => [s!"{tabs n}return {E.stored e};"]
+
+def S.caseLines (n : Nat) : List (List E × S) → List String
+  | [] => []
+  | (ls, b) :: rest =>
+    let labels := ls.map fun l => s!"{tabs n}case {l.text.1}:"
+    (labels.dropLast ++ [(labels.getLast?.getD "") ++ " {"]) ++ S.lines (n + 1) b ++
+      (if b.exits then [] else [tabs (n + 1) ++ "break;"]) ++ [tabs n ++ "}"] ++
+      S.caseLines n rest
+
+end
+
+def Fn.print (f : Fn) : String :=
+  let sig := (if f.static then "static " else "") ++ f.sig
+  "\n".intercalate (sig :: "{" :: S.lines 1 f.body ++ ["}"]) ++ "\n"
+
+end CStyle.CAst
+
+end

@@ -473,6 +473,7 @@ meta def hiddenModel (f : Ident) (owner self : Name) (params : Array Syntax) (bo
   unless (← getEnv).contains (fName ++ `impl) do
     throwErrorAt f "an implementation cannot call functions declared by a prototype and not yet \
       defined"
+  recordSource "implements" f.getId d
   let glue ← entryPoint f fName n cParams spec
   let glueId := mkIdentFrom f (f.getId ++ `impl ++ `cGlue)
   elabCommand (← `(command| @[expose] public def $glueId : String := $(Syntax.mkStrLit glue)))
@@ -503,6 +504,7 @@ too. A function with model parameters is a spec function, whose calls pass the m
     (mkAtom ",")))).setArg 8 (redirectCalls redirects body)
   for (g, shim) in platform do
     platformCall g shim
+  recordSource "function" f.getId d
   let isStatic := (optional? d[0]).isSome
   let model := mkIdentFrom f (f.getId ++ `cModel)
   let text := Syntax.mkStrLit (", ".intercalate (ghosts.toList.map (cParamText ·.1)))

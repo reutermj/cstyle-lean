@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_lean//lean:defs.bzl", "lean_module", "lean_test")
-load("//:defs.bzl", "cstyle_c_api", "cstyle_c_impl", "cstyle_c_structs")
+load("//:defs.bzl", "cstyle_c_api", "cstyle_c_impl", "cstyle_c_source", "cstyle_c_structs")
 
 lean_module(
     name = "Basics",
@@ -56,6 +56,7 @@ build_test(
         ":Models",
         ":OutParams",
         ":Pointers",
+        ":PrintedText",
         ":Properties",
         ":Refines",
         ":RefinesClaim",
@@ -658,6 +659,48 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     module = "CStyleTest.Conformance",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Printed",
+    src = "Printed.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Printed",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+cstyle_c_impl(
+    name = "printed_impl",
+    module = ":Printed",
+    module_name = "CStyleTest.Printed",
+)
+
+# The implementations in `Printed` as C without Lean, and the test that they do what Lean's
+# compiled code does.
+cstyle_c_source(
+    name = "printed_c",
+    impl = ":printed_impl",
+    module = ":Printed",
+    module_name = "CStyleTest.Printed",
+)
+
+lean_module(
+    name = "PrintedText",
+    src = "PrintedText.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.PrintedText",
     public_deps = [
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",

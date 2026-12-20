@@ -54,6 +54,8 @@ lean_lib CStyleTest where
     `CStyleTest.OutParams,
     `CStyleTest.PlainC,
     `CStyleTest.Pointers,
+    `CStyleTest.Printed,
+    `CStyleTest.PrintedText,
     `CStyleTest.Properties,
     `CStyleTest.Refines,
     `CStyleTest.RefinesClaim,
