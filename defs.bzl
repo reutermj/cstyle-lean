@@ -270,7 +270,7 @@ def cstyle_c_impl(name, module, module_name, api = None, visibility = None):
         visibility = visibility,
     )
 
-def cstyle_c_source(name, module, module_name, api = None, impl = None, visibility = None, **kwargs):
+def cstyle_c_source(name, module, module_name, api = None, include = None, impl = None, visibility = None, **kwargs):
     """A module's implementations (`implements`) printed as C, which needs nothing of Lean.
 
     The C functions are the same as `cstyle_c_impl`'s, for C that cannot link Lean's runtime, such
@@ -293,6 +293,9 @@ def cstyle_c_source(name, module, module_name, api = None, impl = None, visibili
       module_name: That module's Lean name, e.g. `Net.Driver`.
       api: The name of a `cstyle_c_api` in this package, whose header declares the exports:
         `<name>.c` includes it. Without it, `<name>.c` declares the types it uses itself.
+      include: How `<name>.c` names `api`'s header in its `#include`: by default, its path from the
+        workspace root. A file copied out of the workspace with its header, say into a kernel
+        module's sources, wants the bare name.
       impl: The `cstyle_c_impl` of the same module, to compare with.
       visibility: Visibility of the cc_library.
       **kwargs: Passed to the tests, e.g. `target_compatible_with`.
@@ -302,7 +305,7 @@ def cstyle_c_source(name, module, module_name, api = None, impl = None, visibili
     headers = []
     if api:
         api = api.removeprefix(":")
-        term += ' "{}"'.format(_package_path(api + ".h"))
+        term += ' "{}"'.format(include or _package_path(api + ".h"))
         deps.append(":" + api)
         headers.append(":" + api + ".h")
     _print_term(name, module, module_name, term, name + ".c")
