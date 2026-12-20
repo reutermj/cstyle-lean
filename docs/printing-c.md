@@ -79,6 +79,11 @@ Not yet: structs and unions, array parameters (`T a[]`, whose length C does not 
 floating point, `malloc`, functions calling each other, and a call that writes something under
 `&&`, `||` or `?:` or in a `for`'s condition.
 
+[bench/printing.md](../bench/printing.md) measures this on the benchmark kernels, programs of up to
+150 lines: which print, each compared with the code Lean compiles, and the first construct the
+printer refuses in each of the others, counted by reason. Floating point is refused by design, the
+rest is what to support next.
+
 ## What C callers must do
 
 The proofs are about calls made one at a time, with each pointer argument its own object:
