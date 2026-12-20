@@ -1,14 +1,15 @@
-# The check that printed C needs no libc and no Lean (`cstyle_c_source`'s
-# `<name>_freestanding_test` and `<name>_kernel_test`): headers standing in for a libc's and the
-# kernel's, and the script.
-
-exports_files(["check.sh"])
+# Headers standing in for a libc's and the kernel's, for `cstyle_symbol_test` (see
+# checks/defs.bzl): printed C built for a freestanding target or as a kernel module finds only
+# these.
 
 filegroup(
-    name = "headers",
-    srcs = glob([
-        "include/**/*.h",
-        "kernel/**/*.h",
-    ]),
+    name = "include",
+    srcs = glob(["include/**/*.h"]),
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "kernel",
+    srcs = glob(["kernel/**/*.h"]),
     visibility = ["//visibility:public"],
 )
