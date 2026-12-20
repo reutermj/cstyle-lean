@@ -7,6 +7,7 @@ KERNELS = [f[len("kernels/"):-len(".c")] for f in glob(["kernels/*.c"])]
 # The kernels `c_source%` prints, each with a difftest. A kernel that stops printing fails its
 # difftest; one that starts fails `printing_test` until it is added here.
 PRINTS = [
+    "array_structs",
     "array_u32",
     "array_u64",
     "array_u8_grid",
@@ -19,9 +20,13 @@ PRINTS = [
     "int_narrow",
     "int_sum",
     "out_params",
+    "ptr_nested",
     "sha256",
     "shifts",
     "sort",
+    "struct_arraymember",
+    "struct_nested",
+    "struct_small",
     "switch_vm",
     "xorshift",
 ]
