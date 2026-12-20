@@ -19,8 +19,10 @@ GCC and UBSan, and compares its results too. A function the printer rejects is c
 
 Functions of the kind `structs` use structs, arrays of them, pointers to them, members passed by
 `&` and a union read through another member than the one written, with indexes that may be out of
-bounds or negative. C leaves those undefined, so these are compared only between the core and the
-printed C, not with GCC.
+bounds or negative. Functions of the kind `arrays` pass a local array, a member array and an array
+parameter to helpers taking `T a[]` and `const struct P a[]`, which index them the same way. C
+leaves those undefined, so these two kinds are compared only between the core and the printed C,
+not with GCC.
 
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
@@ -263,9 +265,46 @@ def structs(i, t):
   return helpers, [(t, p) for p in params], body
 
 
+def arrays(i, t):
+  """A function passing arrays of `t`s and of structs to helpers that take `T a[]`, which the printer
+  passes as a pointer and a length: a local array, a member array and a helper's own array parameter
+  passed on, indexed in the helpers with values of a random type that may be out of bounds or
+  negative: (helpers, params, body)."""
+  it = random.choice(list(INTS))
+  helpers = (f'struct P{i} {{ {t} m; {t} n; }};\n'
+             f'struct Q{i} {{ {t} k[3]; uint8_t tag; }};\n'
+             f'void f{i}_put({t} a[], {it} x, {t} v) {{ a[x] += v; a[x + 1] ^= a[x]; }}\n'
+             f'void f{i}_fwd({t} a[], {it} x, {t} v) {{ f{i}_put(a, x, v); f{i}_put(a, x - 1, v); }}\n'
+             f'{t} f{i}_at(const struct P{i} ps[], {it} x) {{ return ps[x].m - ps[x].n; }}\n'
+             f'{t} f{i}_sum(const {t} a[], uint32_t n) {{ {t} s = 0; '
+             f'for (uint32_t i = 0; i < n; i += 1) {{ s = s * 3 + a[i]; }} return s; }}\n')
+  params = ['px', 'py', 'pz']
+  idx = ['0', '2', '5', 'x', 'y']
+  def v():
+    return call_expr(random.choice([0, 1, 2]), params, t)
+  pick = random.choice
+  stmts = [
+      lambda: f'f{i}_put({pick(["a", "q.k"])}, {pick(idx)}, {v()});',
+      lambda: f'f{i}_fwd({pick(["a", "q.k"])}, {pick(idx)}, {v()});',
+      lambda: f'{{ {t} g = f{i}_at(ps, {pick(idx)}); a[1] ^= g; }}',
+      lambda: f'{pick(["a", "q.k"])}[{pick(idx)}] = {v()};',
+      lambda: f'ps[{pick(idx)}].m += {v()};',
+  ]
+  body = (f'{it} x = ({it})px; {it} y = ({it})pz; {t} a[4] = {{ px, py }}; '
+          f'struct Q{i} q = {{ .tag = 3 }}; '
+          f'struct P{i} ps[2] = {{ {{ px, py }}, {{ .n = pz }} }}; ')
+  body += ' '.join(pick(stmts)() for _ in range(random.choice([3, 4, 5, 6])))
+  body += (f' {t} s1 = f{i}_sum(a, {pick(["3", "4", "6"])}); '
+           f'{t} s2 = f{i}_sum(q.k, {pick(["2", "3", "5"])}); ')
+  outs = ['s1', 's2', 'q.tag'] + [f'a[{n}]' for n in range(4)] + [f'q.k[{n}]' for n in range(3)] + \
+      [f'ps[{n}].{m}' for n in range(2) for m in 'mn']
+  body += 'return ' + ' + '.join(f'(uint64_t){o} * {2 * n + 3}ull' for n, o in enumerate(outs)) + ';'
+  return helpers, [(t, p) for p in params], body
+
+
 ARITH = list(INTS) + ['float', 'double']
 # Kinds compared only between the core and the printed C: C leaves what they do undefined.
-CORE_ONLY = {'structs'}
+CORE_ONLY = {'structs', 'arrays'}
 BITS = {'uint8_t': 8, 'int8_t': 8, 'uint16_t': 16, 'int16_t': 16, 'uint32_t': 32, 'int32_t': 32,
         'uint64_t': 64, 'int64_t': 64, 'float': 32, 'double': 64}
 
@@ -365,7 +404,8 @@ def function(i):
   """A random function: (return type, name, [(param type, name)], body, [argument lists], kind,
   helpers it calls)."""
   kind = random.choice(['expr', 'expr', 'expr', 'bool', 'bits', 'float', 'store', 'bitstore',
-                        'litstore', 'call', 'mixed', 'mixed', 'structs', 'structs'])
+                        'litstore', 'call', 'mixed', 'mixed', 'structs', 'structs', 'arrays',
+                        'arrays'])
   helpers = ''
   fam = random.choice(FAMILIES)
   ts = [random.choice(fam) for _ in range(random.choice([1, 2, 2, 3]))]
@@ -409,6 +449,9 @@ def function(i):
   elif kind == 'structs':
     rt = 'uint64_t'
     helpers, params, body = structs(i, random.choice(CALL_TYPES))
+  elif kind == 'arrays':
+    rt = 'uint64_t'
+    helpers, params, body = arrays(i, random.choice(CALL_TYPES))
   else:
     m, rt, _ = random.choice(FIELDS)
     op = random.choice(['+=', '-=', '*=', '&=', '|=', '^=', '<<=', '='])
