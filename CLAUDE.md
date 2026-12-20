@@ -5,10 +5,13 @@ C syntax for Lean 4 (`CStyle/`), with proofs that structs with C's layout behave
 
 ## Building
 
-- `lake build`: the library and the compile-time tests (`#guard`s and theorems in `CStyleTest/`).
-- `./bazel test //...`: also the C layout and FFI tests. `./bazel` is the checked-in bazelisk.
+- `./bazel test //...`: the library, the compile-time tests (`#guard`s and theorems in
+  `CStyleTest/`), and the C layout and FFI tests. `./bazel` is the checked-in bazelisk. It must
+  pass before committing.
 - `./bazel run //:gazelle` after changing imports. Hand-written targets in BUILD files are kept.
-- Both builds must pass before committing.
+- `lake build` is for Lake users of the library. Run it when changing `lakefile.lean` (a new test
+  module goes in its `CStyleTest` roots); CI will run it on every change once the project has CI.
+  `bench/compile_time.py` and `docs/compilers/fuzz.py` also need it first.
 
 ## Commits
 

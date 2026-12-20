@@ -908,8 +908,8 @@ one.
 ## Development
 
 ```sh
-lake build           # the library and the compile-time tests
-./bazel test //...   # also the C layout and FFI tests; ./bazel is a pinned bazelisk
+./bazel test //...   # the library and every test; ./bazel is a pinned bazelisk
+lake build           # the library and the compile-time tests, with Lake
 ./bazel run //:gazelle  # after adding or changing imports
 bench/run.py         # time C-style Lean against the same kernels compiled as C
 bench/compile_time.py --check  # fail if compiling got more than 10% slower
