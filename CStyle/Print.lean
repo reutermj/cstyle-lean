@@ -1581,7 +1581,7 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
       for u in usesOf env (f ++ `cExportUses) do declareType f u
     if header?.isSome then modify fun s => { s with decls := #[] }
     for t in st.types do declareType (.mkSimple "c_source%") t : StateT HeaderState TermElabM Unit).run {}
-  let mut head := #[cIncludes]
+  let mut head := #[]
   if let some h := header? then head := head.push s!"#include \"{h}\"\n"
   let block (ls : Array String) := "\n".intercalate ls.toList ++ "\n"
   unless hs.decls.isEmpty do head := head.push ("\n\n".intercalate hs.decls.toList ++ "\n")
@@ -1594,7 +1594,8 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
   if header?.isNone then
     let protos := st.fns.filter (!·.static)
     unless protos.isEmpty do body := body.push (block (protos.map (·.sig ++ ";")))
-  return (head, body ++ st.fns.map (·.print))
+  body := body ++ st.fns.map (·.print)
+  return (#[cIncludes (usesSsize ("".intercalate (head ++ body).toList))] ++ head, body)
 
 /-- The implementations of the module `m`, in the order it declares them. -/
 meta def implementationsOf (ref : Syntax) (m : Name) : TermElabM (Array CSource) := do

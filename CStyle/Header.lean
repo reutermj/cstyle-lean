@@ -85,9 +85,16 @@ meta def moduleExports (ref : Syntax) (m : Name) : TermElabM (Array Name) := do
     l < l' || (l == l' && (c < c' || (c == c' && f.lt f')))).map (·.2.2)
 
 /-- The standard headers of the types a header or printed file uses, which a kernel module has
-under other names: `linux/types.h` declares `ssize_t` too. -/
+under other names: `linux/types.h` declares `ssize_t` too. A freestanding compiler has
+`<stdbool.h>`, `<stddef.h>` and `<stdint.h>` of its own, but `ssize_t` is POSIX's, in a libc's
+`<sys/types.h>`: with `sysTypes`, a freestanding build stops with an error saying so. -/
 meta def cIncludes (sysTypes : Bool := false) : String :=
-  let sysTypes := if sysTypes then "#include <sys/types.h>\n" else ""
+  let sysTypes := if sysTypes then "#if __STDC_HOSTED__
+#include <sys/types.h>
+#else
+#error \"ssize_t is POSIX's, from <sys/types.h>, which a freestanding target does not have\"
+#endif
+" else ""
   s!"#ifdef __KERNEL__
 #include <linux/types.h>
 #else
@@ -97,6 +104,9 @@ meta def cIncludes (sysTypes : Bool := false) : String :=
 {sysTypes}#endif
 "
 
+/-- Whether C text uses `ssize_t`. -/
+meta def usesSsize (c : String) : Bool := (c.splitOn "ssize_t").length > 1
+
 /-- The header holding the prototypes of the exports `fs`, after the types they use. -/
 meta def cHeaderOf (fs : Array Name) : TermElabM String := do
   let env ← getEnv
@@ -104,7 +114,7 @@ meta def cHeaderOf (fs : Array Name) : TermElabM String := do
     for u in usesOf env (f ++ `cExportUses) do declareType f u
     return (stringDecl? env (f ++ `cExport)).getD "").run {}
   let body := "\n\n".intercalate (st.decls.toList ++ ["\n".intercalate protos.toList])
-  let sysTypes := (body.splitOn "ssize_t").length > 1
+  let sysTypes := usesSsize body
   let layout := if st.layouts then "
 // The structs have the layouts of the System V ABI on little-endian targets, which Clang and GCC
 // use on Linux and macOS for x86-64 and ARM64.
