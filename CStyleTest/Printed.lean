@@ -280,3 +280,100 @@ export bool is_last<model *m>(const dev *d) { return false; }
 implements bool is_last(const dev *d) {
   return last && d == last || !last && d == NULL;
 }
+
+/-! Structs, arrays of them, pointers to them and nested paths. An index that may be out of bounds
+reads zero and writes nothing, anywhere in a path. -/
+struct vec { int32_t x; int32_t y; };
+struct seg { struct vec a; struct vec b; uint8_t tag; };
+struct core { bool claimed; uint32_t owner; };
+struct device { uint32_t num_cores; struct core cores[4]; };
+typedef struct { uint32_t count; struct device devices[2]; } host;
+
+static host h;
+static struct vec origin = { .x = 1, .y = -2 };
+static struct seg segs[2] = { { .a = { 1, 2 } }, { .tag = 3 } };
+
+struct vec add(struct vec a, struct vec b) {
+  struct vec r = { a.x + b.x, a.y + b.y };
+  return r;
+}
+
+void bump_max(uint32_t *m, uint32_t v) {
+  if (v > *m) *m = v;
+}
+
+void record(struct device *d, uint32_t i, uint32_t who) {
+  d->num_cores += 1;
+  d->cores[i].claimed = true;
+  d->cores[i & 3].owner ^= who;
+  bump_max(&d->cores[i & 3].owner, who);
+  (*d).cores[0].owner += 1;
+}
+
+uint32_t claimed(const struct device *d) {
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < 4; i += 1) {
+    if (d->cores[i].claimed) n += 1;
+  }
+  return n + d->num_cores;
+}
+
+export uint32_t claim_core<model *m>(uint32_t d, uint32_t i, uint32_t who) { return d; }
+implements uint32_t claim_core(uint32_t d, uint32_t i, uint32_t who) {
+  if (h.devices[d].cores[i].claimed) return 0;
+  h.devices[d].cores[i].claimed = true;
+  h.devices[d].cores[i].owner = who;
+  if (d < 2) record(&h.devices[d], i, who);
+  h.count += 1;
+  struct core c = h.devices[d & 1].cores[i & 3];
+  struct device local = {0};
+  record(&local, who, i);
+  uint32_t n = claimed(&local);
+  n += claimed(&h.devices[1]);
+  return c.owner + h.count + (c.claimed ? 1 : 0) + n;
+}
+
+export int32_t geometry<model *m>(int32_t x, int32_t y, uint32_t k) { return x; }
+implements int32_t geometry(int32_t x, int32_t y, uint32_t k) {
+  struct vec p = { .x = x };
+  struct vec q = add(p, (struct vec){ .y = y });
+  p = add(q, origin);
+  struct seg s = { .a = p, .b = { .x = y, .y = x } };
+  s.b.x += s.a.y;
+  segs[k & 1] = s;
+  segs[k].a = add(segs[k].a, segs[k].b);
+  struct vec vs[3];
+  vs[k % 3] = k > 5 ? s.b : origin;
+  origin.x ^= vs[1].x;
+  return s.a.x - s.b.y + vs[0].y + vs[1].x + (int32_t)sizeof(struct seg) + segs[k & 1].a.x;
+}
+
+/-! A tagged union: structs that each start with the tag. -/
+enum shape_tag { SHAPE_CIRCLE, SHAPE_RECT };
+struct shape_circle { uint8_t tag; uint32_t r; };
+struct shape_rect { uint8_t tag; uint32_t w; uint32_t h; };
+union shape {
+  uint8_t tag;
+  struct shape_circle circle;
+  struct shape_rect rect;
+};
+
+uint32_t area(union shape s) {
+  switch (s.tag) {
+    case SHAPE_CIRCLE: return 3 * s.circle.r * s.circle.r;
+    case SHAPE_RECT: return s.rect.w * s.rect.h;
+  }
+  return 0;
+}
+
+export uint32_t shapes<model *m>(uint32_t v, uint32_t k) { return v; }
+implements uint32_t shapes(uint32_t v, uint32_t k) {
+  union shape s = { .circle = { .tag = SHAPE_CIRCLE, .r = v } };
+  uint32_t a = area(s);
+  union shape t = { .rect = { .tag = SHAPE_RECT, .w = v, .h = k } };
+  if ((k & 1) != 0) t.tag = 7;
+  a += area(t) + t.circle.r;
+  union shape z;
+  z.rect.h = k;
+  return a + area(z) + z.circle.r + z.rect.h;
+}

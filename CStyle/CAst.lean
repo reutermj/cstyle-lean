@@ -21,6 +21,9 @@ which is only copied, compared and converted. -/
 inductive Ty where
   | bool | u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64 | size | ssize
   | ptr (c : String)
+  /-- A struct or union spelled `c`, which is only copied, and read and written through its members.
+  `unions` if it is or holds a union. -/
+  | agg (c : String) (unions : Bool)
   deriving BEq, Inhabited, Repr
 
 def Ty.c : Ty → String
@@ -29,6 +32,7 @@ def Ty.c : Ty → String
   | .i8 => "int8_t" | .i16 => "int16_t" | .i32 => "int32_t" | .i64 => "int64_t"
   | .size => "size_t" | .ssize => "ssize_t"
   | .ptr c => c ++ " *"
+  | .agg c _ => c
 
 def Ty.bits : Ty → Nat
   | .bool => 1
@@ -45,13 +49,24 @@ def Ty.isPtr : Ty → Bool
   | .ptr _ => true
   | _ => false
 
+def Ty.isAgg : Ty → Bool
+  | .agg .. => true
+  | _ => false
+
+/-- The initializer that makes a struct or union all zero. `{0}` sets the first member, and C makes
+the others zero; a union's bytes outside its first member are zero only with `{}` (C23, and GCC's C). -/
+def Ty.zeroInit (t : Ty) : String :=
+  match t with
+  | .agg _ true => "{}"
+  | _ => "{0}"
+
 /-- The least and greatest values of a type. -/
 def Ty.min (t : Ty) : Int := if t.signed then -(2 ^ (t.bits - 1) : Int) else 0
 def Ty.max (t : Ty) : Int := if t.signed then 2 ^ (t.bits - 1) - 1 else 2 ^ t.bits - 1
 
 /-- Whether every value of `s` is a value of `t`. -/
 def Ty.holds (t s : Ty) : Bool :=
-  !t.isPtr && !s.isPtr && t.min ≤ s.min && s.max ≤ t.max
+  !t.isPtr && !s.isPtr && !t.isAgg && !s.isAgg && t.min ≤ s.min && s.max ≤ t.max
 
 /-- `v` converted to `t`: modulo 2^N, and to `bool`, whether it is nonzero. -/
 def Ty.wrap (t : Ty) (v : Int) : Int :=
@@ -73,6 +88,18 @@ inductive Op where
 inductive Cmp where
   | lt | le | gt | ge | eq | ne
   deriving BEq, Inhabited, Repr
+
+mutual
+
+/-- An object a variable holds, or a part of one. -/
+inductive Place where
+  | var (x : String)
+  /-- `*p`, for a pointer parameter `p`. -/
+  | deref (p : String)
+  /-- The member `m` of a struct or union. -/
+  | member (p : Place) (m : String)
+  /-- `p[i]`, for an array of `n` elements. Undefined unless `0 ≤ i < n`. -/
+  | index (p : Place) (n : Nat) (i : E)
 
 /-- Expressions. None has an effect. -/
 inductive E where
@@ -101,18 +128,32 @@ inductive E where
   | cast (t s : Ty) (a : E)
   /-- A call of a function without effects. -/
   | call (t : Ty) (f : String) (args : List E)
-  deriving BEq, Inhabited, Repr
+  /-- The value of type `t` at `p`. -/
+  | load (t : Ty) (p : Place)
+  /-- The struct or union `t` with every byte zero. -/
+  | zero (t : Ty)
+  /-- The struct `t` with the members `ms` given, in that order, and every other one zero. -/
+  | init (t : Ty) (ms : List (String × E))
+
+end
+
+deriving instance BEq, Repr for Place, E
+instance : Inhabited E := ⟨.lit .bool 0⟩
+instance : Inhabited Place := ⟨.var ""⟩
 
 /-- What a call statement passes: a value, or a pointer to a variable the function may write. -/
 inductive Arg where
   | val (e : E)
   | ref (x : String)
+  /-- `&p`. -/
+  | addr (p : Place)
   deriving BEq, Inhabited, Repr
 
 /-- Where a call statement's result goes: a variable, one declared there, or the function's own
 result. -/
 inductive Dest where
   | var (x : String)
+  | place (p : Place)
   | decl (c x : String)
   | ret
   deriving BEq, Inhabited, Repr
@@ -123,11 +164,13 @@ inductive S where
   | seq (a b : S)
   /-- `c x = e;`, the variable's scope the statements after it in its block. -/
   | decl (c x : String) (e : E)
-  /-- `c x[n] = {es};`, the elements after `es` zero. -/
-  | declArr (c x : String) (n : Nat) (es : List E)
+  /-- `c x[n] = {es};`, for elements of type `t`, the elements after `es` zero. -/
+  | declArr (t : Ty) (c x : String) (n : Nat) (es : List E)
   | assign (x : String) (e : E)
   /-- `a[i] = e;`, for an array of `n` elements of type `t`. Undefined unless `0 ≤ i < n`. -/
   | store (t : Ty) (a : String) (n : Nat) (i e : E)
+  /-- `p = e;`, for a value of type `t`. -/
+  | set (t : Ty) (p : Place) (e : E)
   | call (dest : Option Dest) (f : String) (args : List Arg)
   | ite (c : E) (a b : S)
   | while (c : E) (body : S)
@@ -173,7 +216,7 @@ def Cmp.eval (op : Cmp) (a b : Int) : Bool :=
 /-- The value of an expression without variables or calls, unless it is undefined. -/
 def E.const? : E → Option Int
   | .lit _ v _ | .named _ _ v => some v
-  | .var .. | .index .. | .call .. => none
+  | .var .. | .index .. | .call .. | .load .. | .zero _ | .init .. => none
   | .neg t a => do return t.wrap (-(← a.const?))
   | .compl t a => do return t.wrap (-(← a.const?) - 1)
   | .not a => do return if (← a.const?) == 0 then 1 else 0
@@ -225,6 +268,7 @@ def litText (t : Ty) (v : Int) (hex : Bool) : String × Nat :=
   | .u64 => (digits v.toNat ++ "ull", 1000)
   | .size => (digits v.toNat ++ "ul", 1000)
   | .ptr c => if v == 0 then ("NULL", 1000) else (s!"({c} *)(uintptr_t){digits v.toNat}ull", 100)
+  | .agg c _ => (s!"({c}){t.zeroInit}", 1000)
   | .u8 | .u16 | .i8 | .i16 => (s!"({t.c}){v}", 100)
 
 mutual
@@ -257,6 +301,28 @@ def E.text : E → String × Nat
       (if t == .u64 then p else s!"({t.c}){p}", 100)
     | _, _ => (s!"({t.c}){E.atPrec a 100}", 100)
   | .call _ f args => (s!"{f}({E.argTexts args})", 1000)
+  | .load _ p => (Place.text p, if p matches .deref _ then 100 else 1000)
+  | .zero t => litText t 0 false
+  | .init t ms => (s!"({t.c})\{ {E.memberInits ms} }", 1000)
+
+/-- The text of a place. -/
+def Place.text : Place → String
+  | .var x => x
+  | .deref p => "*" ++ p
+  | .member (.deref p) m => s!"{p}->{m}"
+  | .member p m => s!"{Place.text p}.{m}"
+  | .index p _ i => s!"{Place.text p}[{i.text.1}]"
+
+/-- `e` as an initializer: a struct's members in braces. -/
+def E.initText : E → String
+  | .zero t => t.zeroInit
+  | .init _ ms => s!"\{ {E.memberInits ms} }"
+  | e => E.stored e
+
+def E.memberInits : List (String × E) → String
+  | [] => ""
+  | [(m, e)] => s!".{m} = {E.initText e}"
+  | (m, e) :: ms => s!".{m} = {E.initText e}, {E.memberInits ms}"
 
 /-- `e` in parentheses if it binds looser than `p`. -/
 def E.atPrec (e : E) (p : Nat) : String :=
@@ -312,23 +378,28 @@ def Arg.text : Arg → String
   | .val e => E.stored e
   -- `&*p` is `p`.
   | .ref x => if x.startsWith "*" then (x.drop 1).toString else "&" ++ x
+  | .addr (.deref p) => p
+  | .addr p => "&" ++ p.text
 
 def callText (dest : Option Dest) (f : String) (args : List Arg) : String :=
   let call := s!"{f}({", ".intercalate (args.map Arg.text)})"
   match dest with
   | none => call
   | some (.var x) => s!"{x} = {call}"
+  | some (.place p) => s!"{p.text} = {call}"
   | some (.decl c x) => s!"{declText c x} = {call}"
   | some .ret => s!"return {call}"
 
-def declArrText (c x : String) (n : Nat) (es : List E) : String :=
-  s!"{declText c x}[{n}] = \{{if es.isEmpty then "0" else ", ".intercalate (es.map E.stored)}}"
+def declArrText (t : Ty) (c x : String) (n : Nat) (es : List E) : String :=
+  let init := if es.isEmpty then t.zeroInit else s!"\{{", ".intercalate (es.map E.initText)}}"
+  s!"{declText c x}[{n}] = {init}"
 
 /-- A statement that fits on a `for`'s line, without its semicolon. -/
 def S.simple : S → String
-  | .decl c x e => s!"{declText c x} = {E.stored e}"
+  | .decl c x e => s!"{declText c x} = {E.initText e}"
   | .assign x e => assignText x (fun | .var _ y => y == x | _ => false) e
   | .store t a n i e => assignText s!"{a}[{i.text.1}]" (· == .index t a n i) e
+  | .set t p e => assignText p.text (· == .load t p) e
   | _ => ""
 
 /-- A body's lines after its `head`, always in braces. -/
@@ -351,7 +422,8 @@ def S.lines (n : Nat) : S → List String
   | .decl c x e => [s!"{tabs n}{S.simple (.decl c x e)};"]
   | .assign x e => [s!"{tabs n}{S.simple (.assign x e)};"]
   | .store t a k i e => [s!"{tabs n}{S.simple (.store t a k i e)};"]
-  | .declArr c x k es => [s!"{tabs n}{declArrText c x k es};"]
+  | .set t p e => [s!"{tabs n}{S.simple (.set t p e)};"]
+  | .declArr t c x k es => [s!"{tabs n}{declArrText t c x k es};"]
   | .call d f args => [s!"{tabs n}{callText d f args};"]
   | .ite c a .skip => block n s!"if ({c.text.1})" (S.lines (n + 1) a)
   | .ite c a b =>

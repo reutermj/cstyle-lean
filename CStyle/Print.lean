@@ -77,6 +77,10 @@ meta structure PrintState where
   types : Array Name := #[]
   /-- Names functions declare, which no macro may share. -/
   locals : Std.HashSet String := {}
+  /-- The structs and unions used, by the name of the declaration with their layout. -/
+  aggs : Std.HashMap Name (Ty × Layout) := {}
+  /-- Their members' names, which no macro may share either. -/
+  members : Std.HashSet String := {}
 
 /-- The values a variable is known to have, by its C name: between the two. -/
 meta abbrev Facts := Std.HashMap String (Int × Int)
@@ -136,6 +140,74 @@ meta def tyOfName? : Name → Option Ty
 meta def tyOfLean? (t : Expr) : TermElabM (Option Ty) := do
   return (← Meta.whnfR t).constName?.bind tyOfName?
 
+/-! ### Structs and unions -/
+
+/-- Which bytes of a value of the type `n` hold its members, rather than padding. A scalar's are
+all its bytes: `#[]`, read with `getD true`. -/
+meta partial def dataBytes (env : Environment) (n : Name) : Array Bool :=
+  match getLayout? env (resolveType env n) with
+  | none => #[]
+  | some l => l.members.foldl (init := Array.replicate l.size false) fun mask m =>
+    let set (mask : Array Bool) (j : Nat) := if j < mask.size then mask.set! j true else mask
+    if m.isBitField then
+      (List.range ((m.offset + m.bits + 7) / 8 - m.offset / 8)).foldl
+        (fun mask j => set mask (m.offset / 8 + j)) mask
+    else
+      let sub := dataBytes env m.type
+      let size := m.bits / 8
+      (List.range (size * m.count.getD 1)).foldl (fun mask j =>
+        if sub[j % size]?.getD true then set mask (m.offset / 8 + j) else mask) mask
+
+/-- The struct or union the type `n` names, after checking that C gives its bytes the values the
+core does. Writing a member of a union leaves the bytes outside it as they were, as GCC and Clang
+do, but C leaves a struct's padding unspecified where the core has zeros: a union where one
+member's padding lies under another member's value is refused. -/
+meta partial def aggTy (s : Syntax) (n : Name) : FnM Ty := do
+  let env ← getEnv
+  let r := resolveType env n
+  if let some (t, _) := (← getThe PrintState).aggs[r]? then return t
+  let some l := getLayout? env r |
+    refuse s s!"`{n}` has no C layout: it is a `lean struct`, or holds pointers"
+  if l.cType.isEmpty then refuse s s!"`{n}` has no C spelling"
+  let mut unions := l.isUnion
+  for m in l.members do
+    if (getLayout? env (resolveType env m.type)).isSome then
+      if let .agg _ u ← aggTy s m.type then unions := unions || u
+  if l.isUnion then
+    let extent (m : Member) := m.bits / 8 * m.count.getD 1
+    let masks := l.members.map fun m =>
+      let sub := dataBytes env m.type
+      let size := m.bits / 8
+      fun j => m.isBitField || sub[j % size]?.getD true
+    for (m, i) in l.members.zipIdx do
+      for (m', k) in l.members.zipIdx do
+        if i == k || m.isBitField then continue
+        if (List.range (min (extent m) (extent m'))).any fun j => !masks[i]! j && masks[k]! j then
+          refuse s s!"in `{l.cType}`, the padding of `{m.name}` lies under `{m'.name}`: C leaves \
+            padding unspecified, where the core has zeros"
+  let t := Ty.agg l.cType unions
+  modifyThe PrintState fun st => { st with
+    aggs := st.aggs.insert r (t, l), members := l.members.foldl (·.insert ·.name) st.members }
+  return t
+
+meta def layoutOf (t : Ty) : FnM Layout := do
+  let some (_, l) := (← getThe PrintState).aggs.fold (init := none) fun r _ (u, l) =>
+      r <|> if u == t then some (u, l) else none
+    | throwError "unreachable: no layout for `{t.c}`"
+  return l
+
+/-- The type of the member `m`. -/
+meta def memberTy (s : Syntax) (m : Member) : FnM Ty := do
+  if let some ty ← tyOfLean? (Lean.mkConst m.type) then return ty
+  if (scalarOfName? (resolveType (← getEnv) m.type)).isSome then
+    refuse s "floating-point types are not supported"
+  aggTy s m.type
+
+/-- The alignment of `t`, in bytes. -/
+meta def alignOf (t : Ty) : FnM Nat := do
+  if t.isAgg then return (← layoutOf t).align
+  return max 1 (t.bits / 8)
+
 /-- The C type `t` with `stars` pointers, and its spelling. `none` for `void`. -/
 meta def transTy (t : Syntax) (stars : Nat) : FnM (Option (Ty × String)) := do
   let star (s : String) := s ++ " *"
@@ -164,11 +236,11 @@ meta def transTy (t : Syntax) (stars : Nat) : FnM (Option (Ty × String)) := do
       let ty ← elabType (← liftMacroM (ptrType ⟨t⟩))
       synthesizeSyntheticMVarsNoPostponing
       isHandle ty
-    unless handle do refuse t "pointers to structs are not supported yet"
+    unless handle do refuse t "a pointer to a struct is supported only as a parameter"
     return some (.ptr spelled, star spelled)
   if stars > 1 then refuse t "a pointer to a pointer is supported only as a parameter"
-  let some ty ← tyOfLean? (Lean.mkConst name) | refuse t "structs and unions are not supported yet"
-  return some (ty, spelled)
+  if let some ty ← tyOfLean? (Lean.mkConst name) then return some (ty, spelled)
+  return some (← aggTy t name, spelled)
 
 meta def valueTy (t : Syntax) (stars : Nat) : FnM (Ty × String) := do
   let some r ← transTy t stars | refuse t "`void` is not a value's type"
@@ -184,7 +256,7 @@ meta partial def rangeOf (facts : Facts) (e : E) : Int × Int :=
   match e with
   | .lit _ v _ | .named _ _ v => (v, v)
   | .var t x => facts.getD x (tyRange t)
-  | .index t .. | .call t .. => tyRange t
+  | .index t .. | .call t .. | .load t _ | .zero t | .init t _ => tyRange t
   | .neg t a => let (l, h) := rangeOf facts a; within t (-h, -l)
   | .compl t _ => tyRange t
   | .not _ | .cmp .. | .land .. | .lor .. => (0, 1)
@@ -335,9 +407,11 @@ meta def transGlobal (s : Syntax) (x : Name) : FnM Typed := do
     modifyThe PrintState fun s => { s with consts := s.consts.push (n, c, text) }
   return ⟨.named c t v, t⟩
 
+mutual
+
 /-- Whether `e` reads something a call could change. -/
 meta partial def readsShared (statics : Std.HashSet String) : E → Bool
-  | .lit .. | .named .. => false
+  | .lit .. | .named .. | .zero _ => false
   | .var _ x => statics.contains x || x.startsWith "*"
   | .index _ a _ i => statics.contains a || readsShared statics i
   | .call .. => true
@@ -345,6 +419,28 @@ meta partial def readsShared (statics : Std.HashSet String) : E → Bool
   | .bin _ _ a b | .cmp _ _ a b | .land a b | .lor a b =>
     readsShared statics a || readsShared statics b
   | .cond _ c a b => readsShared statics c || readsShared statics a || readsShared statics b
+  | .load _ p => placeShared statics p
+  | .init _ ms => ms.any (readsShared statics ·.2)
+
+meta partial def placeShared (statics : Std.HashSet String) : CAst.Place → Bool
+  | .var x => statics.contains x
+  | .deref _ => true
+  | .member p _ => placeShared statics p
+  | .index p _ i => placeShared statics p || readsShared statics i
+
+end
+
+/-- The variable a place is in: `*p` for one reached through the pointer `p`. -/
+meta def _root_.CStyle.CAst.Place.root : CAst.Place → String
+  | .var x => x
+  | .deref p => "*" ++ p
+  | .member p _ | .index p _ _ => p.root
+
+/-- The indexes in a place. -/
+meta def _root_.CStyle.CAst.Place.indexes : CAst.Place → List E
+  | .var _ | .deref _ => []
+  | .member p _ => p.indexes
+  | .index p _ i => p.indexes ++ [i]
 
 meta def staticNames : FnM (Std.HashSet String) := do
   return (← getThe PrintState).statics.fold (fun s _ v => s.insert v.c) {}
@@ -450,6 +546,7 @@ meta partial def pureS (statics : Std.HashSet String) (s : S) : Bool :=
   | .skip | .decl .. | .declArr .. | .brk | .cont | .ret _ => true
   | .assign x _ => own x
   | .store _ a _ _ _ => own a
+  | .set _ p _ => own p.root
   | .call .. => false
   | .seq a b | .ite _ a b => pureS statics a && pureS statics b
   | .while _ b | .doWhile b _ => pureS statics b
@@ -463,6 +560,7 @@ meta def setsBit : E → Bool
 
 meta def arith (s : Syntax) (op : CAst.Op) (a b : Typed) : FnM Typed := do
   if a.t.isPtr || b.t.isPtr then refuse s "arithmetic on a pointer"
+  if a.t.isAgg || b.t.isAgg then refuse s "arithmetic on a struct or union"
   if a.t == .bool || b.t == .bool then refuse s "arithmetic on a `bool`"
   let (a, b) := (promote a, promote b)
   let facts := (← get).facts
@@ -489,18 +587,131 @@ meta def arith (s : Syntax) (op : CAst.Op) (a b : Typed) : FnM Typed := do
     return ⟨e, t⟩
   return ⟨.bin op t a b, t⟩
 
+/-! ### Objects -/
+
+/-- An object an expression names, as `transPlace` finds it. -/
+meta structure PlaceT where
+  p : CAst.Place
+  t : Ty
+  /-- The tests that its indexes are in bounds. -/
+  guards : Array E := #[]
+  root : Var
+  /-- Its length, if it is an array. -/
+  count : Option Nat := none
+  /-- Whether it has its type's alignment, which a member of a packed struct may not have. -/
+  aligned : Bool := true
+  deriving Inhabited
+
+meta def zeroOf (t : Ty) : E := if t.isAgg then .zero t else .lit t 0
+
+meta def allOf (gs : Array E) : E := (gs.extract 1).foldl .land gs[0]!
+
+/-- The value at `p`, of type `t`, as the plainest expression. -/
+meta def placeE (p : CAst.Place) (t : Ty) : E :=
+  match p with
+  | .var x => .var t x
+  | .deref x => if t.isAgg then .load t p else .var t ("*" ++ x)
+  | .index (.var a) n i => .index t a n i
+  | p => .load t p
+
+/-- The value of `pl`: zero where an index is out of bounds, as in the core. -/
+meta def PlaceT.read (pl : PlaceT) : E :=
+  if pl.guards.isEmpty then placeE pl.p pl.t
+  else .cond pl.t (allOf pl.guards) (placeE pl.p pl.t) (zeroOf pl.t)
+
+/-- The C name of the scalar variable `pl` is, if it is one: what facts are about. -/
+meta def PlaceT.scalarName? (pl : PlaceT) : Option String :=
+  if pl.t.isAgg then none else match pl.p with
+    | .var x => some x
+    | .deref x => some ("*" ++ x)
+    | _ => none
+
+/-- `pl` as where a call's result goes. -/
+meta def PlaceT.dest (pl : PlaceT) : CAst.Dest :=
+  match pl.scalarName?, pl.p with
+  | some x, _ | none, .var x => .var x
+  | none, p => .place p
+
+/-- `pl = e`, which writes nothing where an index is out of bounds, as in the core. -/
+meta def PlaceT.write (pl : PlaceT) (e : E) : S :=
+  let st := match pl.p with
+    | .var x => .assign x e
+    | .deref x => if pl.t.isAgg then .set pl.t pl.p e else .assign ("*" ++ x) e
+    | .index (.var a) n i => .store pl.t a n i e
+    | p => .set pl.t p e
+  if pl.guards.isEmpty then st else .ite (allOf pl.guards) st .skip
+
+meta def nameText (x : Syntax) : String := x.getId.eraseMacroScopes.toString (escape := false)
+
+/-- The member `m` of `pl`. -/
+meta def memberStep (s : Syntax) (pl : PlaceT) (m : String) : FnM PlaceT := do
+  if pl.count.isSome then refuse s "an array has no members"
+  unless pl.t.isAgg do refuse s "not a struct or union"
+  let l ← layoutOf pl.t
+  let some mem := l.members.find? (·.name == m) | refuse s s!"`{pl.t.c}` has no member `{m}`"
+  if mem.isBitField then refuse s "bit fields are not supported yet"
+  let t ← memberTy s mem
+  let align ← alignOf t
+  return { pl with p := .member pl.p m, t, count := mem.count,
+                   aligned := pl.aligned && l.align ≥ align && (mem.offset / 8) % align == 0 }
+
+/-- The members `x` names in `pl`, one for each part of a dotted name: `p->a.b`. -/
+meta def members (s : Syntax) (pl : PlaceT) (x : Syntax) : FnM PlaceT :=
+  x.getId.eraseMacroScopes.components.foldlM (fun pl m => memberStep s pl (m.toString (escape := false))) pl
+
+meta def isBrace (s : Syntax) : Bool := s.getNumArgs == 3 && s[0].isToken "{"
+
+meta def isZeroLit (s : Syntax) : Bool :=
+  (unparen s).isOfKind ``eNum && (unparen s)[0].isNatLit? == some 0
+
+/-- The members the values `items` of a braced initializer give, designated or in order. -/
+meta def initPairs (s : Syntax) (items : Array Syntax) (l : Layout) :
+    FnM (Array (Member × Syntax)) := do
+  let mut out := #[]
+  if items.any (·.isOfKind ``cfieldInit) then
+    for f in items do
+      unless f.isOfKind ``cfieldInit do refuse s "designated and positional values mixed"
+      let x := nameText f[1]
+      let some m := l.members.find? (·.name == x) | refuse f s!"`{l.cType}` has no member `{x}`"
+      if out.any (·.1.name == x) then refuse f s!"`{x}` is given twice"
+      out := out.push (m, f[3])
+  else
+    if items.size > l.members.size then refuse s "more values than members"
+    out := l.members.zip items
+  for (m, v) in out do
+    if m.isBitField then refuse v "bit fields are not supported yet"
+  if l.isUnion && out.size > 1 then refuse s "a union is given one member"
+  return out
+
+/-- `x` stored as a `t`. -/
+meta def convTo (s : Syntax) (x : Typed) (t : Ty) : FnM E := do
+  if t.isAgg || x.t.isAgg then
+    unless x.t == t do refuse s s!"not a `{t.c}`"
+    return x.e
+  return if t.isPtr then asPtr x t else conv x t
+
+/-- Whether `s` allocates, which C does with a function that may fail and needs `free`. -/
+meta partial def allocates (s : Syntax) : Bool :=
+  (s.isOfKind ``eCall && [`malloc, `calloc, `realloc, `free].contains s[0].getId) ||
+    s.getArgs.any allocates
+
+meta def allocMessage : String :=
+  "`malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is \
+    freed when the last reference goes"
+
 mutual
 
 /-- `x` as a condition. -/
 meta partial def transCondE (s : Syntax) : FnM E := do
   let x ← transE s
   if x.t == .bool then return x.e
+  if x.t.isAgg then refuse s "a struct is not a condition"
   return .cmp .ne x.t x.e (.lit x.t 0)
 
 /-- The index `i` into an array of `n`, in a type that holds it, and the test it needs, if any. -/
 meta partial def transIndex (s : Syntax) (n : Nat) : FnM (E × Option E) := do
   let i := promote (← transE s)
-  if i.t.isPtr || i.t == .bool then refuse s "not an index"
+  if i.t.isPtr || i.t.isAgg || i.t == .bool then refuse s "not an index"
   let (l, h) := rangeOf (← get).facts i.e
   -- A negative index is 0 in the core.
   let (i, l) : Typed × Int := if l ≥ 0 then (i, l) else
@@ -508,13 +719,89 @@ meta partial def transIndex (s : Syntax) (n : Nat) : FnM (E × Option E) := do
   if l ≥ 0 && h < n then return (i.e, none)
   return (i.e, some (.cmp .lt i.t i.e (.lit i.t n)))
 
-/-- The array `s` names. -/
-meta partial def arrayOf (s : Syntax) : FnM (Var × Nat) := do
+/-- The object `s` names: a variable, a member, an element or `*p`. -/
+meta partial def transPlace (s : Syntax) : FnM PlaceT := do
   let s := unparen s
-  unless s.isOfKind ``eVar && s[0].getId.isAtomic do refuse s "only an array variable can be indexed"
-  let some v ← lookup? s[0].getId | refuse s "unknown array"
-  let .array n := v.kind | refuse s "its length is not known in C, so it cannot be checked"
-  return (v, n)
+  match s.getKind with
+  | ``eVar =>
+    let cs := s[0].getId.components
+    let some v ← lookup? cs.head! | refuse s "unknown variable"
+    let pl : PlaceT ← match v.kind with
+      | .scalar => pure { p := .var v.c, t := v.t, root := v }
+      | .array n => pure { p := .var v.c, t := v.t, root := v, count := some n }
+      | .out => refuse s "a pointer parameter can only be read and written through, as `*p`"
+    cs.tail.foldlM (fun pl m => memberStep s pl (m.toString (escape := false))) pl
+  | ``eMember => members s (← transPlace s[0]) s[2]
+  | ``eArrow | ``eDeref =>
+    let p := unparen s[if s.isOfKind ``eArrow then 0 else 1]
+    let v? ← if p.isOfKind ``eVar && p[0].getId.isAtomic then lookup? p[0].getId else pure none
+    let some v := v? | refuse s "only a pointer parameter can be dereferenced"
+    unless v.kind == .out do
+      refuse s (if v.t.isPtr then "a handle cannot be dereferenced"
+        else "only a pointer parameter can be dereferenced")
+    let pl : PlaceT := { p := .deref v.c, t := v.t, root := v }
+    if s.isOfKind ``eDeref then return pl
+    members s pl s[2]
+  | ``eIndex =>
+    let b := unparen s[0]
+    if b.isOfKind ``eVar && b[0].getId.isAtomic then
+      if let some v ← lookup? b[0].getId then
+        unless v.kind matches .array _ do
+          refuse s "its length is not known in C, so it cannot be checked"
+    let pl ← transPlace b
+    let some n := pl.count | refuse s "only an array can be indexed"
+    let (i, test?) ← transIndex s[2] n
+    return { pl with p := .index pl.p n i, guards := pl.guards ++ test?.toArray, count := none }
+  | _ => refuse s "only a variable, a member, an element or `*p` can be read or written"
+
+/-- The value of the object `s` names. -/
+meta partial def readPlace (s : Syntax) : FnM Typed := do
+  let pl ← transPlace s
+  if pl.count.isSome then refuse s "an array can only be indexed"
+  return ⟨pl.read, pl.t⟩
+
+/-- The value `s`, stored as a `t`: braces give a struct of that type. -/
+meta partial def transValue (s : Syntax) (t : Ty) : FnM E := do
+  let s := unparen s
+  if t.isAgg && isBrace s then return ← transInit s s[1].getSepArgs t
+  convTo s (← transE s) t
+
+/-- The struct or union `t` with the members the initializer values `items` give. One holding a
+union is refused unless `unions`: outside a static variable, the bytes of a union outside the
+member given are unspecified in C, so such a variable is zeroed and then written member by member
+(`initWrites`). -/
+meta partial def transInit (s : Syntax) (items : Array Syntax) (t : Ty) (unions := false) :
+    FnM E := do
+  unless t.isAgg do refuse s "braces give an array, a struct or a union"
+  if t matches .agg _ true then
+    unless unions do
+      refuse s "a struct or union holding a union is given its members only where a variable is \
+        declared: declare one"
+  if items.isEmpty || (items.size == 1 && isZeroLit items[0]!) then return .zero t
+  let ms ← (← initPairs s items (← layoutOf t)).mapM fun (m, v) => do
+    if m.count.isSome then refuse v "an array member is set by its elements"
+    let mt ← memberTy v m
+    let v := unparen v
+    let e ← if mt.isAgg && isBrace v then transInit v v[1].getSepArgs mt unions
+      else if mt.isAgg && isZeroLit v then pure (.zero mt)
+      else transValue v mt
+    return (m.name, e)
+  return .init t ms.toList
+
+/-- The writes that give the object `pl`, all zero, the value `s`: a braced initializer's member by
+member. -/
+meta partial def initWrites (pl : PlaceT) (s : Syntax) : FnM (Array (PlaceT × E)) := do
+  let s := unparen s
+  unless isBrace s do return #[(pl, ← transValue s pl.t)]
+  let items := s[1].getSepArgs
+  if items.isEmpty || (items.size == 1 && isZeroLit items[0]!) then return #[]
+  let mut out := #[]
+  for (m, v) in ← initPairs s items (← layoutOf pl.t) do
+    if m.count.isSome then refuse v "an array member is set by its elements"
+    let sub ← memberStep v pl m.name
+    if sub.t.isAgg && isZeroLit v then continue
+    out := out ++ (← initWrites sub v)
+  return out
 
 /-- A callee's arguments. -/
 meta partial def transArgs (s : Syntax) (f : Callee) (args : Array Syntax) : FnM (List CAst.Arg) := do
@@ -523,13 +810,17 @@ meta partial def transArgs (s : Syntax) (f : Callee) (args : Array Syntax) : FnM
   for (a, (t, isOut)) in args.zip f.params do
     let a := unparen a
     if !isOut then
-      out := out.push (.val (conv (← transE a) t))
+      out := out.push (.val (← transValue a t))
       continue
-    if a.isOfKind ``eAddr && (unparen a[1]).isOfKind ``eVar then
-      let x := (unparen a[1])[0].getId
-      let some v ← lookup? x | refuse a "unknown variable"
-      unless v.kind == .scalar && v.t == t do refuse a "not a pointer to a variable of that type"
-      out := out.push (.ref v.c)
+    if a.isOfKind ``eAddr then
+      let pl ← transPlace a[1]
+      unless pl.count.isNone && pl.t == t do refuse a "not a pointer to a variable of that type"
+      unless pl.guards.isEmpty do
+        refuse a "an element's address is passed only with its index known to be in bounds: test it first"
+      unless pl.aligned do refuse a "a member of a packed struct may not be aligned for its type"
+      out := out.push (match pl.scalarName? with
+        | some x => .ref x
+        | none => .addr pl.p)
     else if a.isOfKind ``eVar then
       let some v ← lookup? a[0].getId | refuse a "unknown variable"
       unless v.kind == .out && v.t == t do refuse a "not a pointer to a variable of that type"
@@ -541,13 +832,15 @@ meta partial def transArgs (s : Syntax) (f : Callee) (args : Array Syntax) : FnM
 `dest`, or a new variable; this gives the result, `none` for `void` or where `dest` took it. -/
 meta partial def transCall (s : Syntax) (dest : Option (Ty → Option CAst.Dest) := none) :
     FnM (Option Typed) := do
+  if [`malloc, `calloc, `realloc, `free].contains s[0].getId then
+    refuse s allocMessage
   let f ← calleeOf s s[0].getId
   let args := s[2].getSepArgs
   if f.pure then
     let args ← transArgs s f args
     let es ← args.mapM fun
       | .val e => pure e
-      | .ref _ => refuse s "unreachable"
+      | .ref _ | .addr _ => refuse s "unreachable"
     let some (t, _) := f.ret | return none
     return some ⟨.call t f.c es, t⟩
   let hoist := (← get).hoist
@@ -584,7 +877,7 @@ meta partial def transE (s : Syntax) : FnM Typed := do
       | .array _ => refuse s "an array can only be indexed"
       | .out => refuse s "a pointer parameter can only be read and written through, as `*p`"
     if let some root := x.components.head? then
-      if !x.isAtomic && (← lookup? root).isSome then refuse s "structs are not supported yet"
+      if !x.isAtomic && (← lookup? root).isSome then return ← readPlace s
     transGlobal s x
   | ``eNum =>
     let n := s[0].isNatLit?.getD 0
@@ -608,13 +901,13 @@ meta partial def transE (s : Syntax) : FnM Typed := do
   | ``eChar => return ⟨.lit .i32 (← liftMacroM (charLitValue s[0])), .i32⟩
   | ``eNeg =>
     let x ← transE s[1]
-    if x.t == .bool || x.t.isPtr then refuse s "not a number"
+    if x.t == .bool || x.t.isPtr || x.t.isAgg then refuse s "not a number"
     let x := promote x
     if let .lit t v hex := x.e then return ⟨.lit t (t.wrap (-v)) hex, t⟩
     return ⟨.neg x.t x.e, x.t⟩
   | ``eCompl =>
     let x ← transE s[1]
-    if x.t == .bool || x.t.isPtr then refuse s "not an integer"
+    if x.t == .bool || x.t.isPtr || x.t.isAgg then refuse s "not an integer"
     let x := promote x
     return ⟨.compl x.t x.e, x.t⟩
   | ``eNot =>
@@ -623,20 +916,7 @@ meta partial def transE (s : Syntax) : FnM Typed := do
       | .cmp .eq t a b => .cmp .ne t a b
       | .cmp .ne t a b => .cmp .eq t a b
       | c => .not c, .bool⟩
-  | ``eDeref =>
-    let p := unparen s[1]
-    unless p.isOfKind ``eVar do refuse s "only a pointer parameter can be dereferenced"
-    let some v ← lookup? p[0].getId | refuse s "unknown pointer"
-    unless v.kind == .out do refuse s "only a pointer parameter to a scalar can be dereferenced"
-    return ⟨.var v.t ("*" ++ v.c), v.t⟩
-  | ``eIndex =>
-    let (v, n) ← arrayOf s[0]
-    let (i, test?) ← transIndex s[2] n
-    let e := E.index v.t v.c n i
-    match test? with
-    | none => return ⟨e, v.t⟩
-    -- Out of bounds the core reads zero.
-    | some c => return ⟨.cond v.t c e (.lit v.t 0), v.t⟩
+  | ``eDeref | ``eIndex | ``eMember | ``eArrow => readPlace s
   | ``eCast =>
     -- `(x) - y` and the like, for a variable `x`, parse as casts.
     let name? := if s[1].isOfKind ``tyName && (scalarName? ⟨s[1]⟩).isNone then some s[1][0].getId
@@ -647,8 +927,11 @@ meta partial def transE (s : Syntax) : FnM Typed := do
           return ← arith s .sub (← transE (Syntax.node .none ``eVar #[s[1][0]])) (← transE s[3][1])
         refuse s "ambiguous with a cast: write it without the parentheses"
     let (t, _) ← valueTy s[1] 0
+    -- `(T){ ... }` parses as a cast too.
+    if t.isAgg && isBrace s[3] then return ⟨← transInit s s[3][1].getSepArgs t, t⟩
     let x ← transE s[3]
     if t.isPtr then refuse s "unreachable"
+    if t.isAgg || x.t.isAgg then refuse s "C cannot cast a struct or union"
     return ⟨conv x t, t⟩
   | ``ePtrCast =>
     let (t, _) ← valueTy s[2] 1
@@ -658,7 +941,8 @@ meta partial def transE (s : Syntax) : FnM Typed := do
   | ``eSizeof =>
     if s[3].getNumArgs > 0 then return ⟨.named "sizeof(void *)" .size 8, .size⟩
     let (t, c) ← valueTy s[2] 0
-    return ⟨.named s!"sizeof({c})" .size (if t == .bool then 1 else t.bits / 8), .size⟩
+    let size ← if t.isAgg then pure (← layoutOf t).size else pure (if t == .bool then 1 else t.bits / 8)
+    return ⟨.named s!"sizeof({c})" .size size, .size⟩
   | ``eCond =>
     let c ← transCondE s[0]
     let facts := (← get).facts
@@ -668,6 +952,9 @@ meta partial def transE (s : Syntax) : FnM Typed := do
     let b ← unhoisted (transE s[4])
     modify fun st => { st with facts }
     if a.t == .bool && b.t == .bool then return ⟨.cond .bool c a.e b.e, .bool⟩
+    if a.t.isAgg || b.t.isAgg then
+      unless a.t == b.t do refuse s "its arms have different types"
+      return ⟨.cond a.t c a.e b.e, a.t⟩
     if a.t.isPtr || b.t.isPtr then
       let t := if a.t == .ptr "void" then b.t else a.t
       return ⟨.cond t c (asPtr a t) (asPtr b t), t⟩
@@ -679,8 +966,10 @@ meta partial def transE (s : Syntax) : FnM Typed := do
     match ← transCall s with
     | some x => return x
     | none => refuse s "its result is `void`"
-  | ``eMember | ``eArrow | ``eBraceInit | ``eBraceList | ``eCompound =>
-    refuse s "structs are not supported yet"
+  | ``eCompound =>
+    let (t, _) ← valueTy s[1] 0
+    return ⟨← transInit s s[4].getSepArgs t, t⟩
+  | ``eBraceInit | ``eBraceList => refuse s "braces need a type here: write `(T){ ... }`"
   | ``eStr => refuse s "strings are not supported yet"
   | _ =>
     let some op := binaryOp? ⟨s⟩ | refuse s "this expression is not supported"
@@ -697,6 +986,7 @@ meta partial def transE (s : Syntax) : FnM Typed := do
       | "<" => some .lt | "<=" => some .le | ">" => some .gt | ">=" => some .ge
       | "==" => some .eq | "!=" => some .ne | _ => none
     if let some c := cmp? then
+      if a.t.isAgg || b.t.isAgg then refuse s "C cannot compare structs or unions"
       if a.t.isPtr || b.t.isPtr then
         let t := if a.t == .ptr "void" then b.t else a.t
         return ⟨.cmp c t (asPtr a t) (asPtr b t), .bool⟩
@@ -753,6 +1043,8 @@ meta partial def calleeOf (s : Syntax) (g : Name) : FnM Callee := do
     refuse s "its prototype cannot be read"
   let d := normalizeNames d
   let (ret, params) ← signature d
+  if ret.any (·.1.isAgg) || params.any (·.t.isAgg) then
+    refuse s "an `extern` taking or returning a struct or union is not supported yet"
   let c := g.getString!
   modifyThe PrintState fun st =>
     if st.externs.any (·.2.1 == proto) then st
@@ -791,9 +1083,8 @@ meta partial def storing (s : Syntax) (t : Ty) (dest : CAst.Dest) : FnM (Array S
   let (pre, e?) ← hoisting do
     if s.isOfKind ``eCall then
       let r ← transCall s (some fun t' => if t' == t then some dest else none)
-      return r.map (conv · t)
-    let x ← transE s
-    return some (if t.isPtr then asPtr x t else conv x t)
+      return ← r.mapM (convTo s · t)
+    return some (← transValue s t)
   if let some e := e? then checkOrder s pre [e]
   return (pre, e?)
 
@@ -806,47 +1097,28 @@ meta partial def transAssignS (s : Syntax) : FnM (Array S) := do
       | some op => pure (some op)
       | none => refuse s "this operator is not supported"
     | none => pure none
-  if lv.isOfKind ``eIndex then
-    let (v, n) ← arrayOf lv[0]
-    if v.isConst then refuse s "it is `const`"
-    let (pre, (i, test?, e)) ← hoisting do
-      let (i, test?) ← transIndex lv[2] n
-      let e ← match op? with
-        | none => do
-          let x ← transE s[2]
-          pure (if v.t.isPtr then asPtr x v.t else conv x v.t)
-        | some op => do
-          pure (conv (← arith s op ⟨.index v.t v.c n i, v.t⟩ (← transE s[2])) v.t)
-      return (i, test?, e)
-    checkOrder s pre [i, e]
-    let st := S.store v.t v.c n i e
-    -- Out of bounds the core writes nothing.
-    return pre.push (match test? with
-      | some c => .ite c st .skip
-      | none => st)
-  let (x, t, isConst) ← do
-    if lv.isOfKind ``eVar then
-      let some v ← lookup? lv[0].getId | refuse lv "only variables, elements and `*p` can be assigned"
-      unless v.kind == .scalar do refuse lv "only variables, elements and `*p` can be assigned"
-      pure (v.c, v.t, v.isConst)
-    else if lv.isOfKind ``eDeref then
-      let p := unparen lv[1]
-      let v? ← if p.isOfKind ``eVar then lookup? p[0].getId else pure none
-      let some v := v? | refuse lv "only a pointer parameter can be written through"
-      unless v.kind == .out do refuse lv "only a pointer parameter can be written through"
-      pure ("*" ++ v.c, v.t, v.isConst)
-    else refuse lv "only variables, elements and `*p` can be assigned"
-  if isConst then refuse s "it is `const`"
-  let (pre, e?) ← match op? with
-    | none => storing s[2] t (.var x)
-    | some op => do
-      let (pre, e) ← hoisting do
-        return conv (← arith s op ⟨.var t x, t⟩ (← transE s[2])) t
-      checkOrder s pre [e]
-      pure (pre, some e)
-  learn x t e?
+  unless [``eVar, ``eDeref, ``eIndex, ``eMember, ``eArrow].contains lv.getKind do
+    refuse lv "only variables, members, elements and `*p` can be assigned"
+  let (pre, (pl, e?)) ← hoisting do
+    let pl ← transPlace lv
+    if pl.count.isSome then refuse lv "an array cannot be assigned"
+    if pl.root.isConst then refuse s "it is `const`"
+    match op? with
+    | none =>
+      let rhs := unparen s[2]
+      -- A call stores its result itself, unless the place may be out of bounds: the call is made
+      -- either way.
+      if rhs.isOfKind ``eCall && pl.guards.isEmpty then
+        let r ← transCall rhs (some fun t' => if t' == pl.t then some pl.dest else none)
+        return (pl, ← r.mapM (convTo rhs · pl.t))
+      return (pl, some (← transValue rhs pl.t))
+    -- The write is made only in bounds, where the read needs no test.
+    | some op =>
+      return (pl, some (conv (← arith s op ⟨placeE pl.p pl.t, pl.t⟩ (← transE s[2])) pl.t))
+  if let some e := e? then checkOrder s pre (pl.p.indexes ++ [e])
+  if let some x := pl.scalarName? then learn x pl.t e?
   return match e? with
-    | some e => pre.push (.assign x e)
+    | some e => pre.push (pl.write e)
     | none => pre
 
 /-- The constant the syntax `s` is. -/
@@ -859,29 +1131,38 @@ meta partial def transDecls (d : Syntax) : FnM (Array S) := do
   let mut out := #[]
   for decl in d[2].getSepArgs do
     let x := decl[1].getId
-    let (t, c) ← valueTy d[1] decl[0].getNumArgs
     let init := (if decl[3].getNumArgs == 2 then some decl[3][1] else none).map (·[0])
-    let brace := init.filter fun i => i.getNumArgs == 3 && i[0].isToken "{"
+    if init.any allocates then refuse decl allocMessage
+    let (t, c) ← valueTy d[1] decl[0].getNumArgs
+    let brace := init.filter isBrace
     let isArray := decl[2].getNumArgs > 0
     if isArray then
       let (n, es) ← arrayDecl decl t
       let y ← declareName decl x.toString
       modify fun st => { st with vars := st.vars.insert x { c := y, t, kind := .array n, isConst } }
-      out := out.push (.declArr c y n es)
+      out := out.push (.declArr t c y n es)
       continue
-    if brace.isSome then refuse decl "a braced initializer is supported only for an array"
+    if brace.isSome && !t.isAgg then
+      refuse decl "a braced initializer is supported only for an array, a struct or a union"
     -- The initializer is in the scope before the variable, where `int x = x;` reads the outer one.
     let y ← declareName decl x.toString
-    match init with
-    | some i =>
+    match init, brace, t with
+    | some i, some _, .agg _ true =>
+      -- C leaves the bytes of a union outside the member initialized unspecified: the variable is
+      -- zeroed with `{}`, and its members written.
+      let pl : PlaceT := { p := .var y, t, root := { c := y, t, kind := .scalar } }
+      let (pre, ws) ← hoisting (initWrites pl i)
+      checkOrder i pre (ws.toList.map (·.2))
+      out := out ++ pre.push (.decl c y (.zero t)) ++ ws.map fun (pl, e) => pl.write e
+    | some i, _, _ =>
       let (pre, e?) ← storing i t (.decl c y)
       out := out ++ pre
       if let some e := e? then out := out.push (.decl c y e)
       learn y t e?
     -- An uninitialized variable reads as zero in the core.
-    | none =>
-      out := out.push (.decl c y (.lit t 0))
-      learn y t (some (.lit t 0))
+    | none, _, _ =>
+      out := out.push (.decl c y (zeroOf t))
+      learn y t (some (zeroOf t))
     modify fun st => { st with vars := st.vars.insert x { c := y, t, kind := .scalar, isConst } }
   return out
 
@@ -893,10 +1174,12 @@ meta partial def arrayDecl (decl : Syntax) (t : Ty) : FnM (Nat × List E) := do
     | some i =>
       unless i.getNumArgs == 3 && i[0].isToken "{" do
         refuse decl "an array is initialized with a list of elements"
+      if t matches .agg _ true then
+        refuse decl "an array of unions, or of structs holding them, is not initialized with braces: \
+          assign its elements"
       let (pre, es) ← hoisting <| i[1].getSepArgs.mapM fun a => do
-        if a.isOfKind ``cfieldInit then refuse a "structs are not supported yet"
-        let x ← transE a
-        return if t.isPtr then asPtr x t else conv x t
+        if a.isOfKind ``cfieldInit then refuse a "an array's elements are given in order"
+        transValue a t
       unless pre.isEmpty do refuse decl "a call that writes something in an initializer"
       pure es
   let size := optional? decl[2][1]
@@ -1012,7 +1295,7 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
     let stepS ← unhoisted <| steps.mapM fun a => do
       let ss ← transAssignS a
       let #[x] := ss | refuse a "this step of a `for` is not supported"
-      unless x matches .assign .. | .store .. do
+      unless x matches .assign .. | .store .. | .set .. do
         refuse a "a step of a `for` that writes an element must have its index in bounds"
       return x
     modify fun st => { st with facts := top }
@@ -1105,6 +1388,19 @@ end
 
 /-! ### Files -/
 
+/-- The type of a scalar expression. -/
+meta def _root_.CStyle.CAst.E.ty : E → Ty
+  | .lit t .. | .named _ t _ | .var t _ | .index t .. | .neg t _ | .compl t _ | .bin _ t .. | .cond t ..
+  | .cast t .. | .call t .. | .load t _ | .zero t | .init t _ => t
+  | .not _ | .cmp .. | .land .. | .lor .. => .bool
+
+/-- `e` with each scalar in it its constant, if it is a constant. -/
+meta partial def foldConst (e : E) : Option E :=
+  match e with
+  | .zero _ => some e
+  | .init t ms => do return .init t (← ms.mapM fun (m, e) => return (m, ← foldConst e))
+  | e => do return .lit e.ty (← e.const?)
+
 /-- The static variables of the module printed: their declarations, and how its functions see
 them. -/
 meta def addStatics : PrintM Unit := do
@@ -1123,6 +1419,25 @@ meta def addStatics : PrintM Unit := do
       let value (e : E) : FnM Int := do
         let some v := e.const? | refuse decl "its initial value is not a constant"
         return v
+      let folded (e : E) : FnM E := do
+        let some e := foldConst e | refuse decl "its initial value is not a constant"
+        return e
+      if decl[2].getNumArgs > 0 && t.isAgg then
+        let (n, es) ← arrayDecl decl t
+        let es ← es.mapM folded
+        let init := if es.isEmpty then "" else s!" = \{{", ".intercalate (es.map E.initText)}}"
+        return ({ c := x.toString, t, kind := .array n, static := true }, s!"{head}[{n}]{init};")
+      if t.isAgg then
+        let init := if decl[3].getNumArgs == 2 then some decl[3][1][0] else none
+        let e ← match init with
+          | none => pure (.zero t)
+          -- A static variable's bytes outside the members given are zero, unions' too.
+          | some i =>
+            if isBrace i then transInit i i[1].getSepArgs t (unions := true) else transValue i t
+        let init := match ← folded e with
+          | .zero _ => ""
+          | e => " = " ++ e.initText
+        return ({ c := x.toString, t, kind := .scalar, static := true }, s!"{head}{init};")
       if decl[2].getNumArgs > 0 then
         let (n, es) ← arrayDecl decl t
         let vs ← es.mapM value
@@ -1154,6 +1469,9 @@ meta def checkNames : PrintM Unit := do
         st.fns.any (·.name == c) then
       throwError "cannot print as C: the constant `{c}` is a macro in C, and a variable or function \
         has the same name: rename one"
+    if st.members.contains c then
+      throwError "cannot print as C: the constant `{c}` is a macro in C, and a struct member has the \
+        same name: rename one"
   for (_, v) in st.statics.toList do
     if st.locals.contains v.c || st.fns.any (·.name == v.c) then
       throwError "cannot print as C: the static variable `{v.c}` shares its name with a variable or \
