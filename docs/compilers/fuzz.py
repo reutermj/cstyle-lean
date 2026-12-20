@@ -7,11 +7,12 @@ Run from the repository root, after `lake build`. Writes COUNT random functions,
 expression, storing them to a narrow variable or a bit field, storing a negated or parenthesized
 literal alone, or calling a function that writes through the pointers it is passed (`&x`, array
 elements and members, while its other arguments read the same variables, or a call of it as an
-argument of another) and returning its result and every variable after, or storing values of one
-type to another in each place C stores one, as a C file and a Lean file; compiles the C with GCC
-(-fwrapv, so signed overflow wraps as in the core) and elaborates the Lean with `lake env lean`;
-and compares each function's results on four inputs. A function the core rejects is counted, not
-compared: rejecting is allowed, a different answer is not.
+argument of another, also on the right of `&&` or `||` and in a `for`'s step) and returning its
+result and every variable after, or storing values of one type to another in each place C stores
+one, as a C file and a Lean file; compiles the C with GCC (-fwrapv, so signed overflow wraps as in
+the core) and elaborates the Lean with `lake env lean`; and compares each function's results on four
+inputs. A function the core rejects is counted, not compared: rejecting is allowed, a different
+answer is not.
 
 With --printed, also prints each function the core accepts as C (`c_source%`), compiles that with
 GCC and UBSan, and compares its results too. A function the printer rejects is counted.
@@ -169,7 +170,9 @@ def call(i, t):
              f'{t} f{i}_h({", ".join(f"{pt} {pn}" for pt, pn in hparams)}) {{ {writes} '
              f'return {call_expr(2, reads, t)}; }}\n')
   # The objects a pointer may reach, and the values the caller reads.
-  targets = ['x', 'y', 'a[0]', 'a[1]', 'a[2]', 's.m', 's.n', 'h->m', 'h->n']
+  # A struct on the heap half the time: the printer refuses `malloc`, and compares only the others.
+  heap = random.random() < .5
+  targets = ['x', 'y', 'a[0]', 'a[1]', 'a[2]', 's.m', 's.n'] + (['h->m', 'h->n'] if heap else [])
   vs = targets + ['z']
   def value(vs):
     e = call_expr(random.choice([0, 1, 2]), vs, t)
@@ -194,12 +197,20 @@ def call(i, t):
   callexpr, written = helper_call(vs, random.random() < .3)
   # The other operand of `>` reads none of what the call writes either.
   unwritten = [v for v in vs if v not in written]
+  # The left side of `&&` or `||` may read what the call on its right writes: C reads it first.
+  left = lambda: f'{value(vs)} {random.choice(["<", ">", "=="])} {value(vs)}'
+  op = random.choice(['&&', '||'])
   stmt = random.choice([f'{t} r = {callexpr};',
                         f'{t} r = 0; r = {callexpr};',
-                        f'{t} r = 0; if ({callexpr} > {value(unwritten)}) {{ r = 1; }}'])
+                        f'{t} r = 0; if ({callexpr} > {value(unwritten)}) {{ r = 1; }}',
+                        f'{t} r = 0; if ({left()} {op} {callexpr} > {value(unwritten)}) {{ r = 1; }}',
+                        f'{t} r = ({left()} {op} {callexpr} < {value(unwritten)}) ? x : z;',
+                        f'{t} r = 0; for (uint32_t k = 0; k < 3; r += {callexpr}) '
+                        f'{{ k += 1; if (k == 2) continue; r ^= 1; }}'])
   body = (f'{t} x = px; {t} y = py; {t} z = pz; {t} a[3] = {{ px, py, 7 }}; '
-          f'struct S{i} s = {{ py, pz }}; struct S{i} *h = malloc(sizeof(struct S{i})); '
-          f'h->m = pz; h->n = px; {stmt} return ' +
+          f'struct S{i} s = {{ py, pz }}; ' +
+          (f'struct S{i} *h = malloc(sizeof(struct S{i})); h->m = pz; h->n = px; ' if heap else '') +
+          f'{stmt} return ' +
           ' + '.join(f'(uint64_t){v} * {m}ull' for v, m in
                      zip(['r'] + targets + ['z'], [1000003, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31])) +
           ';')
