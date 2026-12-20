@@ -26,6 +26,7 @@ PRINTS = [
     "shifts",
     "sort",
     "struct_arraymember",
+    "struct_bitfield",
     "struct_nested",
     "struct_small",
     "switch_vm",

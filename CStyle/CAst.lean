@@ -137,6 +137,11 @@ inductive E where
   | call (t : Ty) (f : String) (args : List E)
   /-- The value of type `t` at `p`. -/
   | load (t : Ty) (p : Place)
+  /-- The value of the bit field at `p`, `w` bits wide and `signed` or not, converted to `t`, which
+  holds every value of the field. C gives a bit field a type of its own: `int` for one narrower than
+  `int`, and under GCC a type of the field's width for a wider one, in which `+` and `<<` wrap at
+  that width. So it is read cast to `t`, but for a `bool`, which reads as 0 or 1 anyway. -/
+  | field (t : Ty) (p : Place) (w : Nat) (signed : Bool)
   /-- The struct or union `t` with every byte zero. -/
   | zero (t : Ty)
   /-- The struct `t` with the members `ms` given, in that order, and every other one zero. -/
@@ -179,7 +184,8 @@ inductive S where
   | assign (x : String) (e : E)
   /-- `a[i] = e;`, for an array of `n` elements of type `t`. Undefined unless `0 ≤ i < n`. -/
   | store (t : Ty) (a : String) (n : Len) (i e : E)
-  /-- `p = e;`, for a value of type `t`. -/
+  /-- `p = e;`, for a value of type `t`. A bit field keeps the low bits of `e`, as GCC and Clang
+  convert to it, signed or not; so does one an initializer (`init`) gives. -/
   | set (t : Ty) (p : Place) (e : E)
   | call (dest : Option Dest) (f : String) (args : List Arg)
   | ite (c : E) (a b : S)
@@ -226,7 +232,7 @@ def Cmp.eval (op : Cmp) (a b : Int) : Bool :=
 /-- The value of an expression without variables or calls, unless it is undefined. -/
 def E.const? : E → Option Int
   | .lit _ v _ | .named _ _ v => some v
-  | .var .. | .index .. | .call .. | .load .. | .zero _ | .init .. => none
+  | .var .. | .index .. | .call .. | .load .. | .field .. | .zero _ | .init .. => none
   | .neg t a => do return t.wrap (-(← a.const?))
   | .compl t a => do return t.wrap (-(← a.const?) - 1)
   | .not a => do return if (← a.const?) == 0 then 1 else 0
@@ -312,6 +318,7 @@ def E.text : E → String × Nat
     | _, _ => (s!"({t.c}){E.atPrec a 100}", 100)
   | .call _ f args => (s!"{f}({E.argTexts args})", 1000)
   | .load _ p => (Place.text p, if p matches .deref _ then 100 else 1000)
+  | .field t p .. => if t == .bool then (Place.text p, 1000) else (s!"({t.c}){Place.text p}", 100)
   | .zero t => litText t 0 false
   | .init t ms => (s!"({t.c})\{ {E.memberInits ms} }", 1000)
 
@@ -364,6 +371,7 @@ value, an argument. A cast to a type holding every value is left to C, and a sma
 no type. -/
 def E.stored : E → String
   | .cast t s a => if t.holds s then E.stored a else (E.text (.cast t s a)).1
+  | .field _ p .. => Place.text p
   | .lit t v hex =>
     if t.bits < 32 && t != .bool then (litText .i32 v hex).1 else (litText t v hex).1
   | e => e.text.1

@@ -459,3 +459,42 @@ implements uint32_t arrays(int32_t i, uint32_t v, uint32_t n) {
   r += total_of(mine.r, 4);
   return r + (uint32_t)span(vs, n % 4) + local[5];
 }
+
+/-! Bit fields: read as the type they promote to, written wrapping to their width, in a packed
+struct, through a pointer and in a union. -/
+struct dev_regs { uint32_t mode : 3; int32_t delta : 5; uint64_t addr : 40; bool on : 1;
+                  uint64_t tiny : 4; int64_t offs : 33; };
+struct __attribute__((packed)) packed_bits { uint8_t a : 6; uint16_t b : 9; int8_t c : 3; };
+union bits_or_bytes { struct packed_bits p; uint8_t bytes[3]; };
+
+static struct dev_regs saved = { .mode = 5, .delta = -3, .addr = 0xffffffffff };
+
+void shift_addr(struct dev_regs *r, uint32_t k) {
+  r->addr <<= k & 7;
+  r->delta += 20;
+  r->on = !r->on;
+}
+
+export uint64_t bit_regs<model *m>(uint32_t a, int32_t b, uint64_t c) { return c; }
+implements uint64_t bit_regs(uint32_t a, int32_t b, uint64_t c) {
+  struct dev_regs r = { .mode = a & 7, .delta = 21, .addr = c >> 24, .tiny = 9 };
+  r.mode += a;
+  r.delta -= (int32_t)(a & 15);
+  r.addr += c;
+  r.tiny = r.tiny * 3;
+  r.offs = (int64_t)b * 1000;
+  r.offs -= 1;
+  shift_addr(&r, a);
+  saved.mode ^= r.mode;
+  struct packed_bits p = { .a = 63, .b = (uint16_t)(a & 511), .c = -4 };
+  p.a += 1;
+  p.c -= (int8_t)(b & 3);
+  union bits_or_bytes u = { .p = p };
+  u.p.c = (int8_t)(b & 3);
+  u.bytes[0] ^= 0x55;
+  u.p.b += 1;
+  int32_t neg = r.delta - 16 + p.c;
+  uint64_t sum = r.addr + (r.addr << 30) + (uint64_t)(r.tiny - 1) + (uint64_t)r.offs;
+  return sum + (uint64_t)neg + r.mode + (r.on ? 7 : 0) + p.a + p.b + saved.mode +
+    (uint64_t)(u.bytes[0] ^ u.bytes[1] ^ u.bytes[2]) + u.p.a;
+}

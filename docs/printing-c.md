@@ -126,13 +126,20 @@ and why; and the same for each function printed alone. Nothing downstream parses
 
 ## What it supports
 
-Integers, `bool`, enums, handles, and structs and unions with C's layout; local, parameter and
-static variables; arrays of these with a fixed length; array parameters (below); pointer parameters
-to a scalar or a struct;
-members, elements and `p->m` at any depth, such as `h.devices[d].cores[i].claimed`; passing the
-address of a variable, a member or an element whose index is known to be in bounds; designated and
-positional initializers and `(T){ ... }`; all statements of the core; calls of other functions,
-implementations and `extern`s; constants, as macros.
+Integers, `bool`, enums, handles, and structs and unions with C's layout, bit fields included;
+local, parameter and static variables; arrays of these with a fixed length; array parameters
+(below); pointer parameters to a scalar or a struct; members, elements and `p->m` at any depth,
+such as `h.devices[d].cores[i].claimed`; passing the address of a variable, a member or an element
+whose index is known to be in bounds; designated and positional initializers and `(T){ ... }`; all
+statements of the core; calls of other functions, implementations and `extern`s; constants, as
+macros.
+
+A bit field's type in C is the compiler's choice: one narrower than `int` promotes to `int`, as in
+the core, and under GCC a wider one has a type of its own width, in which `+` and `<<` wrap there.
+So a bit field is read cast to the type the core gives it, `(int32_t)s.mode` or `(uint64_t)s.addr`.
+A store keeps the value's low bits, as GCC and Clang convert to a bit field, signed or not; a
+constant stored to one is printed as the value it keeps. A bit field has no address, so it cannot
+be passed by `&`.
 
 The core has zeros where C leaves a struct's padding unspecified, and where it leaves unspecified the
 bytes of a union outside the member a designated initializer gives. So:
@@ -159,7 +166,7 @@ function taking an array is printed `static`, so only the printed C calls it, an
 passed is always the array's own. A function C code calls cannot take one: an implementation's
 parameters cannot be arrays, and `c_source% [f]` refuses an `f` with an array parameter.
 
-Not yet: bit fields, arrays of unions or of structs holding them with a braced initializer, a `T *p`
+Not yet: arrays of unions or of structs holding them with a braced initializer, a `T *p`
 parameter that is indexed, strings, floating point, `extern`s taking or returning a struct, and
 functions calling each other. A call that writes something in an arm of `?:` or in the condition of
 a `for` or `do` is refused, as the core refuses it.

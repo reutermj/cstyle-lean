@@ -299,6 +299,8 @@ meta partial def rangeOf (facts : Facts) (e : E) : Int × Int :=
   | .lit _ v _ | .named _ _ v => (v, v)
   | .var t x => facts.getD x (tyRange t)
   | .index t .. | .call t .. | .load t _ | .zero t | .init t _ => tyRange t
+  | .field t _ w sg =>
+    if t == .bool then (0, 1) else if sg then (-2 ^ (w - 1), 2 ^ (w - 1) - 1) else (0, 2 ^ w - 1)
   | .neg t a => let (l, h) := rangeOf facts a; within t (-h, -l)
   | .compl t _ => tyRange t
   | .not _ | .cmp .. | .land .. | .lor .. => (0, 1)
@@ -379,10 +381,16 @@ meta structure Typed where
   t : Ty
   deriving Inhabited
 
+/-- Whether `t` holds every value of a bit field `w` bits wide, `signed` or not. -/
+meta def holdsField (t : Ty) (w : Nat) (signed : Bool) : Bool :=
+  !(t == .bool || t.isPtr || t.isAgg) && (if t.signed then w < t.bits || signed && w == t.bits
+    else !signed && w ≤ t.bits)
+
 meta def conv (x : Typed) (t : Ty) : E :=
   if x.t == t then x.e
   else match x.e with
     | .lit _ v hex => if t.isPtr then .cast t x.t x.e else .lit t (t.wrap v) hex
+    | .field _ p w sg => if holdsField t w sg then .field t p w sg else .cast t x.t x.e
     | e => .cast t x.t e
 
 /-- C's integer promotion. -/
@@ -461,7 +469,7 @@ meta partial def readsShared (statics : Std.HashSet String) : E → Bool
   | .bin _ _ a b | .cmp _ _ a b | .land a b | .lor a b =>
     readsShared statics a || readsShared statics b
   | .cond _ c a b => readsShared statics c || readsShared statics a || readsShared statics b
-  | .load _ p => placeShared statics p
+  | .load _ p | .field _ p .. => placeShared statics p
   | .init _ ms => ms.any (readsShared statics ·.2)
 
 meta partial def placeShared (statics : Std.HashSet String) : CAst.Place → Bool
@@ -647,6 +655,8 @@ meta structure PlaceT where
   count : Option CAst.Len := none
   /-- Whether it has its type's alignment, which a member of a packed struct may not have. -/
   aligned : Bool := true
+  /-- Its width, if it is a bit field. -/
+  width : Option Nat := none
   deriving Inhabited
 
 meta def zeroOf (t : Ty) : E := if t.isAgg then .zero t else .lit t 0
@@ -661,10 +671,32 @@ meta def placeE (p : CAst.Place) (t : Ty) : E :=
   | .index (.var a) n i => .index t a n i
   | p => .load t p
 
+/-- The type a bit field of type `t` and width `w` is read as: `int` where that holds its values,
+as the core promotes it, whatever `t` is. -/
+meta def fieldTy (t : Ty) (w : Nat) : Ty :=
+  if t != .bool && w < (if t.signed then 33 else 32) then .i32 else t
+
+/-- The value of `pl`, where its indexes are in bounds. -/
+meta def PlaceT.value (pl : PlaceT) : Typed :=
+  match pl.width with
+  | some w => let t := fieldTy pl.t w; ⟨.field t pl.p w pl.t.signed, t⟩
+  | none => ⟨placeE pl.p pl.t, pl.t⟩
+
 /-- The value of `pl`: zero where an index is out of bounds, as in the core. -/
-meta def PlaceT.read (pl : PlaceT) : E :=
-  if pl.guards.isEmpty then placeE pl.p pl.t
-  else .cond pl.t (allOf pl.guards) (placeE pl.p pl.t) (zeroOf pl.t)
+meta def PlaceT.read (pl : PlaceT) : Typed :=
+  let v := pl.value
+  if pl.guards.isEmpty then v else ⟨.cond v.t (allOf pl.guards) v.e (zeroOf v.t), v.t⟩
+
+/-- `e`, of the type of a bit field of width `w`, as stored to it: a constant is the one the field
+keeps, which C would otherwise warn about. -/
+meta def fieldValue (t : Ty) (w : Nat) (e : E) : E :=
+  match e.const? with
+  | some v =>
+    if t == .bool then e
+    else
+      let low := v % 2 ^ w
+      .lit t (if t.signed && low ≥ 2 ^ (w - 1) then low - 2 ^ w else low)
+  | none => e
 
 /-- The C name of the scalar variable `pl` is, if it is one: what facts are about. -/
 meta def PlaceT.scalarName? (pl : PlaceT) : Option String :=
@@ -681,6 +713,9 @@ meta def PlaceT.dest (pl : PlaceT) : CAst.Dest :=
 
 /-- `pl = e`, which writes nothing where an index is out of bounds, as in the core. -/
 meta def PlaceT.write (pl : PlaceT) (e : E) : S :=
+  let e := match pl.width with
+    | some w => fieldValue pl.t w e
+    | none => e
   let st := match pl.p with
     | .var x => .assign x e
     | .deref x => if pl.t.isAgg then .set pl.t pl.p e else .assign ("*" ++ x) e
@@ -696,10 +731,10 @@ meta def memberStep (s : Syntax) (pl : PlaceT) (m : String) : FnM PlaceT := do
   unless pl.t.isAgg do refuse s "not a struct or union"
   let l ← layoutOf pl.t
   let some mem := l.members.find? (·.name == m) | refuse s s!"`{pl.t.c}` has no member `{m}`"
-  if mem.isBitField then refuse s "bit fields are not supported yet"
   let t ← memberTy s mem
   let align ← alignOf t
   return { pl with p := .member pl.p m, t, count := mem.count.map .const,
+                   width := if mem.isBitField then some mem.bits else none,
                    aligned := pl.aligned && l.align ≥ align && (mem.offset / 8) % align == 0 }
 
 /-- The members `x` names in `pl`, one for each part of a dotted name: `p->a.b`. -/
@@ -725,8 +760,6 @@ meta def initPairs (s : Syntax) (items : Array Syntax) (l : Layout) :
   else
     if items.size > l.members.size then refuse s "more values than members"
     out := l.members.zip items
-  for (m, v) in out do
-    if m.isBitField then refuse v "bit fields are not supported yet"
   if l.isUnion && out.size > 1 then refuse s "a union is given one member"
   return out
 
@@ -810,7 +843,7 @@ meta partial def transPlace (s : Syntax) : FnM PlaceT := do
 meta partial def readPlace (s : Syntax) : FnM Typed := do
   let pl ← transPlace s
   if pl.count.isSome then refuse s "an array can only be indexed"
-  return ⟨pl.read, pl.t⟩
+  return pl.read
 
 /-- The value `s`, stored as a `t`: braces give a struct of that type. -/
 meta partial def transValue (s : Syntax) (t : Ty) : FnM E := do
@@ -838,7 +871,7 @@ meta partial def transInit (s : Syntax) (items : Array Syntax) (t : Ty) (unions 
     let e ← if mt.isAgg && isBrace v then transInit v v[1].getSepArgs mt unions
       else if mt.isAgg && isZeroLit v then pure (.zero mt)
       else transValue v mt
-    return (m.name, e)
+    return (m.name, if m.isBitField then fieldValue mt m.bits e else e)
   return .init t ms.toList
 
 /-- The writes that give the object `pl`, all zero, the value `s`: a braced initializer's member by
@@ -879,6 +912,7 @@ meta partial def transArgs (s : Syntax) (f : Callee) (args : Array Syntax) : FnM
     if a.isOfKind ``eAddr then
       let pl ← transPlace a[1]
       unless pl.count.isNone && pl.t == t do refuse a "not a pointer to a variable of that type"
+      if pl.width.isSome then refuse a "a bit field has no address"
       unless pl.guards.isEmpty do
         refuse a "an element's address is passed only with its index known to be in bounds: test it first"
       unless pl.aligned do refuse a "a member of a packed struct may not be aligned for its type"
@@ -1231,7 +1265,7 @@ meta partial def transAssignS (s : Syntax) : FnM (Array S) := do
       return (pl, some (← transValue rhs pl.t))
     -- The write is made only in bounds, where the read needs no test.
     | some op =>
-      return (pl, some (conv (← arith s op ⟨placeE pl.p pl.t, pl.t⟩ (← transE s[2])) pl.t))
+      return (pl, some (conv (← arith s op pl.value (← transE s[2])) pl.t))
   if let some e := e? then checkOrder s pre (pl.p.indexes ++ [e])
   if let some x := pl.scalarName? then learn x pl.t e?
   return match e? with
@@ -1532,7 +1566,7 @@ end
 /-- The type of a scalar expression. -/
 meta def _root_.CStyle.CAst.E.ty : E → Ty
   | .lit t .. | .named _ t _ | .var t _ | .index t .. | .neg t _ | .compl t _ | .bin _ t .. | .cond t ..
-  | .cast t .. | .call t .. | .load t _ | .zero t | .init t _ => t
+  | .cast t .. | .call t .. | .load t _ | .field t .. | .zero t | .init t _ => t
   | .not _ | .cmp .. | .land .. | .lor .. => .bool
 
 /-- `e` with each scalar in it its constant, if it is a constant. -/
