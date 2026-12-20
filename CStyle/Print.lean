@@ -78,7 +78,9 @@ meta structure PrintState where
   /-- Names functions declare, which no macro may share. -/
   locals : Std.HashSet String := {}
   /-- The structs and unions used, by the name of the declaration with their layout. -/
-  aggs : Std.HashMap Name (Ty × Layout) := {}
+  aggs : Std.HashMap Name Ty := {}
+  /-- Their layouts, by C spelling. -/
+  layouts : Std.HashMap String Layout := {}
   /-- Their members' names, which no macro may share either. -/
   members : Std.HashSet String := {}
 
@@ -165,7 +167,7 @@ member's padding lies under another member's value is refused. -/
 meta partial def aggTy (s : Syntax) (n : Name) : FnM Ty := do
   let env ← getEnv
   let r := resolveType env n
-  if let some (t, _) := (← getThe PrintState).aggs[r]? then return t
+  if let some t := (← getThe PrintState).aggs[r]? then return t
   let some l := getLayout? env r |
     refuse s s!"`{n}` has no C layout: it is a `lean struct`, or holds pointers"
   if l.cType.isEmpty then refuse s s!"`{n}` has no C spelling"
@@ -187,13 +189,11 @@ meta partial def aggTy (s : Syntax) (n : Name) : FnM Ty := do
             padding unspecified, where the core has zeros"
   let t := Ty.agg l.cType unions
   modifyThe PrintState fun st => { st with
-    aggs := st.aggs.insert r (t, l), members := l.members.foldl (·.insert ·.name) st.members }
+    aggs := st.aggs.insert r t, layouts := st.layouts.insert l.cType l, members := l.members.foldl (·.insert ·.name) st.members }
   return t
 
 meta def layoutOf (t : Ty) : FnM Layout := do
-  let some (_, l) := (← getThe PrintState).aggs.fold (init := none) fun r _ (u, l) =>
-      r <|> if u == t then some (u, l) else none
-    | throwError "unreachable: no layout for `{t.c}`"
+  let some l := (← getThe PrintState).layouts[t.c]? | throwError "unreachable: no layout for `{t.c}`"
   return l
 
 /-- The type of the member `m`. -/
