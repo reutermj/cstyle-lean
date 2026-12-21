@@ -186,8 +186,9 @@ is a heap object or `NULL`, freed when its last reference goes. In summary:
   reach one object, `f(&x, &x)` or a `static` variable `g` passed as `&g` to a function that also
   uses `g`, where the function writes through either; a literal `NULL` for a parameter the
   function uses only through `*p` or `p->x`, which takes the object it points to, not a pointer, so
-  `NULL` has nothing to pass (a pointer variable holding `NULL` is passed, and the write does
-  nothing). A parameter compared with `NULL` stays a pointer, and `NULL` passes as in C.
+  `NULL` has nothing to pass (a pointer variable holding `NULL`, or a cast `(T *)NULL`, is passed:
+  a read gives zero and a write does nothing). A parameter compared with `NULL` stays a pointer, and
+  `NULL` passes as in C.
 - **Same.** `malloc`/`calloc` of a `T` or of `n` of them, `p->x`, `*p`, `p[i]`, `p == NULL`, writes
   through a `T *p` or `T a[]` parameter seen by the caller, out-parameters `T **out`.
 - **Choices.** `malloc` returns zeroed memory (reading uninitialized memory is undefined in C) and
