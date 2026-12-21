@@ -4123,7 +4123,9 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     if raw[1].isOfKind ``tyStruct then
       let kw := Syntax.mkStrLit (typeKeyword ⟨raw[1]⟩)
       return #[← `(command| cstyle_typedef_tag% $kw $(⟨raw[1][1]⟩) $name)]
-    let decl := s!"typedef {" ".intercalate (cTokens raw[1])} {name.getId};"
+    -- `char` is unsigned in the kernel and on ARM64 Linux, and signed in the core.
+    let spelled := if scalarName? ⟨raw[1]⟩ == some "char" then ["int8_t"] else cTokens raw[1]
+    let decl := s!"typedef {" ".intercalate spelled} {name.getId};"
     return #[← `(command| public abbrev $name := $(← transType ⟨raw[1]⟩)),
       ← cTypeDeclOf name decl (typeRefs raw[1])]
   | ``dIncomplete =>

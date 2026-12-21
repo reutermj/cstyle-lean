@@ -210,6 +210,10 @@ the zero, the string's bytes are given as elements, `{97, 98, 99}`, since GCC wa
 that does not end in one.
 A string longer than the array is refused: the core keeps the bytes that fit, and C refuses it.
 
+`char` is signed in the core and unsigned in the kernel and on ARM64 Linux, so a local, a struct's
+member or a typedef declared `char` is printed `int8_t`, in the file and in the API's header, and a
+parameter cannot be `char`. The test of the printed C compiles it with `-funsigned-char`.
+
 Not yet: a `T *p` parameter that is indexed, strings other than an array's initializer, floating
 point, and `extern`s taking or returning a struct. A call that writes something in an arm of `?:`
 or in the condition of a `for` or `do` is refused, as the core refuses it.

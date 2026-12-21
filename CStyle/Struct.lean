@@ -115,7 +115,10 @@ meta def memberType (t : TSyntax `ctype) : CommandElabM MemberType := do
     let some (n, some bits) := scalarInfo c
       | throwErrorAt t "`{c}` cannot be a struct member"
     let isInteger := c != "float" && c != "double"
-    return { name := n, bits, align := bits / 8, cType := c, isInteger }
+    -- `char` is unsigned in the kernel and on ARM64 Linux, and signed in the core: the declaration
+    -- C reads the member through says `int8_t`.
+    return { name := n, bits, align := bits / 8, cType := if c == "char" then "int8_t" else c,
+             isInteger }
   let ref := t.raw[if t.raw.isOfKind ``tyName then 0 else 1]
   let n ← liftTermElabM <| realizeGlobalConstNoOverloadWithInfo ref
   checkSpelling ref (typeKeyword t) ref.getId n

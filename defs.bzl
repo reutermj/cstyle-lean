@@ -437,6 +437,9 @@ def cstyle_c_source(name, module, module_name, targets, api = None, impl = None,
             srcs = [test + ".c"],
             copts = [
                 "-fwrapv",
+                # `char` is unsigned in the kernel and on ARM64 Linux: the printed C must not
+                # rely on its being signed, as on the hosts the test runs on.
+                "-funsigned-char",
                 "-fsanitize=undefined",
                 "-fsanitize-trap=undefined",
             ],
