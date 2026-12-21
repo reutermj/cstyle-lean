@@ -1201,6 +1201,10 @@ syntax (name := cIfRef) "c_ifref%" ident num term:max term:max : term
 /-- `c_arg% f k e`: `e` as argument `k` of `f`. A pointer where `f` takes the value is the object
 it points to (zero for `NULL`); a value where `f` takes a pointer is a new object holding it. -/
 syntax (name := cArg) "c_arg%" ident num term:max : term
+/-- `c_valarg% f k e`: `c_arg% f k e` for a value `e` that nothing writes back, not an lvalue passed
+by address: an error if `f` writes through argument `k` and `e` is a number or a C struct, which
+`c_arg%` would pass as a new object, so that the write is lost, where C rejects it. -/
+syntax (name := cValArg) "c_valarg%" ident num term:max : term
 /-- `c_ptr% (T) e`: the value of a pointer variable `T *x = e`: a heap array if `e` is one,
 otherwise a pointer to one `T`. -/
 syntax (name := cPtr) "c_ptr%" "(" term ")" term:max : term
@@ -1384,10 +1388,9 @@ meta def isRefArg (a : Syntax) : Lean.Elab.Term.TermElabM Bool := do
     return r
   catch _ => saved.restore; return true
 
-/-- Why the call of `f`, which takes the parameters `refs` by reference, cannot be in an expression
-where it is, `place` (see `c_call%`), with the arguments `args`. -/
-meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) (args : Array Syntax) :
-    Lean.Elab.Term.TermElabM String := do
+/-- How an error names argument `k` of `f`: by its parameter's name, from `f`'s type, or else by
+its position among the C arguments, after the model parameters and static variables. -/
+meta def paramText (f : Syntax) : Lean.Elab.Term.TermElabM (Nat → String) := do
   let n ← modelParamsOf f
   let statics ← staticNamesOf f
   -- The parameters' names, from `f`'s type: its explicit binders are its parameters, in order.
@@ -1399,10 +1402,24 @@ meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) (args : A
         let ty ← Lean.Meta.inferType (← Lean.Elab.Term.elabTerm f none)
         pure (explicit (← instantiateMVars ty))
     catch _ => pure #[]
-  let isStatic (k : Nat) := n ≤ k && k < n + statics.size
-  let param (k : Nat) := match names[k]? with
+  return fun k => match names[k]? with
     | some x => s!"its parameter `{x}`"
     | none => s!"its argument {k + 1 - n - statics.size}"
+
+/-- The error for argument `k` of a call of `f`, which `f` writes through, where it is not a
+reference, so the write cannot go back. -/
+meta def refArgError (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM String := do
+  return s!"`{f.getId.eraseMacroScopes}` writes through {(← paramText f) k}, so the argument for \
+    it must be an array, a pointer or an address, `&x`, for the write to go back to"
+
+/-- Why the call of `f`, which takes the parameters `refs` by reference, cannot be in an expression
+where it is, `place` (see `c_call%`), with the arguments `args`. -/
+meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) (args : Array Syntax) :
+    Lean.Elab.Term.TermElabM String := do
+  let n ← modelParamsOf f
+  let statics ← staticNamesOf f
+  let param ← paramText f
+  let isStatic (k : Nat) := n ≤ k && k < n + statics.size
   let what (k : Nat) := if isStatic k then s!"the static variable `{statics[k - n]!}`"
     else s!"through {param k}"
   let g := f.getId.eraseMacroScopes
@@ -1417,9 +1434,7 @@ meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) (args : A
       if isStatic k then return false
       let some a := args[k]? | return false
       return !(← isRefArg a)
-    if let some k := bad then
-      return s!"`{g}` writes through {param k}, so the argument for it must be an array, a \
-        pointer or an address, `&x`, for the write to go back to"
+    if let some k := bad then return ← refArgError f k
     return s!"{writes}, so a call of it can only be a statement, an assignment's value, an \
       initializer or a `return`, or in an `if` or `while` condition, for the writes to go back"
 
@@ -1774,6 +1789,29 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
   -- it alone reported one.
   try Lean.Elab.Term.ensureHasType expected? v
   catch ex => throw (if (← instantiateMVars v).hasSyntheticSorry then ex else err)
+
+@[term_elab cValArg] meta def elabCValArg : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let f : Ident := ⟨stx[1]⟩
+  let k := stx[2].isNatLit?.getD 0
+  if (← refsOf f).contains k then
+    -- Elaborated alone, a pointer or an array is of its own type; `NULL` needs the parameter's.
+    let saved ← saveState
+    let ty? ← try
+        Lean.Elab.Term.withoutErrToSorry do
+          let v ← Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTerm stx[3] none)
+          pure (some (← Lean.Meta.whnfR (← instantiateMVars (← Lean.Meta.inferType v))))
+      catch _ => pure none
+    saved.restore
+    if let some ty := ty? then
+      -- C's numbers, a literal's `Nat`, and C structs; other types, such as fixed arrays, may be
+      -- held by reference.
+      let env ← getEnv
+      let value := match ty.getAppFn with
+        | .const n _ => [``UInt8, ``UInt16, ``UInt32, ``UInt64, ``Int8, ``Int16, ``Int32, ``Int64,
+            ``Float, ``Float32, ``Bool, ``Nat, ``Int].contains n || env.contains (n ++ `cLayout)
+        | _ => false
+      if value then throwError (← refArgError f k)
+  Lean.Elab.Term.elabTerm (← `(c_arg% $f $(⟨stx[2]⟩) $(⟨stx[3]⟩))) expected?
 
 @[term_elab cPtr] meta def elabCPtr : Lean.Elab.Term.TermElab := fun stx expected? => do
   let α ← Lean.Elab.Term.elabType stx[2]
@@ -2671,12 +2709,15 @@ meta partial def hoistCallRefs? (ctx : Ctx) (e : Syntax) :
       seen := seen.push rd
       let v ← transExpr ⟨a'⟩
       let v ← if isRef a then pure v else storedAs a v
+      -- An array or pointer variable is written back; another value cannot be, so it must not be
+      -- one `f` writes through (`c_valarg%`).
+      let v ← if isRef a then `(c_arg% $f $kLit $v) else withRef a `(c_valarg% $f $kLit $v)
       if !isRef a && readsAny roots a' then
         let arg ← withFreshMacroScope `(arg)
-        reads := reads.push (← `(doElem| let $(⟨arg⟩):ident := c_arg% $f $kLit $v))
+        reads := reads.push (← `(doElem| let $(⟨arg⟩):ident := $v))
         vals := vals.push arg
       else
-        vals := vals.push (← `(c_arg% $f $kLit $v))
+        vals := vals.push v
   pre := (← orderChecks refs) ++ (← readChecks seen refs) ++ calls ++ reads ++ pre
   let call ← if vals.isEmpty then pure (f : Term) else `($f $vals*)
   pre := pre ++ (← aliasChecks f args (fun a => a.isOfKind ``eAddr || isMember a || isRef a)

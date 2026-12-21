@@ -316,3 +316,54 @@ u32 call_in_while(void) {
 }
 
 #guard call_in_while == 3 * 10 + 8
+
+/-! A number passed where the callee writes through a pointer is an error beside a reference
+argument too, which makes the call take its arguments by reference, as is a struct passed where it
+takes a pointer to one. -/
+
+void add_to(u32 *a, u32 *b) { *a += 1; *b += 1; }
+u32 bump_tick(u32 *p) { ticks += 1; *p += 1; return *p; }
+void fill_both(u32 a[], u32 *p) { a[0] = 1; *p = 2; }
+i32 scale_tick(V *p) { ticks += 1; p->x *= 2; return p->x; }
+
+/-- error: `add_to` writes through its parameter `b`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 scalar_beside_address(u32 x) { u32 y = 0; add_to(&y, x); return x; }
+
+/-- error: `add_to` writes through its parameter `b`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 literal_beside_address(void) { u32 y = 0; add_to(&y, 5); return y; }
+
+/-- error: `bump_tick` writes through its parameter `p`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 scalar_beside_static(u32 x) { bump_tick(x); return x; }
+
+/-- error: `fill_both` writes through its parameter `a`, so the argument for it must be an array,
+a pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 scalar_for_array(u32 x) { u32 y = 0; fill_both(x, &y); return y; }
+
+/-- error: `scale_tick` writes through its parameter `p`, so the argument for it must be an array,
+a pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+i32 struct_for_pointer(void) { V v = { 1, 2 }; scale_tick(v); return v.x; }
+
+-- A pointer parameter is passed on by reference, beside an address or a static variable.
+u32 pass_on(u32 *p) {
+  u32 x = 1;
+  add_to(&x, p);
+  bump_tick(p);
+  return x * 10 + *p;
+}
+
+u32 pass_on_demo(void) {
+  u32 y = 1;
+  u32 r = pass_on(&y);
+  return r * 10 + y;
+}
+
+-- It takes `ticks` and returns it with its result.
+#guard pass_on_demo 0 == ((2 * 10 + 3) * 10 + 3, 1)

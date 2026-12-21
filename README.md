@@ -357,7 +357,8 @@ copied from after the copy is not seen through it.
 **References.** A `T *p` parameter used only through `p->x`, `*p` and `p[i]` takes the value
 itself, and one written through is a reference: the function returns it with its result, as
 `(result, (p, …))`, and a call passing `&v`, `&s.points[i]`, an array or a pointer writes the new
-value back, in place when nothing else holds it. A `T a[]` parameter is an array reference. A
+value back, in place when nothing else holds it; a number or a struct passed there is an error, as
+in C. A `T a[]` parameter is an array reference. A
 pointer parameter compared with `NULL` or passed on is a pointer, `Option T`, which a call passing
 `&v` gives a new object holding `v`; one the function also assigns, as `reverse(list)` walks its
 list, is the function's own, and the call moves it. A pointer member or element passed to a call,
