@@ -760,11 +760,11 @@ implementation.
 
 ## Checking an API
 
-`#check_api Net.Spec, Net.Properties implementation Net.Implementation` fails unless every
-declaration of those modules depends on Lean's standard axioms alone (no `sorry`, no
+`#check_api Net.Spec, Net.Properties, Net.Implementation`, given the modules of an API, fails
+unless every declaration of those modules depends on Lean's standard axioms alone (no `sorry`, no
 `native_decide`), every `prop_…` and `witness_…` function is proved by `#property` or `#witness`,
-and every `export` is proved refined by `refines`: what a reviewer of an API skips, because the
-build checks it. The Bazel macro `cstyle_api` generates an API's header, its implementation's C
+and, once a module has an implementation, every `export` is proved refined by `refines`: what a
+reviewer of an API skips, because the build checks it. The Bazel macro `cstyle_api` generates an API's header, its implementation's C
 functions and, for each target asked for, the implementation printed as C, and runs the checks;
 see [docs/writing-an-api.md](docs/writing-an-api.md#checks) and
 the example in [CStyleTest/TicketApi/](CStyleTest/TicketApi).

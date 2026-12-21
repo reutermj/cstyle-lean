@@ -301,15 +301,16 @@ import all Net.Implementation
 
 open CStyle.Ext.Api
 
-#check_api Net.Spec, Net.Properties, Net.Refinement implementation Net.Implementation
+#check_api Net.Spec, Net.Properties, Net.Refinement, Net.Implementation
 ```
 
 - every declaration depends on Lean's standard axioms alone (`propext`, `Classical.choice`,
   `Quot.sound`): no `sorry`, no `native_decide`, no `axiom` of the API's own;
 - every C function named `prop_…` is proved by `#property`, and every one named `witness_…` by
   `#witness`;
-- with `implementation`, every `export` of the modules is proved refined by `refines`. Without it,
-  as for an API with no implementation yet, exports need no refinement.
+- if a module has an implementation (`implements`), every `export` of the modules is proved
+  refined by `refines`. Without one, as for an API with no implementation yet, exports need no
+  refinement.
 
 It reads each module's private declarations, such as the theorems `refines` generates, so a
 `module` running it imports them with `import all`. Run it in a file of its own, which Lake builds

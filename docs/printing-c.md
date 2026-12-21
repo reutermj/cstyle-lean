@@ -18,6 +18,7 @@ open CStyle.Ext.Api
 
 #eval IO.print (c_source% Net.Implementation)            -- a whole module's implementations
 #eval IO.print (c_source% Net.Implementation "net.h")    -- including the API's header
+#eval IO.print (c_source% Net.Spec, Net.Implementation)  -- several modules, such as an API's
 #eval IO.print (c_source% [ring_take])                   -- one function
 ```
 

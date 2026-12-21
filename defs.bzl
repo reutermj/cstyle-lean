@@ -601,10 +601,10 @@ def cstyle_api(name, spec, spec_module, modules = {}, implementation = None, imp
     # The checks read each module's private declarations, which `import all` loads.
     checked = [spec_module] + modules.values()
     imports = [spec] + modules.keys()
-    clause = ""
     if implementation:
         imports.append(implementation)
-        clause = " implementation " + implementation_module
+        if implementation_module not in checked:
+            checked.append(implementation_module)
     check = name + "_check"
     write_file(
         name = check + "_src",
@@ -613,11 +613,11 @@ def cstyle_api(name, spec, spec_module, modules = {}, implementation = None, imp
             "module",
             "",
             "import CStyle",
-        ] + ["import all " + m for m in checked + ([implementation_module] if implementation else [])] + [
+        ] + ["import all " + m for m in checked] + [
             "",
             "open CStyle.Ext.Api",
             "",
-            "#check_api " + ", ".join(checked) + clause,
+            "#check_api " + ", ".join(checked),
             "",
         ],
     )

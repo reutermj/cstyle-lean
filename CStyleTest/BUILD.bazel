@@ -60,6 +60,7 @@ build_test(
         ":Models",
         ":OutParams",
         ":Pointers",
+        ":PrintedModules",
         ":PrintedText",
         ":Properties",
         ":Refines",
@@ -589,6 +590,7 @@ lean_module(
         "//CStyleTest/TicketApi:Implementation",
         "//CStyleTest/TicketApi:Properties",
         "//CStyleTest/TicketApi:Spec",
+        ":CheckFails/Impl",
     ],
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyleTest.Check",
@@ -800,6 +802,73 @@ lean_module(
     public_deps = [
         ":HeaderConstsApi",
         "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "CheckFails/Impl",
+    src = "CheckFails/Impl.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.CheckFails.Impl",
+    public_deps = [
+        ":CheckFails",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Counters",
+    src = "Counters.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Counters",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "PrintedModules",
+    src = "PrintedModules.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.PrintedModules",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":Counters/A",
+        ":Counters/B",
+    ],
+)
+
+lean_module(
+    name = "Counters/A",
+    src = "Counters/A.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Counters.A",
+    public_deps = [
+        ":Counters",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Counters/B",
+    src = "Counters/B.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Counters.B",
+    public_deps = [
+        ":Counters",
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],

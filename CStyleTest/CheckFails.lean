@@ -14,12 +14,8 @@ export uint32_t ck_count<const ck_state *s>(void) {
   return s->n;
 }
 
--- An export with an implementation, but no `refines`.
+-- An export with an implementation, in `CStyleTest.CheckFails.Impl`, but no `refines`.
 export uint32_t ck_version(void) {
-  return 1;
-}
-
-implements uint32_t ck_version(void) {
   return 1;
 }
 

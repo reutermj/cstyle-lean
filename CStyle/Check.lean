@@ -3,18 +3,18 @@ module
 public meta import Lean.Elab.Command
 
 /-!
-Checks of an API written in four parts (docs/writing-an-api.md): what a reviewer skips, because
-the build checks it.
+Checks of an API (docs/writing-an-api.md): what a reviewer skips, because the build checks it.
 
-`#check_api M₁, M₂` fails unless, in the modules `M₁, M₂`:
+`#check_api M₁, M₂`, given all the modules of an API, fails unless, in them:
 
 - every declaration depends on Lean's standard axioms alone (`propext`, `Classical.choice`,
   `Quot.sound`): no `sorry`, no `native_decide`, no axiom of its own;
 - every C function named `prop_…` has its theorem from `#property`, and every one named
-  `witness_…` its theorem from `#witness`.
+  `witness_…` its theorem from `#witness`;
+- if a module has an implementation (`implements`), each `export` of the modules has one proved
+  equivalent to its spec, by `refines`. An API with no implementation yet needs no refinement.
 
-`#check_api M₁, M₂ implementation I₁, I₂` also checks the modules `I₁, I₂`, and fails unless each
-`export` of all the modules has an implementation proved equivalent to its spec, by `refines`.
+What each module is comes from what it declares, not from its name.
 
 The theorems a module generates are often private, so the command reads each module's private
 declarations: a `module` running it imports each with `import all`.
@@ -31,18 +31,17 @@ open Lean Elab Command
 local macro_rules | `(tactic| get_elem_tactic_extensible) => `(tactic| exact True.intro)
 
 namespace ApiRule
-/-- `#check_api M₁, M₂ implementation I₁, I₂`: fails unless the modules depend on the standard
-axioms alone, every `prop_…` and `witness_…` function is proved by `#property` or `#witness`, and,
-with `implementation`, every `export` is proved refined by `refines`. -/
-scoped syntax (name := checkApi) (priority := high)
-  "#check_api " ident,+ (&" implementation " ident,+)? : command
+/-- `#check_api M₁, M₂`, the modules of an API: fails unless they depend on the standard axioms
+alone, every `prop_…` and `witness_…` function is proved by `#property` or `#witness`, and, if a
+module has an implementation, every `export` is proved refined by `refines`. -/
+scoped syntax (name := checkApi) (priority := high) "#check_api " ident,+ : command
 end ApiRule
 namespace Ext.Api
 attribute [scoped command_parser high] ApiRule.checkApi
 end Ext.Api
 
 /-- `#check_api` where `CStyle.Ext.Api` is not open. -/
-syntax (name := checkApiClosed) "#check_api " ident,+ (&" implementation " ident,+)? : command
+syntax (name := checkApiClosed) "#check_api " ident,+ : command
 
 @[command_elab checkApiClosed] meta def elabCheckApiClosed : CommandElab := fun stx =>
   throwErrorAt stx[0] "`#check_api` is the API pattern's, which needs `open CStyle.Ext.Api`"
@@ -68,12 +67,10 @@ meta def isCFunction (env : Environment) (n : Name) (pre : String) : Bool :=
   | _ => false
 
 @[command_elab CStyle.ApiRule.checkApi] meta def elabCheckApi : CommandElab := fun stx => do
-  let spec := stx[1].getSepArgs
-  let impl := if stx[2].isNone then #[] else stx[2][1].getSepArgs
   let env ← getEnv
   let mut consts : Array Name := #[]
   let mut seen : NameSet := {}
-  for m in spec ++ impl do
+  for m in stx[1].getSepArgs do
     if seen.contains m.getId then continue
     seen := seen.insert m.getId
     consts := consts ++ (← checkedConsts m m.getId)
@@ -97,7 +94,8 @@ meta def isCFunction (env : Environment) (n : Name) (pre : String) : Bool :=
       problems := problems.push m!"`{f}` is a property without `#property {f}`"
     if isCFunction env n "witness_" && !names.contains (f ++ `holds) then
       problems := problems.push m!"`{f}` is a witness without `#witness {f}`"
-  unless impl.isEmpty do
+  -- `implements f` declares `f.impl.cGlue`, C's `f` calling the implementation.
+  if consts.any (· matches .str (.str _ "impl") "cGlue") then
     let exports := consts.filterMap fun
       | .str f "cExport" => some (privateToUserName f)
       | _ => none

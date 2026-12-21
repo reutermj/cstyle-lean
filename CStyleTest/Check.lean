@@ -2,19 +2,20 @@ module
 
 import CStyle
 import all CStyleTest.CheckFails
+import all CStyleTest.CheckFails.Impl
 import all CStyleTest.TicketApi.Spec
 import all CStyleTest.TicketApi.Properties
 import all CStyleTest.TicketApi.Implementation
 import CStyleTest.Models
 
-/-! `#check_api`: what a reviewer of an API in four parts can skip, because the build checks it. -/
+/-! `#check_api`: what a reviewer of an API can skip, because the build checks it. -/
 
 open CStyle.Ext.Api
 
 -- The ticket dispenser passes: its proofs use the standard axioms, its properties and witnesses
 -- are proved, and each export is refined.
-#check_api CStyleTest.TicketApi.Spec, CStyleTest.TicketApi.Properties
-  implementation CStyleTest.TicketApi.Implementation
+#check_api CStyleTest.TicketApi.Spec, CStyleTest.TicketApi.Properties,
+  CStyleTest.TicketApi.Implementation
 
 /--
 error: the API's checks fail:
@@ -26,9 +27,9 @@ error: the API's checks fail:
   `ck_version` is an export without `refines ck_version`
 -/
 #guard_msgs in
-#check_api CStyleTest.CheckFails implementation CStyleTest.CheckFails
+#check_api CStyleTest.CheckFails, CStyleTest.CheckFails.Impl
 
--- Without an implementation, exports need no refinement.
+-- Without a module with an implementation, exports need no refinement.
 /--
 error: the API's checks fail:
   `ck_small` is an axiom

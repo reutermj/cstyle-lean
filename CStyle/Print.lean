@@ -63,18 +63,20 @@ meta structure Callee where
   deriving Inhabited
 
 meta structure PrintState where
-  /-- The module printed. -/
-  mod : Name
+  /-- The modules printed. -/
+  mods : Array Name := #[]
   fns : Array Fn := #[]
   callees : Std.HashMap (Name × Name) Callee := {}
   /-- Functions being translated, to find recursion. -/
   open_ : Array (Name × Name) := #[]
   /-- Functions called by another before they are defined, which therefore need a prototype. -/
   forward : Array (Name × Name) := #[]
-  statics : Std.HashMap Name Var := {}
+  /-- By module and name. -/
+  statics : Std.HashMap (Name × Name) Var := {}
   staticDecls : Array String := #[]
-  /-- Why each static variable of the module that cannot be printed is refused. -/
-  staticRefusals : Std.HashMap Name String := {}
+  /-- Why each static variable of the modules that cannot be printed is refused, by module and
+  name. -/
+  staticRefusals : Std.HashMap (Name × Name) String := {}
   consts : Array (Name × String × String) := #[]
   /-- Each `extern` called: its name, prototype, result and parameters. -/
   externs : Array (String × String × Option (Ty × String) × Array Var) := #[]
@@ -415,8 +417,7 @@ meta def commonTy (a b : Ty) : Ty :=
 
 /-- Refuses `s`, which names `x`, if `x` is a static variable that cannot be printed, with why. -/
 meta def checkUnprinted (s : Syntax) (x : Name) : FnM Unit := do
-  unless (← get).src.mod == (← getThe PrintState).mod do return
-  if let some why := (← getThe PrintState).staticRefusals[x]? then
+  if let some why := (← getThe PrintState).staticRefusals[((← get).src.mod, x)]? then
     refuse s s!"the static variable `{x}` cannot be printed: {why}"
 
 /-- A global name in an expression: a constant or an enumerator. -/
@@ -505,8 +506,7 @@ meta def declareName (s : Syntax) (x : String) : FnM String := do
 
 /-- A static variable of the module the function is in. -/
 meta def static? (x : Name) : FnM (Option Var) := do
-  unless (← get).src.mod == (← getThe PrintState).mod do return none
-  return (← getThe PrintState).statics[x]?
+  return (← getThe PrintState).statics[((← get).src.mod, x)]?
 
 meta def lookup? (x : Name) : FnM (Option Var) := do
   if let some v := (← get).vars[x]? then return some v
@@ -1773,9 +1773,9 @@ meta partial def coverUnions (s : Syntax) (e : E) : FnM E := do
 them. -/
 meta def addStatics : PrintM Unit := do
   let (imported, new) := sourceExt.getState (← getEnv)
-  let mod := (← get).mod
+  let mods := (← get).mods
   for src in imported.push new |>.flatMap id do
-    unless src.kind == "static" && src.mod == mod do continue
+    unless src.kind == "static" && mods.contains src.mod do continue
     let d := src.stx
     let decl := d[2].getSepArgs[0]!
     let x := decl[1].getId
@@ -1832,12 +1832,17 @@ meta def addStatics : PrintM Unit := do
     let saved ← get
     match ← (try Except.ok <$> go.run' { src } catch e => pure (Except.error e)) with
     | .ok (v, text) =>
+      if (← get).statics.fold (fun b _ w => b || w.c == v.c) false then
+        throwRefusal { reason := s!"two static variables of the modules printed are named `{v.c}`: \
+          rename one" }
       modify fun st => { st with
-        statics := st.statics.insert (.mkSimple x.toString) v, staticDecls := st.staticDecls.push text }
+        statics := st.statics.insert (src.mod, .mkSimple x.toString) v,
+        staticDecls := st.staticDecls.push text }
     | .error e =>
       set saved
       if let some r := refusalOf? e then
-        modify fun st => { st with staticRefusals := st.staticRefusals.insert (.mkSimple x.toString) r.reason }
+        modify fun st => { st with
+          staticRefusals := st.staticRefusals.insert (src.mod, .mkSimple x.toString) r.reason }
 
 /-- Checks that no macro of the file's constants renames something else in it. -/
 meta def checkNames : PrintM Unit := do
@@ -1872,7 +1877,9 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
     let hconsts ← if header?.isSome then headerConsts exports else pure #[]
     if header?.isSome then modify fun s => { s with decls := #[] }
     for t in types do declareType (.mkSimple "c_source%") t
-    return hconsts : StateT HeaderState TermElabM _).run {}
+    return hconsts : StateT HeaderState TermElabM _).run
+      -- With a header, the file is an API's, and other APIs' types are theirs.
+      { own := if header?.isSome then modulesOf env exports else #[] }
   -- The header's constants are macros in the file too, which its names must not collide with.
   for (n, c, v) in hconsts do
     match (← get).consts.find? (·.2.1 == c) with
@@ -1882,7 +1889,7 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
   checkNames
   let st ← get
   let mut head := #[cIncludes hs.sysTypes]
-  if let some h := header? then head := head.push s!"#include \"{h}\"\n"
+  if let some h := header? then head := head.push (s!"#include \"{h}\"\n" ++ apiIncludes hs.apis)
   let block (ls : Array String) := "\n".intercalate ls.toList ++ "\n"
   unless hs.decls.isEmpty do
     head := head.push ("\n\n".intercalate (hs.decls.toList.map (·.2)) ++ "\n")
@@ -1909,9 +1916,20 @@ meta def implementationsOf (ref : Syntax) (m : Name) : TermElabM (Array CSource)
     pure ((sourceExt.getState env).1[idx.toNat]?.getD #[])
   return es.filter (·.kind == "implements")
 
-/-- Translates `srcs`, and what they call, as functions of the module `mod`. -/
-meta def printFns (mod : Name) (srcs : Array CSource) : PrintM Unit := do
-  modify ({ · with mod })
+/-- The implementations of the modules `ms`, which some must have: the other modules of an API
+have none. -/
+meta def implementationsIn (ms : Array Syntax) : TermElabM (Array CSource) := do
+  let srcs ← ms.flatMapM fun m => implementationsOf m m.getId
+  if srcs.isEmpty then
+    let names := ", ".intercalate (ms.toList.map fun m => s!"`{m.getId}`")
+    throwErrorAt ms[0]! (if ms.size == 1 then m!"{names} has no implementations (`implements`)"
+      else m!"none of {names} has implementations (`implements`)")
+  return srcs
+
+/-- Translates `srcs`, and what they call, as functions of the modules `mods`: what they read of
+the modules' static variables. -/
+meta def printFns (mods : Array Name) (srcs : Array CSource) : PrintM Unit := do
+  modify ({ · with mods })
   addStatics
   for src in srcs do
     unless (← get).callees.contains (src.mod, src.name) do discard <| transFn src
@@ -1920,12 +1938,14 @@ end Print
 
 namespace ApiRule
 /-- `c_source% M`: a C file of the implementations in the module `M` and the functions they call,
-which needs nothing of Lean. `c_source% M "api.h"` includes the header `api.h`, which declares the
-exports and their types, instead of declaring them. `c_source% [f, g]`: the functions `f` and `g`.
+which needs nothing of Lean. `c_source% M₁, M₂` prints those of several modules, such as all of an
+API's, some of which have none. `c_source% M "api.h"` includes the header `api.h`, which declares
+the exports and their types, instead of declaring them. `c_source% [f, g]`: the functions `f` and
+`g`.
 
 Compile it with `-fwrapv`, as the kernel does: signed overflow wraps in the core. -/
 scoped syntax (name := cSourceTerm) (priority := high)
-  "c_source%" (("[" ident,* "]") <|> (ident (str)?)) : term
+  "c_source%" (("[" ident,* "]") <|> (ident,+ (str)?)) : term
 /-- `c_source_info% M`, for each argument of `c_source%`: what `c_source%` prints, as JSON, for
 the checks of the printed file: `{"printed": true, "functions": [{"name", "static"}],
 "externs": [...]}`, the C functions the file defines and the platform functions it calls, or
@@ -1933,10 +1953,10 @@ the checks of the printed file: `{"printed": true, "functions": [{"name", "stati
 refuses; and in both, `"entries"`, the same outcome for each function printed alone, with the
 functions it calls. Errors other than refusals are errors here too. -/
 scoped syntax (name := cSourceInfoTerm) (priority := high)
-  "c_source_info%" (("[" ident,* "]") <|> (ident (str)?)) : term
-/-- `c_difftest% M`: a C program text that compares the functions of `c_source% M` with those of
-`c_glue% M`, which run the code Lean compiles (see `CStyle.Difftest`). -/
-scoped syntax (name := cDifftestTerm) (priority := high) "c_difftest%" ident : term
+  "c_source_info%" (("[" ident,* "]") <|> (ident,+ (str)?)) : term
+/-- `c_difftest% M₁, M₂`: a C program text that compares the functions of `c_source% M₁, M₂` with
+those of `c_glue% M₁, M₂`, which run the code Lean compiles (see `CStyle.Difftest`). -/
+scoped syntax (name := cDifftestTerm) (priority := high) "c_difftest%" ident,+ : term
 end ApiRule
 namespace Ext.Api
 attribute [scoped term_parser high] ApiRule.cSourceTerm
@@ -1945,7 +1965,7 @@ attribute [scoped term_parser high] ApiRule.cDifftestTerm
 end Ext.Api
 
 /-- `c_source%` where `CStyle.Ext.Api` is not open. -/
-syntax (name := cSourceClosed) "c_source%" (("[" ident,* "]") <|> (ident (str)?)) : term
+syntax (name := cSourceClosed) "c_source%" (("[" ident,* "]") <|> (ident,+ (str)?)) : term
 
 @[term_elab cSourceClosed] meta def elabCSourceClosed : TermElab := fun stx _ =>
   throwErrorAt stx[0] "`c_source%` is the API pattern's, which needs `open CStyle.Ext.Api`"
@@ -1956,9 +1976,10 @@ meta def printedHeading : String := "// Generated by CStyle. Do not edit.
 // Compile with -fwrapv, which the kernel's -fno-strict-overflow implies: signed overflow wraps.
 "
 
-/-- What `c_source%`'s argument `arg` prints: the module of its functions, the functions, the
+/-- What `c_source%`'s argument `arg` prints: the modules of its functions, the functions, the
 header the file includes, and the exports it declares. -/
-meta def sourcesOf (arg : Syntax) : TermElabM (Name × Array CSource × Option String × Array Name) :=
+meta def sourcesOf (arg : Syntax) :
+    TermElabM (Array Name × Array CSource × Option String × Array Name) :=
   withRef arg do
     if arg[0].isToken "[" then
       let (imported, new) := sourceExt.getState (← getEnv)
@@ -1968,25 +1989,25 @@ meta def sourcesOf (arg : Syntax) : TermElabM (Name × Array CSource × Option S
         let some e := (new.find? p) <|> imported.findSome? (·.find? p) |
           throwErrorAt f "`{f.getId}` is not a function written in C"
         return { e with kind := "implements" }
-      return (srcs[0]?.map (·.mod) |>.getD .anonymous, srcs, none, #[])
+      return (srcs.foldl (fun ms e => if ms.contains e.mod then ms else ms.push e.mod) #[], srcs,
+        none, #[])
     else
-      let m := arg[0].getId
-      let srcs ← implementationsOf arg[0] m
-      if srcs.isEmpty then throwErrorAt arg[0] "`{m}` has no implementations (`implements`)"
-      return (m, srcs, arg[1][0]?.bind (·.isStrLit?), srcs.map (·.name))
+      let srcs ← implementationsIn arg[0].getSepArgs
+      return (arg[0].getSepArgs.map (·.getId), srcs, arg[1][0]?.bind (·.isStrLit?),
+        srcs.map (·.name))
 
-/-- The file printing `srcs`, functions of the module `mod`, prints, and the state that printed
+/-- The file printing `srcs`, functions of the modules `mods`, prints, and the state that printed
 it. -/
-meta def printFile (mod : Name) (srcs : Array CSource) (header? : Option String)
+meta def printFile (mods : Array Name) (srcs : Array CSource) (header? : Option String)
     (exports : Array Name) : TermElabM (String × PrintState) :=
-  StateRefT'.run (s := ({ mod := .anonymous } : PrintState)) do
-    printFns mod srcs
+  StateRefT'.run (s := ({} : PrintState)) do
+    printFns mods srcs
     let (head, body) ← printedParts header? exports
     return printedHeading ++ "\n" ++ "\n".intercalate (head ++ body).toList
 
 @[term_elab CStyle.ApiRule.cSourceTerm] meta def elabCSource : TermElab := fun stx _ => do
-  let (mod, srcs, header?, exports) ← sourcesOf stx[1]
-  let (text, _) ← withRef stx[1] <| printFile mod srcs header? exports
+  let (mods, srcs, header?, exports) ← sourcesOf stx[1]
+  let (text, _) ← withRef stx[1] <| printFile mods srcs header? exports
   return mkStrLit text
 
 /-- `x`'s result, or the refusal it throws. Any other error is thrown. -/
@@ -2001,15 +2022,15 @@ meta def Print.Refusal.toJson (r : Refusal) : Json :=
     ("reason", Json.str r.reason)]
 
 @[term_elab CStyle.ApiRule.cSourceInfoTerm] meta def elabCSourceInfo : TermElab := fun stx _ => do
-  let (mod, srcs, header?, exports) ← sourcesOf stx[1]
+  let (mods, srcs, header?, exports) ← sourcesOf stx[1]
   withRef stx[1] do
   -- Each function alone, with the functions it calls: a refusal stops the whole file at the first.
   let entries ← srcs.mapM fun src => do
-    let r ← refusalOr <| (printFns mod #[src] *> checkNames).run' { mod := .anonymous }
+    let r ← refusalOr <| (printFns mods #[src] *> checkNames).run' {}
     return Json.mkObj <| ("name", Json.str (toString src.name)) :: match r with
       | .ok _ => [("printed", Json.bool true)]
       | .error r => [("printed", Json.bool false), ("refusal", r.toJson)]
-  let fields ← match ← refusalOr (printFile mod srcs header? exports) with
+  let fields ← match ← refusalOr (printFile mods srcs header? exports) with
     | .ok (_, st) => pure [
         ("printed", Json.bool true),
         ("functions", Json.arr <| st.fns.map fun f =>
@@ -2127,11 +2148,10 @@ meta def callTest (k : Nat) (f : Callee) : String := Id.run do
 end Print
 
 @[term_elab CStyle.ApiRule.cDifftestTerm] meta def elabCDifftest : TermElab := fun stx _ => do
-  let m := stx[1].getId
-  let src ← StateRefT'.run' (s := ({ mod := .anonymous } : PrintState)) <| withRef stx[1] do
-    let srcs ← implementationsOf stx[1] m
-    if srcs.isEmpty then throwErrorAt stx[1] "`{m}` has no implementations (`implements`)"
-    printFns m srcs
+  let ms := stx[1].getSepArgs
+  let src ← StateRefT'.run' (s := ({} : PrintState)) <| withRef stx[1] do
+    let srcs ← implementationsIn ms
+    printFns (ms.map (·.getId)) srcs
     let (head, body) ← printedParts none #[]
     let st ← get
     let fs := srcs.filterMap fun e => st.callees[(e.mod, e.name)]?
@@ -2141,7 +2161,7 @@ end Print
     let stubs := st.externs.map fun (c, proto, ret, params) => externStub c proto ret params
     let cases := fs.zipIdx.map fun (f, k) => callTest k f
     let join (xs : Array String) := String.join xs.toList
-    return printedHeading ++ s!"// The implementations in {m}, compiled by Lean and printed as C, make the \
+    return printedHeading ++ s!"// The implementations in {", ".intercalate (ms.toList.map (toString ·.getId))}, compiled by Lean and printed as C, make the \
       same random calls.\n\n" ++ "\n".intercalate head.toList ++ "\n" ++ join renames ++ "\n" ++
       "\n".intercalate body.toList ++ "\n" ++ join undefs ++ "\n" ++ join protos ++ "\n" ++
       difftestPrelude ++ "\n" ++ "\n".intercalate stubs.toList ++ s!"
