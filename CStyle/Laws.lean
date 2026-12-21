@@ -1854,52 +1854,6 @@ theorem word_zeroCanon {S τ : Type} [CBitField τ] (b : Nat) (h0 : Nat.ble 1 b 
   exact writeBits_of_allZero st o b 0 (Nat.le_of_ble_eq_true h0) (Nat.le_of_ble_eq_true h64) hb
     (by simp) hz
 
-/-! ## Unions
-
-A union's members all start at bit 0, so they overlap and need not all be canonical at once. Its
-invariant is only its capacity and that the bits past its largest member are zero, and converting
-raw storage copies the bytes up to there. -/
-
-/-- Copying the first `n` bytes of storage onto storage that is zero outside the bits `P` covers
-keeps it so, when those bytes lie within `P`. -/
-theorem bytes_copy_wf {σ : Type} [CStorage σ] [LawfulCStorage σ] (n : Nat) (hn : Nat.ble 1 n = true)
-    {P : Nat → Prop} {cap : Nat} (z x : σ) (hz : capacity z = cap)
-    (hb : Nat.ble (0 + n * 8) cap = true) (hP : ∀ j, 0 ≤ j → j < 0 + n * 8 → P j)
-    (hzpad : ∀ j, j < cap → ¬ P j → CStorage.readBits z j 1 = 0) :
-    capacity ((arrayValue (inferInstance : CValue UInt8) n).write z 0
-        ((arrayValue (inferInstance : CValue UInt8) n).read x 0)) = cap ∧
-      ∀ j, j < cap → ¬ P j → CStorage.readBits ((arrayValue (inferInstance : CValue UInt8) n).write
-        z 0 ((arrayValue (inferInstance : CValue UInt8) n).read x 0)) j 1 = 0 :=
-  have hc := arrayValue_framed (inferInstance : CValue UInt8) FramedCValue.framed n
-    (Nat.le_of_ble_eq_true hn)
-  ⟨by rw [hc.capacity_write, hz], pad_write hc hz rfl hb hP hzpad _⟩
-
-/-- Copying the first `n` bytes of storage onto zero storage gives it back, when both are zero
-outside the bits `P` covers and `P` lies within those bytes. -/
-theorem bytes_copy_self {σ : Type} [CStorage σ] [LawfulCStorage σ] (n : Nat) (hn : Nat.ble 1 n = true)
-    {P : Nat → Prop} {cap : Nat} (z x : σ) (hz : capacity z = cap) (hx : capacity x = cap)
-    (hb : Nat.ble (n * 8) cap = true) (hP : ∀ j, P j → j < n * 8)
-    (hzpad : ∀ j, j < cap → ¬ P j → CStorage.readBits z j 1 = 0)
-    (hxpad : ∀ j, j < cap → ¬ P j → CStorage.readBits x j 1 = 0) :
-    (arrayValue (inferInstance : CValue UInt8) n).write z 0
-      ((arrayValue (inferInstance : CValue UInt8) n).read x 0) = x := by
-  have hb := Nat.le_of_ble_eq_true hb
-  have hc := arrayValue_framed (inferInstance : CValue UInt8) FramedCValue.framed n
-    (Nat.le_of_ble_eq_true hn)
-  have hbits : (arrayValue (inferInstance : CValue UInt8) n).bits = n * 8 := rfl
-  have hcanon : (arrayValue (inferInstance : CValue UInt8) n).write x 0
-      ((arrayValue (inferInstance : CValue UInt8) n).read x 0) = x :=
-    array_canon FramedCValue.framed n x 0 (by show 0 + n * 8 ≤ _; omega) fun e he =>
-      AlwaysCanonCValue.always x _ (by have := elem_le n 8 e he; show 0 + e * 8 + 8 ≤ _; omega)
-  apply LawfulCStorage.ext _ _ (by rw [hc.capacity_write, hz, hx])
-  intro j hj
-  rw [hc.capacity_write, hz] at hj
-  by_cases hin : j < n * 8
-  · rw [hc.write_overwrite z x 0 _ j (Nat.zero_le _) (by omega) (by omega) (by omega), hcanon]
-  · have hnP : ¬ P j := fun h => hin (hP j h)
-    rw [hc.write_frame z 0 _ j 1 (by omega) (by omega) (by decide) (by decide) (by omega),
-      hzpad j hj hnP, hxpad j hj hnP]
-
 /-! ## Structs stored as copied bytes
 
 A struct stored in words is a member of other structs as its `n` bytes: reading copies them out
@@ -2076,6 +2030,44 @@ theorem copyBits_bit_inside (dst dst' : τ) (o' : Nat) (src : σ) (o bits c j : 
             hin (by omega) (by omega)]
       · exact ih _ _ _ _ _ (by omega) (by rw [LawfulCStorage.capacity_writeBits]; omega)
           (by rw [LawfulCStorage.capacity_writeBits]; omega) (by omega) (by omega)
+
+/-! ## Unions
+
+A union's members all start at bit 0, so they overlap and need not all be canonical at once. Its
+invariant is only its capacity and that the bits past its largest member are zero, and converting
+raw storage copies the bits up to there: not whole bytes, since a bit field can end within one. -/
+
+omit [LawfulCStorage σ] in
+/-- Copying the first `W` bits of storage onto storage that is zero outside the bits `P` covers
+keeps it so, when those bits lie within `P`. -/
+theorem bits_copy_wf (W : Nat) {P : Nat → Prop} {cap : Nat} (z : τ) (x : σ) (hz : capacity z = cap)
+    (hb : Nat.ble W cap = true) (hP : ∀ j, 0 ≤ j → j < W → P j)
+    (hzpad : ∀ j, j < cap → ¬ P j → CStorage.readBits z j 1 = 0) :
+    capacity (copyBits z 0 x 0 W ((W + 63) / 64)) = cap ∧
+      ∀ j, j < cap → ¬ P j → CStorage.readBits (copyBits z 0 x 0 W ((W + 63) / 64)) j 1 = 0 := by
+  have hb := Nat.le_of_ble_eq_true hb
+  refine ⟨by rw [capacity_copyBits, hz], fun j hj hnP => ?_⟩
+  have hout : W ≤ j := Nat.le_of_not_lt fun h => hnP (hP j (Nat.zero_le _) h)
+  rw [copyBits_bit_outside z 0 x 0 W _ j (by omega) (by omega) (by omega)]
+  exact hzpad j hj hnP
+
+/-- Copying the first `W` bits of storage onto zero storage gives it back, when both are zero
+outside the bits `P` covers and `P` lies within those bits. -/
+theorem bits_copy_self (W : Nat) {P : Nat → Prop} {cap : Nat} (z x : τ) (hz : capacity z = cap)
+    (hx : capacity x = cap) (hb : Nat.ble W cap = true) (hP : ∀ j, P j → j < W)
+    (hzpad : ∀ j, j < cap → ¬ P j → CStorage.readBits z j 1 = 0)
+    (hxpad : ∀ j, j < cap → ¬ P j → CStorage.readBits x j 1 = 0) :
+    copyBits z 0 x 0 W ((W + 63) / 64) = x := by
+  have hb := Nat.le_of_ble_eq_true hb
+  apply LawfulCStorage.ext _ _ (by rw [capacity_copyBits, hz, hx])
+  intro j hj
+  rw [capacity_copyBits, hz] at hj
+  rw [copyBits_bit z 0 x 0 W _ j (by omega) (by omega) (by omega) (by omega)]
+  split
+  · rw [Nat.zero_add, Nat.sub_zero]
+  · rename_i hin
+    have hnP : ¬ P j := fun h => hin ⟨Nat.zero_le _, by have := hP j h; omega⟩
+    rw [hzpad j hj hnP, hxpad j hj hnP]
 
 end CopyBits
 
@@ -2260,7 +2252,7 @@ end Typed
 C reads a member of a struct that is itself a member, `s.a.b` or `s.xs[i].b`, straight from the
 outer struct's storage, at the sum of the offsets. Lean reads it from the inner struct, whose
 conversion copies the inner struct's bits into its own raw form first. These lemmas say the two
-reads agree, for each way the raw form can be made: a word, copied words, bytes, and the bytes a
+reads agree, for each way the raw form can be made: a word, copied words, bytes, and the bits a
 union copies once more. -/
 
 section Nested
@@ -2379,24 +2371,14 @@ theorem read_of_bytes {c : CValue α} (hc : c.Framed) (n : Nat) (st : σ) (o m :
   simp only [CBitField.ofBits, UInt64.toBitVec_toUInt8, BitVec.getLsbD_setWidth, h8,
     show j % 8 < 8 by omega, show 0 < 1 by decide, decide_true, Bool.true_and]
 
-/-- A member of a union reads the same from the bytes the union's conversion copies as from the
+/-- A member of a union reads the same from the bits the union's conversion copies as from the
 storage they were copied from. -/
-theorem read_of_unionCopy {c : CValue α} (hc : c.Framed) (k : Nat) (hk : Nat.ble 1 k = true)
-    (z R : ρ) (hz : k * 8 ≤ capacity z) (hR : k * 8 ≤ capacity R) (m : Nat)
-    (hm : Nat.ble (m + c.bits) (k * 8) = true) :
-    c.read ((arrayValue (inferInstance : CValue UInt8) k).write z 0
-      ((arrayValue (inferInstance : CValue UInt8) k).read R 0)) m = c.read R m := by
-  have ha := arrayValue_framed (inferInstance : CValue UInt8) FramedCValue.framed k
-    (Nat.le_of_ble_eq_true hk)
-  have hcanon : (arrayValue (inferInstance : CValue UInt8) k).write R 0
-      ((arrayValue (inferInstance : CValue UInt8) k).read R 0) = R :=
-    array_canon FramedCValue.framed k R 0 (by show 0 + k * 8 ≤ _; omega) fun e he =>
-      AlwaysCanonCValue.always R _ (by have := elem_le k 8 e he; show 0 + e * 8 + 8 ≤ _; omega)
-  have := read_of_bits hc ((arrayValue (inferInstance : CValue UInt8) k).write z 0
-      ((arrayValue (inferInstance : CValue UInt8) k).read R 0)) R 0 m (k * 8)
-    (Nat.le_of_ble_eq_true hm) (by rw [ha.capacity_write]; exact hz) (by omega) fun j hj => by
-      rw [ha.write_overwrite z R 0 _ j (Nat.zero_le _) (by show j < 0 + k * 8; omega)
-        (by show 0 + k * 8 ≤ _; omega) (by show 0 + k * 8 ≤ _; omega), hcanon, Nat.zero_add]
+theorem read_of_unionCopy {c : CValue α} (hc : c.Framed) (W : Nat) (z R : ρ) (hz : W ≤ capacity z)
+    (hR : W ≤ capacity R) (m : Nat) (hm : Nat.ble (m + c.bits) W = true) :
+    c.read (copyBits z 0 R 0 W ((W + 63) / 64)) m = c.read R m := by
+  have := read_of_bits hc (copyBits z 0 R 0 W ((W + 63) / 64)) R 0 m W (Nat.le_of_ble_eq_true hm)
+    (by rw [capacity_copyBits]; exact hz) (by omega) fun j hj => by
+      rw [copyBits_bit z 0 R 0 W _ j (by omega) (by omega) (by omega) (by omega), if_pos ⟨Nat.zero_le _, by omega⟩, Nat.sub_zero]
   rwa [Nat.zero_add] at this
 
 /-- Element `i` of an array, as read, with the element's width as a literal. -/

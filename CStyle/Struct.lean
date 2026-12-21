@@ -1884,18 +1884,20 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
       `($acc |>.$(modifyName g.x):ident (fun _ => ($(g.val)).read $raw $(g.off)))
   let rawI := mkIdent `raw
   -- A union's members overlap: copying them one by one would make the last one canonical and
-  -- change the others' bits, so it copies the bytes up to its largest member instead.
-  let unionBytes := numLit ((layout.members.foldl (fun b m => max b (memberBits m)) 0) / 8)
-  let unionCopy ← `(arrayValue (inferInstance : CValue UInt8) $unionBytes)
+  -- change the others' bits, so it copies the bits up to its largest member instead. Not whole
+  -- bytes: past a bit field that ends within a byte is padding.
+  let unionBits := numLit (layout.members.foldl (fun b m => max b (memberBits m)) 0)
+  let unionCopy (raw : Term) : CommandElabM Term :=
+    `(copyBits $zero 0 $raw 0 $unionBits (($unionBits + 63) / 64))
   let ofRawWf := sub "ofRaw_wf"
   if union then
     cmds := cmds.push (← `(
-      public theorem $ofRawWf ($rawI : $storage) : $wfName (($unionCopy).write $zero 0 (($unionCopy).read $rawI 0)) :=
-        bytes_copy_wf $unionBytes rfl $zero $rawI $capZero rfl
+      public theorem $ofRawWf ($rawI : $storage) : $wfName $(← unionCopy rawI) :=
+        bits_copy_wf $unionBits $zero $rawI $capZero rfl
           (fun _ _ _ => by unfold $inMemberName:ident; omega)
           $(← `(fun $j:ident hj _ => $(← allZero (← `(0)) capLit) $j (Nat.zero_le _) (by omega)))))
   let ofRawBody ← if union then
-      `(⟨($unionCopy).write $zero 0 (($unionCopy).read $rawI 0), $ofRawWf $rawI⟩)
+      `(⟨$(← unionCopy rawI), $ofRawWf $rawI⟩)
     else fromRaw rawI
   cmds := cmds ++ #[
     ← `(public instance : CCast $name $storage := ⟨fun s => s.storage⟩),
@@ -1987,7 +1989,7 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
       show $(sub "ofRaw") $x = _
       unfold $(sub "ofRaw"):ident
       congr 1
-      exact bytes_copy_self $unionBytes rfl $zero $x $capZero ($h).1 rfl
+      exact bits_copy_self $unionBits $zero $x $capZero ($h).1 rfl
         (fun _ hm => by unfold $inMemberName:ident at hm; omega)
         $(← `(fun $j:ident hj _ => $(← allZero (← `(0)) capLit) $j (Nat.zero_le _) (by omega)))
         ($h).2)]
@@ -2017,9 +2019,9 @@ meta def elabCStruct (name : Ident) (packed : Bool) (fields : Array Field)
             $(g.off) rfl $h)
       else if words then `(read_of_copied $framed $sizeLit $zero rfl $st $o $(g.off) rfl $h)
       else `(read_of_bytes $framed $sizeLit $st $o $(g.off) rfl $h)
-    -- A union's conversion copies the bytes once more.
+    -- A union's conversion copies the bits once more.
     let proof ← if union then
-        `((read_of_unionCopy $framed $unionBytes rfl $zero $raw $zeroBound
+        `((read_of_unionCopy $framed $unionBits $zero $raw $zeroBound
             $rawBound $(g.off) rfl).trans $fromRaw)
       else `(($(sub s!"{x}_ofRaw") $raw $rawCap).trans $fromRaw)
     let W := if small then bitsLit else numLit (8 * size)

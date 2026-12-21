@@ -41,6 +41,17 @@ struct Holder {
   union Loose l;
 };
 
+-- A bit field wider than the other members: the conversion copies both bytes it touches.
+union Bits {
+  uint32_t b : 12;
+  uint8_t c;
+};
+
+union Bits16 {
+  uint8_t c;
+  uint16_t b : 12;
+};
+
 static uint32_t pun() {
   union Value v = {0};
   v.f = 1.0f;
@@ -67,6 +78,19 @@ static uint64_t big() {
   return b.head;
 }
 
+static uint8_t bits_low() {
+  union Bits u = {};
+  u.b = 0xabc;
+  return u.c;
+}
+
+static uint16_t bits16() {
+  union Bits16 u = {};
+  u.c = 0x12;
+  u.b = u.b + 0x300;
+  return u.b;
+}
+
 static double word() {
   Word w = { .d = 2.5 };
   return w.d;
@@ -77,6 +101,8 @@ static double word() {
 #guard tagged == -4
 #guard big == 1
 #guard word == 2.5
+#guard bits_low == 0xbc
+#guard bits16 == 0x312
 
 /-! A member reads back what was written; a union nested in a struct is a member like any other. -/
 
