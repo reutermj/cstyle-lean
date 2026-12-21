@@ -2485,6 +2485,11 @@ meta def readChecks (reads : Array Reads) (refs : Array CallRefs) :
           if let some c ← readCheck? r f k a then checks := checks.push c
   return checks
 
+/-- The C library functions that only read the arrays passed to them (`CStyle.Runtime`). Passing
+an array on to any other call counts as writing it, since a call site cannot see the callee's
+declaration; counting these would return a read-only array parameter with every result. -/
+meta def readOnlyCalls : List Name := [`strlen, `strnlen, `memcmp, `strncmp]
+
 /-- The argument `a` as the call uses it: without parentheses, also around the operand of `&`. -/
 meta def callArg (a : Syntax) : Syntax :=
   let a := unparen a
@@ -2504,6 +2509,10 @@ meta partial def hoistCallRefs? (ctx : Ctx) (e : Syntax) :
   let isMember := isMemberArg ctx
   -- An array parameter takes a string literal by reference too, with nothing to write back.
   unless args.any (fun a => isRef a || isMember a || a.isOfKind ``eStr) do return none
+  -- The C library's functions only read the arrays they are passed: writing one back would need a
+  -- `const` array parameter to be mutable.
+  if readOnlyCalls.contains f.getId.eraseMacroScopes && !args.any (·.isOfKind ``eStr) then
+    return none
   if (← transAlloc? e).isSome then return none
   let r ← `(r)
   let takes (a : Syntax) := a.isOfKind ``eAddr || isMember a
@@ -2848,11 +2857,6 @@ meta def mkProd (ts : Array Term) : MacroM Term := do
 meta def returnWith (ctx : Ctx) (v : Term) : MacroM (TSyntax `doElem) := do
   if ctx.refs.isEmpty then `(doElem| return $v)
   else `(doElem| return ($v, $(← mkPair (ctx.refs.map (⟨·.raw⟩)))))
-
-/-- The C library functions that only read the arrays passed to them (`CStyle.Runtime`). Passing
-an array on to any other call counts as writing it, since a call site cannot see the callee's
-declaration; counting these would return a read-only array parameter with every result. -/
-meta def readOnlyCalls : List Name := [`strlen, `strnlen, `memcmp, `strncmp]
 
 /-- Variables assigned as a whole somewhere in `s`: `x = ...`, `x += ...`. -/
 meta partial def assignedPlain (s : Syntax) : Array Name :=

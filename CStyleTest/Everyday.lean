@@ -280,6 +280,16 @@ static int count_l() {
   return count('l', "hello world");
 }
 
+-- `strlen` and `strnlen` only read their array, which may be a `const` parameter.
+static size_t lengths(const char s[]) {
+  size_t n = strlen(s);
+  return n * 10 + strnlen(s, 2);
+}
+
+static size_t lengths_hello() {
+  return lengths("hello");
+}
+
 struct Person {
   char name[8];
   uint8_t age;
@@ -293,6 +303,7 @@ static int8_t initial() {
 #guard greet_len == 5
 #guard padded == 98
 #guard count_l == 3
+#guard lengths_hello == 52
 #guard initial == 98
 #guard c!("hi") == #[104, 105, 0]
 #guard (c!("é") : Array uint8_t) == #[0xc3, 0xa9, 0]
