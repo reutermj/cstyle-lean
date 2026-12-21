@@ -207,7 +207,8 @@ i32 switch_shadow_demo(void) {
 
 /-! A call that writes something back is made before the expression it is in, so it cannot be
 where C makes it only sometimes, or more than once: in an arm of `?:`, or in the condition of a
-`for` or a `do`-`while`; nor, yet, in the value a `switch` tests. Each error says which, or else
+`for` or a `do`-`while`; nor, yet, in the value a `switch` tests or an array's length; nor where
+there is nothing to write back to, a `case` label or a constant. Each error says which, or else
 what is wrong with the argument. -/
 
 u32 tick(void) { ticks += 1; return ticks; }
@@ -230,13 +231,8 @@ statement -/
 #guard_msgs in
 u32 read_in_arm(u32 c) { u32 x = 0; return c ? peek(&x) : 0; }
 
-/--
-error: `tick` writes the static variable `ticks`, so a call of it cannot be in the condition of a
-`for`: write the loop as a `while`, whose condition can make it
----
-error: `tick` writes the static variable `ticks`, so a call of it cannot be in the condition of a
-`for`: write the loop as a `while`, whose condition can make it
--/
+/-- error: `tick` writes the static variable `ticks`, so a call of it cannot be in the condition of
+a `for`: write the loop as a `while`, whose condition can make it -/
 #guard_msgs in
 u32 call_in_for(u32 c) { for (; tick() < 3; c += 1) { } return c; }
 
@@ -249,6 +245,27 @@ u32 call_in_do(u32 c) { do { c += 1; } while (tick() < 3); return c; }
 `switch` tests: make the call into a variable first -/
 #guard_msgs in
 u32 call_in_switch(void) { switch (tick()) { case 1: return 1; default: return 0; } }
+
+/-- error: `tick` writes the static variable `ticks`, so a call of it cannot be a `case` label,
+which is a constant -/
+#guard_msgs in
+u32 call_in_case(u32 c) { switch (c) { case tick(): return 1; default: return 0; } }
+
+-- The array's type and the function are declared apart, and each reports it.
+/--
+error: `fill` writes through its parameter `a`, so a call of it cannot be in an array's length:
+make the call into a variable first
+---
+error: `fill` writes through its parameter `a`, so a call of it cannot be in an array's length:
+make the call into a variable first
+-/
+#guard_msgs in
+u32 call_in_length(void) { u32 a[2] = {0, 0}; u32 b[fill(a) + 1]; return 0; }
+
+/-- error: `tick` writes the static variable `ticks`, so a call of it cannot be in the value of a
+constant or an `enum`, which has nothing to write back to -/
+#guard_msgs in
+const u32 TICKED = tick();
 
 /-- error: `fill` writes through its parameter `a`, so the argument for it must be an array, a
 pointer or an address, `&x`, for the write to go back to -/

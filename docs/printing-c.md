@@ -218,9 +218,9 @@ that does not end in one.
 A string longer than the array is refused: the core keeps the bytes that fit, and C refuses it.
 
 Not yet: a `T *p` parameter that is indexed, strings other than an array's initializer, floating
-point, and `extern`s taking or returning a struct. A call that writes something in an arm of `?:`,
-in the condition of a `for` or `do` or in the value a `switch` tests is refused, as the core
-refuses it.
+point, and `extern`s taking or returning a struct. A call that writes something or passes an address
+`&x` is refused in an arm of `?:`, in the condition of a `for` or `do`, in the value a `switch`
+tests and in an array's length, as the core refuses it.
 
 `malloc` is never printed: the core's allocation never fails, and it has no `free`. A large struct
 copied or zeroed may compile to a call of `memcpy` or `memset`, which a kernel module has, and which

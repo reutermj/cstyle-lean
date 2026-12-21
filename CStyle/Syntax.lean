@@ -1207,8 +1207,9 @@ syntax (name := cPtr) "c_ptr%" "(" term ")" term:max : term
 
 /-- `c_call% "place" f a b`: a call in an expression, which cannot write arguments back. `place`
 is where the call is, when that is why it is not made first and its arguments written back
-(`placeCalls`): `"arm"`, `"for"`, `"do"` or `"switch"`. Empty, the call is where one passing
-references would be made first, so it is not one: its arguments are not references. -/
+(`placeCalls`): `"arm"`, `"for"`, `"do"`, `"switch"`, `"case"`, `"length"`, `"const"` or
+`"lean"`. Empty, the call is where one passing references would be made first, so it is not one:
+its arguments are not references. -/
 syntax (name := cCall) "c_call%" str ident term:max* : term
 
 /-- `c_addr% "place"`: an argument `&x` of a call that is in `place` (see `c_call%`), which is an
@@ -1232,12 +1233,28 @@ meta def placeError? (place : String) : Option String :=
   | "do" => some "cannot be in the condition of a `do`-`while`: make the call at the end of the \
       body, into a variable the condition tests"
   | "switch" => some "cannot be the value a `switch` tests: make the call into a variable first"
+  | "case" => some "cannot be a `case` label, which is a constant"
+  | "length" => some "cannot be in an array's length: make the call into a variable first"
+  | "const" => some "cannot be in the value of a constant or an `enum`, which has nothing to write \
+      back to"
+  | "lean" => some "cannot be in `c!(...)`, which has nothing to write back to: make the call in a \
+      C function"
   | _ => none
+
+/-- Throws `msg` at `ref`, unless the same error is already logged there: an expression the
+translation puts in two places, as a `for` condition is, is elaborated, and fails, twice. -/
+meta def throwOnceAt (ref : Syntax) (msg : String) : Lean.Elab.Term.TermElabM α := do
+  if let some pos := ref.getPos? then
+    let pos := (← getFileMap).toPosition pos
+    for m in (← getThe Core.State).messages.toList do
+      if m.severity == .error && m.pos == pos && (← m.data.toString) == msg then
+        Lean.Elab.throwAbortTerm
+  throwErrorAt ref msg
 
 @[term_elab cAddr] meta def elabCAddr : Lean.Elab.Term.TermElab := fun stx _ => do
   match placeError? (stx[1].isStrLit?.getD "") with
-  | some why => throwError s!"a call passing an address, `&x`, {why}"
-  | none => throwError "`&` is supported only on the argument of a call"
+  | some why => throwOnceAt stx s!"a call passing an address, `&x`, {why}"
+  | none => throwOnceAt stx "`&` is supported only on the argument of a call"
 
 /-- `c_res% f r`: the result of the call `r` of `f`, without its references. -/
 syntax (name := cRes) "c_res%" ident term:max : term
@@ -1347,17 +1364,16 @@ meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) :
   match placeError? place with
   | some why => return s!"{writes}, so a call of it {why}"
   | none =>
-    -- Where a call passing references would be made first, the arguments are what is wrong.
-    let some k := refs.find? (!isStatic ·)
-      | return s!"{writes}, so a call of it must be a statement, an assignment, an initializer \
-          or a `return`, for the writes to go back"
+    -- Where a call passing references would be made first, the arguments are what is wrong. Not
+    -- the static variables, which the call passes as references.
+    let k := (refs.find? (!isStatic ·)).getD refs[0]!
     return s!"`{g}` writes through {param k}, so the argument for it must be an array, a pointer \
       or an address, `&x`, for the write to go back to"
 
 @[term_elab cCall] meta def elabCCall : Lean.Elab.Term.TermElab := fun stx expected? => do
   let refs ← refsOf stx[2]
   if !refs.isEmpty then
-    throwErrorAt stx[2] (← refCallError stx[2] refs (stx[1].isStrLit?.getD ""))
+    throwOnceAt stx[2] (← refCallError stx[2] refs (stx[1].isStrLit?.getD ""))
   let f : Ident := ⟨stx[2]⟩
   let args ← stx[3].getArgs.mapIdxM fun k a => `(c_arg% $f $(Syntax.mkNumLit (toString k)) $(⟨a⟩))
   Lean.Elab.Term.elabTerm (← if args.isEmpty then pure (f : Term) else `($f $args*)) expected?
@@ -2236,7 +2252,7 @@ end Ext.Lean
 syntax (name := cExprClosed) "c!(" cexpr ")" : term
 
 @[macro LeanRule.cExpr] meta def expandCExpr : Macro := fun stx =>
-  transExpr ⟨normalizeNames stx[1]⟩
+  return placeCalls "lean" (← transExpr ⟨normalizeNames stx[1]⟩)
 
 @[macro cExprClosed] meta def expandCExprClosed : Macro := fun stx =>
   Macro.throwErrorAt stx[0] "`c!(...)` is Lean interop, which needs `open CStyle.Ext.Lean`"
@@ -2834,7 +2850,7 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
         let some n := (if arr.size == 3 then optional? arr[1]! else none)
           | Macro.throwErrorAt decl "an array of pointers needs a length"
         if init.isSome then Macro.throwErrorAt decl "an array of pointers starts `NULL`; set its elements"
-        let n ← transExpr ⟨n⟩
+        let n : Term := ⟨placeCalls "length" (← transExpr ⟨n⟩)⟩
         out := out.push (← `(doElem| let mut $x:ident : Array (c_ptrty% ($ty)) :=
           Array.replicate (CIndex.toNat $n) c_null%))
         continue
@@ -2851,7 +2867,8 @@ meta def transDeclarators (ctx : Ctx) (d : Syntax) : MacroM (Array (TSyntax `doE
     let ty ← `(c_complete% ($ty))
     -- `[N]` or `[]`: the size is the second of three arguments.
     let arr := decl[2].getArgs
-    let size ← (if arr.size == 3 then optional? arr[1]! else none).mapM (transExpr ⟨·⟩)
+    let size ← (if arr.size == 3 then optional? arr[1]! else none).mapM fun n => do
+      pure (⟨placeCalls "length" (← transExpr ⟨n⟩)⟩ : Term)
     let mut brace := init.filter fun i => i.getNumArgs == 3 && i[0].isToken "{"
     -- The calls in a brace initializer's values are made first, left to right.
     if let some b := brace then
@@ -3116,7 +3133,7 @@ meta partial def transSwitch (ctx : Ctx) (e : TSyntax `cexpr) (cases : Array Syn
     idx := idx + 1
     -- `case <expr>` has two parts, `default` one, possibly inside a group node.
     let label := if c[0].getNumArgs == 1 then c[0][0] else c[0]
-    if label.getNumArgs == 2 then labels := labels.push (← transExpr ⟨label[1]⟩)
+    if label.getNumArgs == 2 then labels := labels.push ⟨placeCalls "case" (← transExpr ⟨label[1]⟩)⟩
     else isDefault := true
     let stmts := c[2].getArgs.map (·[0])
     if stmts.isEmpty then continue
@@ -3167,7 +3184,8 @@ meta partial def fixedArrayDecls (s : Syntax) : MacroM (Array (Term × Term)) :=
       if arr.size == 3 && (optional? decl[0]).isNone then
         if let some n := optional? arr[1]! then
           if listOrNone || (stringArrayLength? init).isSome then
-            here := here.push (← transType ⟨s[1]⟩, ← `(CIndex.toNat $(← transExpr ⟨n⟩)))
+            let n : Term := ⟨placeCalls "length" (← transExpr ⟨n⟩)⟩
+            here := here.push (← transType ⟨s[1]⟩, ← `(CIndex.toNat $n))
         else if let some k := stringArrayLength? init then
           here := here.push (← transType ⟨s[1]⟩, Syntax.mkNumLit (toString k))
   return (← s.getArgs.mapM fixedArrayDecls).foldl (· ++ ·) here
@@ -3609,7 +3627,8 @@ meta def transStruct (name : Ident) (fields : Array Field) (selfNames : List Nam
       else if f.pointer then ptrType f.type else transType f.type
     let (ty, dflt) ← match f.size with
       | some (some n) =>
-        pure (← `(Array $ty), ← `(Array.replicate (CIndex.toNat $(← transExpr n)) default))
+        let n : Term := ⟨placeCalls "length" (← transExpr n)⟩
+        pure (← `(Array $ty), ← `(Array.replicate (CIndex.toNat $n) default))
       | some none => pure (← `(c_heaparr% ($ty)), ← `(CHeapArray.zeros 0))
       | none => pure (ty, ← `(default))
     members := members.push (x, ty)
@@ -3737,7 +3756,7 @@ meta def transEnum (name : Ident) (items : Array Syntax) :
   for item in items do
     let x : Ident := ⟨item[0]⟩
     let value ← match optional? item[1] with
-      | some _ => transExpr ⟨item[1][1]⟩
+      | some _ => do pure ⟨placeCalls "const" (← transExpr ⟨item[1][1]⟩)⟩
       | none => pure next
     values := values.push (← `(cstyleEnumItem| $x:ident := $value))
     next ← `($x + 1)
@@ -4257,7 +4276,8 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
   | ``dConst =>
     -- `x.cConst` marks it a constant, which a header declares if its type is the header's.
     let x : Ident := ⟨raw[2]⟩
-    return #[← `(command| @[expose] public def $x:ident : $(← transType ⟨raw[1]⟩) := $(← storedAs raw[4] (← transExpr ⟨raw[4]⟩))),
+    let v ← storedAs raw[4] ⟨placeCalls "const" (← transExpr ⟨raw[4]⟩)⟩
+    return #[← `(command| @[expose] public def $x:ident : $(← transType ⟨raw[1]⟩) := $v),
       ← `(command| public def $(mkIdentFrom x (x.getId ++ `cConst)):ident : Unit := ())]
   | _ => Macro.throwErrorAt d "unsupported C declaration"
 

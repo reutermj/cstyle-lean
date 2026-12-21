@@ -56,6 +56,14 @@ uint32_t next_value(struct Node n) {
 #guard c!(add(2, 3)) = 5
 #guard first { items := #[7, 2] } = 7
 #guard (counter_t.mk 4).n = 4
+
+uint32_t set_first(uint32_t a[]) { a[0] = 1; return 0; }
+
+-- A Lean array passed to a call in `c!(...)` is a value, which a write cannot go back to.
+/-- error: `set_first` writes through its parameter `a`, so a call of it cannot be in `c!(...)`,
+which has nothing to write back to: make the call in a C function -/
+#guard_msgs in
+example (xs : Array uint32_t) : uint32_t := c!(set_first(xs))
 #guard (Light.ofOn : Light) matches .ofOn
 end
 
