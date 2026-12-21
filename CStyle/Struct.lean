@@ -2431,7 +2431,7 @@ meta def checkDerefRoot (ref : Syntax) (root : Bool) : TermElabM Unit := do
 
 /-- Fails on `.f` of `base`, which has no C layout, where `base` is an array, a pointer or a scalar:
 Lean's dot notation would otherwise give `x.toUInt64` of a scalar or `a.size` of an array a meaning
-C has no such thing as. A `lean struct` or `lean union` has its members looked up by Lean. -/
+C does not have. A `lean struct` or `lean union` has its members looked up by Lean. -/
 meta def checkHasMembers (base : Expr) (f : Ident) : TermElabM Unit := do
   let ty ← instantiateMVars (← inferType base)
   let m := f.getId.eraseMacroScopes

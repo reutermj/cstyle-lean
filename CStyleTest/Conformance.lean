@@ -1096,6 +1096,26 @@ void member_of_scalar_write(int32_t x) {
   x.toInt64 = 3;
 }
 
+static int32_t member_static = 1;
+
+/-- error: `int32_t` is not a struct or union: it has no member `toInt64` -/
+#guard_msgs in
+int64_t member_of_static(void) {
+  return member_static.toInt64;
+}
+
+/-- error: `int32_t` is not a struct or union: it has no member `toInt64` -/
+#guard_msgs in
+int64_t member_of_call(void) {
+  return make_point(1).x.toInt64;
+}
+
+/-- error: `uint32_t` is not a struct or union: it has no member `toUInt64` -/
+#guard_msgs in
+uint64_t member_of_scalar_call(void) {
+  return compound(1).toUInt64;
+}
+
 void set_first(uint32_t a[]) {
   a[0] = 7;
 }
