@@ -700,8 +700,6 @@ meta def nameText (x : Syntax) : String := x.getId.eraseMacroScopes.toString (es
 
 /-- The member `m` of `pl`. -/
 meta def memberStep (s : Syntax) (pl : PlaceT) (m : String) : FnM PlaceT := do
-  if pl.count.isSome then refuse s "an array has no members"
-  unless pl.t.isAgg do refuse s "not a struct or union"
   let l ← layoutOf pl.t
   let some mem := l.members.find? (·.name == m) | refuse s s!"`{pl.t.c}` has no member `{m}`"
   let t ← memberTy s mem
