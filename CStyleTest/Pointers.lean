@@ -551,3 +551,16 @@ u32 null_for_array(void) {
 }
 
 #guard null_for_array == 5 * 10 + 5
+
+void byte_fill(uint8_t *a, u32 n) { if (n) a[0] = 1; }
+i32 xs_sum(const V a[], u32 n) { i32 s = 0; for (u32 i = 0; i < n; i += 1) s += a[i].x; return s; }
+void copy_first(const u32 a[], u32 *b, u32 n) { b[0] = n ? a[0] : 9; }
+
+u32 null_beside_array(void) {
+  u32 b[2] = {0, 0};
+  byte_fill(NULL, 0);
+  copy_first(NULL, b, 0);
+  return b[0] + (u32)xs_sum(NULL, 0);
+}
+
+#guard null_beside_array == 9
