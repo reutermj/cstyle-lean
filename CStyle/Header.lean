@@ -227,7 +227,10 @@ meta def moduleExports (ref : Syntax) (m : Name) : TermElabM (Array Name) := do
 /-- The standard headers of the types a header or printed file uses, which a kernel module has
 under other names: `linux/types.h` declares `ssize_t` too. A freestanding compiler has
 `<stdbool.h>`, `<stddef.h>` and `<stdint.h>` of its own, but `ssize_t` is POSIX's, in a libc's
-`<sys/types.h>`: with `sysTypes`, a freestanding build stops with an error saying so. -/
+`<sys/types.h>`: with `sysTypes`, a freestanding build stops with an error saying so.
+
+After them, an assertion that the target is LP64: the core's `long`, `size_t` and pointers are 64
+bits, and the printer spells sizes with `ul`, so a 32-bit build would compile to something else. -/
 meta def cIncludes (sysTypes : Bool := false) : String :=
   let sysTypes := if sysTypes then "#if __STDC_HOSTED__
 #include <sys/types.h>
@@ -242,6 +245,8 @@ meta def cIncludes (sysTypes : Bool := false) : String :=
 #include <stddef.h>
 #include <stdint.h>
 {sysTypes}#endif
+_Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
+  \"CStyle's C is for LP64 targets: long, size_t and pointers of 64 bits\");
 "
 
 /-- The header holding the prototypes of the exports `fs`, after the types they use. -/

@@ -40,7 +40,8 @@ cstyle_api(
 | `"freestanding"` | `net_api_c_freestanding`, the `cc_library` of the same file compiled with `-ffreestanding`, for a program with no libc; `net_api_c_freestanding_test` checks that it needs none ([below](#targets)). |
 | `"kernel"` | `net_api_c_kernel`, a kernel module's sources in `net_api_c_kernel/`: `net_api_c.c`, which includes `net_api.h` by its bare name, and `net_api.h`. |
 
-With any target, `net_api_c_difftest` compares the printed C with the code Lean compiles
+With any target, `net_api_c_ilp32_test` checks that a 32-bit build fails ([below](#targets)), and
+`net_api_c_difftest` compares the printed C with the code Lean compiles
 ([below](#why-the-c-does-what-the-implementation-does)). Each file includes `net_api.h`, so the
 types and prototypes are those C callers of `net_api` see. `cstyle_c_source` in
 [defs.bzl](../defs.bzl) does the same for a module that is not an API's.
@@ -94,6 +95,20 @@ lacks.
 | hosted, a program in user mode | the compiler's `<stdbool.h>`, `<stddef.h>` and `<stdint.h>`, and libc's `<sys/types.h>` for `ssize_t` | libc's, where calling them keeps the core's meaning |
 | freestanding, such as a processor without an operating system | the compiler's own `<stdbool.h>`, `<stddef.h>` and `<stdint.h>` | `memcpy`, `memmove`, `memset` and `memcmp` |
 | kernel, a Linux module | the kernel's `<linux/types.h>`, under `__KERNEL__` | what the kernel exports |
+
+Each is 64-bit: the targets of the core, x86-64 and ARM64, are LP64, and the printer relies on
+it. It prints sizes and lengths as `size_t` constants with `ul`, and leaves `long` and pointers 64
+bits wide, as the core has them. A 32-bit target would compile the same file to something else, so
+the file and the API header of `c_header%` assert LP64 after their includes, and a 32-bit build
+stops there:
+
+```c
+_Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
+  "CStyle's C is for LP64 targets: long, size_t and pointers of 64 bits");
+```
+
+`<name>_ilp32_test` compiles each printed file for 32-bit x86 and checks that it fails on this.
+Printing for a 32-bit target is not supported.
 
 On every target the file also needs the `extern`s its implementations call, which it declares and
 does not define: the program or module defines them.

@@ -65,6 +65,8 @@ export hc_status hn_imported_f(void) { return 0; }
 #include <stddef.h>
 #include <stdint.h>
 #endif
+_Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
+  "CStyle's C is for LP64 targets: long, size_t and pointers of 64 bits");
 
 typedef int32_t hc_status;
 

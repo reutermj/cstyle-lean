@@ -299,6 +299,8 @@ def cstyle_c_source(name, module, module_name, targets, api = None, impl = None,
           `<name>.c`, which includes `api`'s header by its bare name, and that header. They need
           the kernel's headers, and nothing here compiles them.
     And for any target:
+      <name>_ilp32_test: a test that `<name>.c` fails to compile for a 32-bit target, on its
+        assertion that the target is LP64.
       <name>_difftest: with `impl`, a test making the same random calls of both, the functions
         printed and the functions Lean compiled. The functions printed are built with UBSan,
         trapping.
@@ -386,6 +388,16 @@ def cstyle_c_source(name, module, module_name, targets, api = None, impl = None,
             target = "freestanding",
             **kwargs
         )
+
+    # The printer assumes LP64: a 32-bit build must stop on the file's assertion.
+    cstyle_symbol_test(
+        name = name + "_ilp32_test",
+        src = name + ".c",
+        hdrs = headers,
+        expect_compile_error = "CStyle's C is for LP64 targets",
+        target = "ilp32",
+        **kwargs
+    )
 
     if "kernel" in targets:
         kdir = name + "_kernel/"
@@ -526,8 +538,8 @@ def cstyle_api(name, spec, spec_module, modules = {}, implementation = None, imp
             `-ffreestanding`, and <name>_c_freestanding_test.
           "kernel": <name>_c_kernel, a kernel module's sources in `<name>_c_kernel/`: `<name>_c.c`,
             which includes `<name>.h` by its bare name, and `<name>.h`.
-        With any, <name>_c_difftest makes the same random calls of the printed C and of
-        `<name>_impl`. Printing builds the implementation's module, not the refinement proofs
+        With any, <name>_c_ilp32_test checks that a 32-bit build fails, and <name>_c_difftest
+        makes the same random calls of the printed C and of `<name>_impl`. Printing builds the implementation's module, not the refinement proofs
         when they are in a module of their own.
       <name>_check: a lean_module that builds only if the checks of `#check_api` pass: every
         declaration of the modules depends on Lean's standard axioms alone (no `sorry`, no

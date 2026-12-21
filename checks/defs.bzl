@@ -5,7 +5,8 @@ load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolcha
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 
 # A kernel module is built by the kernel's own build, against its headers: separate work.
-_TARGETS = ["hosted", "freestanding"]
+# "ilp32" is freestanding for a 32-bit x86 target, which printed C must refuse to build.
+_TARGETS = ["hosted", "freestanding", "ilp32"]
 
 # As the kernel compiles: signed overflow wraps in the core.
 _COPTS = ["-std=gnu11", "-O2", "-fwrapv", "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror"]
@@ -38,7 +39,7 @@ def _compile_command(ctx, cc_toolchain, feature_configuration, obj_path):
     else:
         # No libc: -nostdlibinc leaves the compiler's own headers, of which a freestanding
         # environment has <stdint.h>, <stddef.h> and <stdbool.h>, and drops the system's.
-        args = _COPTS + [
+        args = _COPTS + (["--target=i686-unknown-linux-gnu"] if target == "ilp32" else []) + [
             "-ffreestanding",
             "-nostdlibinc",
             "-iquote",
@@ -127,14 +128,15 @@ cstyle_symbol_test = rule(
 `src` is compiled with the registered C compiler for `target`: "hosted" by the toolchain's own
 command line, with its libc; "freestanding" with `-ffreestanding -nostdlibinc`, which finds only
 the compiler's own headers, such as `<stdint.h>`, `<stddef.h>` and `<stdbool.h>`, and none of a
-libc. Both with `-O2 -fwrapv -Wall -Wextra -Werror`. The test fails if the object needs a function
-that is not a platform function the file calls (`info`'s `externs`) or one the target provides:
-libc's when hosted; otherwise `memcpy`, `memmove`, `memset` and `memcmp`, which GCC and Clang
-require of a freestanding environment and call for a struct copy. A function of Lean's runtime,
-`lean_*`, fails on every target.
+libc; "ilp32" as freestanding, for 32-bit x86 (`--target=i686-unknown-linux-gnu`), where printed C
+must fail to compile (`expect_compile_error`). All with `-O2 -fwrapv -Wall -Wextra -Werror`. The
+test fails if the object needs a function that is not a platform function the file calls
+(`info`'s `externs`) or one the target provides: libc's when hosted; otherwise `memcpy`, `memmove`,
+`memset` and `memcmp`, which GCC and Clang require of a freestanding environment and call for a
+struct copy. A function of Lean's runtime, `lean_*`, fails on every target.
 
-With `expect_compile_error`, for the tests of the check itself, the test passes only if compiling
-`src` fails and the compiler prints that text.
+With `expect_compile_error`, for the tests of the check itself and for a target printed C must not
+build for, the test passes only if compiling `src` fails and the compiler prints that text.
 """,
     attrs = {
         "expect": attr.string_list(
@@ -143,7 +145,7 @@ With `expect_compile_error`, for the tests of the check itself, the test passes 
         ),
         "expect_compile_error": attr.string(
             doc = "What the compiler must print, failing to compile `src`, for the tests of the " +
-                  "check itself: the test passes only then, and checks no symbols.",
+                  "check itself and for \"ilp32\": the test passes only then, and checks no symbols.",
         ),
         "hdrs": attr.label_list(
             allow_files = [".h"],

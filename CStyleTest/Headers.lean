@@ -21,6 +21,8 @@ open CStyle.Ext.Api CStyle.Ext.Lean
 #include <stddef.h>
 #include <stdint.h>
 #endif
+_Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
+  "CStyle's C is for LP64 targets: long, size_t and pointers of 64 bits");
 
 // The structs have the layouts of the System V ABI on little-endian targets, which Clang and GCC
 // use on Linux and macOS for x86-64 and ARM64.
@@ -85,6 +87,8 @@ void hd_open(struct hd_ctx *ctx, const hd_pen *pen, struct hd_wire *w);
 #include <stddef.h>
 #include <stdint.h>
 #endif
+_Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
+  "CStyle's C is for LP64 targets: long, size_t and pointers of 64 bits");
 
 typedef int32_t nh_status;
 
@@ -113,6 +117,8 @@ uint32_t nh_version(void);
 #include <stddef.h>
 #include <stdint.h>
 #endif
+_Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
+  "CStyle's C is for LP64 targets: long, size_t and pointers of 64 bits");
 
 uint32_t nh_version(void);
 "#
@@ -139,6 +145,8 @@ export uint32_t hd_skip(ssize_t n) { return 0; }
 #error "ssize_t is POSIX's, from <sys/types.h>, which a freestanding target does not have"
 #endif
 #endif
+_Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
+  "CStyle's C is for LP64 targets: long, size_t and pointers of 64 bits");
 
 // The structs have the layouts of the System V ABI on little-endian targets, which Clang and GCC
 // use on Linux and macOS for x86-64 and ARM64.
@@ -170,6 +178,8 @@ uint32_t hd_len(struct hd_span *s);
 #error "ssize_t is POSIX's, from <sys/types.h>, which a freestanding target does not have"
 #endif
 #endif
+_Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
+  "CStyle's C is for LP64 targets: long, size_t and pointers of 64 bits");
 
 typedef ssize_t hd_delta;
 
@@ -191,6 +201,8 @@ uint32_t hd_shift(hd_delta d);
 #error "ssize_t is POSIX's, from <sys/types.h>, which a freestanding target does not have"
 #endif
 #endif
+_Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
+  "CStyle's C is for LP64 targets: long, size_t and pointers of 64 bits");
 
 uint32_t hd_skip(ssize_t n);
 "#
@@ -208,6 +220,8 @@ export uint32_t hd_to_ssize_t(uint32_t ssize_t_n) { return ssize_t_n; }
 #include <stddef.h>
 #include <stdint.h>
 #endif
+_Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
+  "CStyle's C is for LP64 targets: long, size_t and pointers of 64 bits");
 
 uint32_t hd_to_ssize_t(uint32_t ssize_t_n);
 "#
