@@ -462,6 +462,36 @@ error: cannot print `mixed` as C: `next_count ( ) + owner [ 3 ]`: it calls a fun
 #guard_msgs in
 example := c_source% [mixed]
 
+void nothing(void) { }
+
+-- What the elaborator lets through and the printer refuses by name.
+void returns_void(void) { return nothing(); }
+/-- error: cannot print `returns_void` as C: `nothing ( )`: a `void` function returns no value -/
+#guard_msgs in
+example := c_source% [returns_void]
+
+uint32_t void_arms(uint32_t c) { c ? nothing() : nothing(); return c; }
+/-- error: cannot print `void_arms` as C: `nothing ( )`: its result is `void` -/
+#guard_msgs in
+example := c_source% [void_arms]
+
+uint32_t null_test(uint32_t *p) { if (p == NULL) return 0; return *p; }
+/-- error: cannot print `null_test` as C: `p`: a pointer parameter can only be read and written through, as `*p` -/
+#guard_msgs in
+example := c_source% [null_test]
+
+uint32_t array_null(void) { uint32_t a[2] = {0}; return a != NULL ? 1 : 0; }
+/-- error: cannot print `array_null` as C: `a`: an array can only be indexed -/
+#guard_msgs in
+example := c_source% [array_null]
+
+-- The core's own field `storage` of a struct, which the elaborator lets through.
+struct dot_pair { uint32_t a; uint32_t b; };
+uint64_t storage_of(struct dot_pair p) { return p.storage; }
+/-- error: cannot print `storage_of` as C: `p.storage`: `struct dot_pair` has no member `storage` -/
+#guard_msgs in
+example := c_source% [storage_of]
+
 uint32_t register(uint32_t x) { return x; }
 /-- error: cannot print `register` as C: `register`: `register` is a word of C or its headers: rename it -/
 #guard_msgs in

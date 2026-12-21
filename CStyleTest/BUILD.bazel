@@ -59,6 +59,7 @@ build_test(
         ":Models",
         ":OutParams",
         ":Pointers",
+        ":PrintedChecks",
         ":PrintedModules",
         ":PrintedProofs",
         ":PrintedSem",
@@ -1128,6 +1129,18 @@ lean_module(
     public_deps = [
         ":Printed",
         "//CStyle:PrintProof",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "PrintedChecks",
+    src = "PrintedChecks.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.PrintedChecks",
+    public_deps = [
+        "//:CStyle",
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],

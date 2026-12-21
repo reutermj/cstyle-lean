@@ -220,8 +220,9 @@ that does not end in one.
 A string longer than the array is refused: the core keeps the bytes that fit, and C refuses it.
 
 Not yet: strings other than an array's initializer, floating point, and `extern`s taking or
-returning a struct. A call that writes something or passes an address `&x` is refused in an arm of
-`?:`, in an array's length and in an index of an assignment's target, as the core refuses it. In a
+returning a struct. A call that writes something or passes an address `&x` in an arm of `?:`, in an
+array's length or in an index of an assignment's target, the elaborator refuses (see
+[below](#what-the-elaborator-checks)). In a
 loop's condition such calls are made each time it is tested, as statements before a test that breaks
 out of the loop: in a `while` or `for`, at the top of the body, which in a `for` comes after the
 steps; in a `do`-`while`, at the end of the body, or, where a `continue` jumps to the test, at the
@@ -238,6 +239,27 @@ rest is what to support next.
 
 A constant expression that divides a type's least value by -1, in a static variable's initializer
 or a `case` label, is refused as not a constant: C traps on it even with `-fwrapv`.
+
+## What the elaborator checks
+
+The printer translates only functions that elaborated, so it leaves what the elaborator checks to
+the elaborator, and does not check it again. For each of these,
+[CStyleTest/PrintedChecks.lean](../CStyleTest/PrintedChecks.lean) has a function the elaborator
+rejects:
+
+| Checked | Rejected |
+|---|---|
+| Operand types: arithmetic, `-` and `~` on a pointer, a struct or a `bool`; a `bool` compared with a number; a struct as a condition, a struct or a `bool` as an index; a cast of a struct; `?:` arms of different types; a `switch` on a `bool` | `b + x`, `if (p)`, `(uint32_t)p` |
+| Declarations and stores: a value of another type, braces for a scalar, a designator in an array's initializer, more values than members; a pointer to a pointer but as a parameter | `struct pt p = 3;`, `uint32_t x = {1};` |
+| Names: unknown types, a member of a scalar or an array (Lean's dot notation), an assignment to a `const` or to what is not an object | `nosuch_t x;`, `x.toUInt64`, `(x + 1) = 2;` |
+| Arguments: how many, and their types: where an array is taken, one of another element type, or a `const` one where the parameter is not; where a pointer is taken, no pointer, or the address of another type or of an array | `take(a)` for a `uint16_t a[2]` |
+| A call that writes something in an arm of `?:` | `c ? bump() : 0` |
+| Pointer arguments that overlap, where the function writes through one | `add_to(&x, &x)` |
+
+The last two matter to the printed C itself. It makes a call that writes something before the
+statement it is in, which must not be where the call may not be made.
+And it passes pointers where the core copies the values in and out, which differs where pointer
+arguments overlap.
 
 ## What C callers must do
 
