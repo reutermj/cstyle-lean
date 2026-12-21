@@ -278,19 +278,32 @@ lean_module(
     name = "Print",
     src = "Print.lean",
     meta_deps = [
-        ":CAst",
         ":Header",
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        ":CSem",
     ],
     module = "CStyle.Print",
     precompile = PRECOMPILE,
     public_deps = [
-        ":CAst",
         ":Header",
         ":Implements",
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        ":CSem",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "CSem",
+    src = "CSem.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyle.CSem",
+    precompile = PRECOMPILE,
+    public_deps = [
+        ":CAst",
+        "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
 )

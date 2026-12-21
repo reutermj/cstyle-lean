@@ -236,6 +236,9 @@ a program without libc must define ([targets](#targets)).
 printer refuses in each of the others, counted by reason. Floating point is refused by design, the
 rest is what to support next.
 
+A constant expression that divides a type's least value by -1, in a static variable's initializer
+or a `case` label, is refused as not a constant: C traps on it even with `-fwrapv`.
+
 ## What C callers must do
 
 The proofs are about calls made one at a time, with each pointer argument its own object:
@@ -256,17 +259,32 @@ kernel stops with a stack guard fault at best.
 
 `refines` proves that the implementation, a Lean function, does what the spec says. Between it and
 the machine code of the printed C are the translation of its syntax to a small program
-(`CStyle/Print.lean`), the printing of that (`CStyle/CAst.lean`), and the C compiler. These are
-trusted: no theorem covers them yet. They are tested by making the same calls of two independent
-paths from the same source, the C printed here and the code Lean compiles:
+(`CStyle/Print.lean`), the printing of that (`CStyle/CAst.lean`), and the C compiler. The
+translation, the printing and the compiler are trusted: no theorem covers them yet. They are
+tested by making the same calls of two independent paths from the same source, the C printed here
+and the code Lean compiles.
+
+The small program has a semantics, `CStyle/CSem.lean`: what C, with `-fwrapv`, does with it, where
+anything C leaves undefined is `.ub`. It covers integers, `bool`, handles and fixed arrays of them;
+a program reaching a struct, a union, a bit field, a string or an array parameter runs to
+`.outside`, and the tests below compare those by the C alone. It runs, and `c_ast%` gives the program `c_source%` prints as
+a Lean value, so it can be run on any arguments:
+
+```lean
+#eval (c_ast% Net.Implementation).call 1000 "ring_take" [3]   -- fuel, function, arguments
+```
+
+The tests:
 
 - `<name>_c_difftest` makes 200,000 random calls of a module's functions, in one sequence, so that
   their static variables evolve together. It compares results and what is written through pointers.
   Platform calls answer at random, alike on both sides, and their order and arguments are compared
   too. The printed C is built with UBSan, so an operation C leaves undefined stops the test.
-- `docs/compilers/fuzz.py SEED COUNT --printed` compares random functions four ways: as written,
-  compiled by GCC; as the core computes them; and as printed, compiled by GCC with UBSan and by
-  Clang at `-O1` (skipped when `clang` is not on PATH).
+- `docs/compilers/fuzz.py SEED COUNT --printed` compares random functions five ways: as written,
+  compiled by GCC; as the core computes them; as printed, compiled by GCC with UBSan and by Clang
+  at `-O1` (skipped when `clang` is not on PATH); and as printed, run by the semantics.
+- `CStyleTest/PrintedSem.lean` runs the programs of `CStyleTest/Printed.lean` by the semantics, at
+  compile time, against the Lean functions they were printed from.
 
 The two paths disagree where Lean's compiler merges or drops platform calls that only read their
 model: the printed C makes every call the source has.

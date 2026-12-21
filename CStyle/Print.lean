@@ -1,8 +1,8 @@
 module
 
 public meta import Lean.Elab.Command
-public import CStyle.CAst
-public meta import CStyle.CAst
+public import CStyle.CSem
+public meta import CStyle.CSem
 public import CStyle.Implements
 public meta import CStyle.Header
 
@@ -77,6 +77,8 @@ meta structure PrintState where
   /-- Why each static variable of the modules that cannot be printed is refused, by module and
   name. -/
   staticRefusals : Std.HashMap (Name × Name) String := {}
+  /-- The static variables' initial values. -/
+  globals : CAst.Globals := {}
   consts : Array (Name × String × String) := #[]
   /-- Each `extern` called: its name, prototype, result and parameters. -/
   externs : Array (String × String × Option (Ty × String) × Array Var) := #[]
@@ -994,7 +996,7 @@ meta partial def transCall (s : Syntax) (dest : Option (Ty → Option CAst.Dest)
     | none, none => pure (none, none)
     | none, some (t, c) =>
       let x ← declareName s "ret"
-      pure (some (.decl c x), some (⟨.var t x, t⟩ : Typed))
+      pure (some (.decl t c x), some (⟨.var t x, t⟩ : Typed))
   modify fun st => { st with pre := st.pre.push (.call d? f.c args) }
   forgetShared
   forget (args.filterMap fun | .ref x => some x | _ => none)
@@ -1128,12 +1130,12 @@ meta partial def transE (s : Syntax) : FnM Typed := do
       let test := if op == "&&" then .var .bool x else .not (.var .bool x)
       -- A call that is a whole side stores its result itself.
       let preA := match preA.back?, a with
-        | some (.call (some (.decl _ r)) f args), .var _ r' =>
-          if r == r' then preA.pop.push (.call (some (.decl "bool" x)) f args)
-          else preA.push (.decl "bool" x a)
-        | _, _ => preA.push (.decl "bool" x a)
+        | some (.call (some (.decl _ _ r)) f args), .var _ r' =>
+          if r == r' then preA.pop.push (.call (some (.decl .bool "bool" x)) f args)
+          else preA.push (.decl .bool "bool" x a)
+        | _, _ => preA.push (.decl .bool "bool" x a)
       let preB := match preB.back?, b with
-        | some (.call (some (.decl _ r)) f args), .var _ r' =>
+        | some (.call (some (.decl _ _ r)) f args), .var _ r' =>
           if r == r' then preB.pop.push (.call (some (.var x)) f args) else preB.push (.assign x b)
         | _, _ => preB.push (.assign x b)
       modify fun st => { st with pre := st.pre ++ preA ++ #[.ite test (seqOf preB) .skip] }
@@ -1366,15 +1368,15 @@ meta partial def transDecls (d : Syntax) : FnM (Array S) := do
       let (pre, ws) ← hoisting (initWrites pl i)
       checkOrder i pre (ws.toList.map (·.2))
       let facts := (← get).facts
-      out := out ++ pre.push (.decl c y (.zero t)) ++ ws.map fun (pl, e) => pl.write facts e
+      out := out ++ pre.push (.decl t c y (.zero t)) ++ ws.map fun (pl, e) => pl.write facts e
     | some i, _, _ =>
-      let (pre, e?) ← storing i t (.decl c y)
+      let (pre, e?) ← storing i t (.decl t c y)
       out := out ++ pre
-      if let some e := e? then out := out.push (.decl c y e)
+      if let some e := e? then out := out.push (.decl t c y e)
       learn y t e?
     -- An uninitialized variable reads as zero in the core.
     | none, _, _ =>
-      out := out.push (.decl c y (zeroOf t))
+      out := out.push (.decl t c y (zeroOf t))
       learn y t (some (zeroOf t))
     modify fun st => { st with vars := st.vars.insert x { c := y, t, kind := .scalar, isConst } }
   return out
@@ -1515,7 +1517,7 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
     let loop ← if pre.isEmpty then pure (.doWhile body c)
       else if containsKind ``sContinue loopKinds s[1] then do
         let first ← declareName s "first"
-        pure (.for (.decl "bool" first (.lit .bool 1)) (.lit .bool 1)
+        pure (.for (.decl .bool "bool" first (.lit .bool 1)) (.lit .bool 1)
           [.assign first (.lit .bool 0)] (.seq (.ite (.not (.var .bool first)) check .skip) body))
       else pure (.while (.lit .bool 1) (.seq body check))
     modify fun st => { st with visible }
@@ -1661,7 +1663,10 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
       | .array (.var len) => s!"{if v.isConst then "const " else ""}{tyText p[1]} *{v.c}, size_t {len}"
       | _ => cParamText (if isChar p[1] then p.setArg 1 (mkIdent `int8_t) else p)
     let sig := s!"{tyText d[2]} {"".pushn '*' d[3].getNumArgs}{c}{cParamList texts}"
-    let fn : Fn := { name := c, sig, static := src.kind != "implements", body }
+    let outs := params.toList.filter (·.kind == .out) |>.map ("*" ++ ·.c)
+    let params := params.toList.map fun v => (if v.kind == .out then "*" ++ v.c else v.c, v.t)
+    let isStatic := src.kind != "implements"
+    let fn : Fn := { name := c, sig, params, outs, ret := ret.map (·.1), static := isStatic, body }
     if (← getThe PrintState).fns.any (·.name == c) then
       refuse d[4] s!"two functions are named `{c}`"
     modifyThe PrintState fun st => { st with
@@ -1779,7 +1784,7 @@ meta def addStatics : PrintM Unit := do
     let d := src.stx
     let decl := d[2].getSepArgs[0]!
     let x := decl[1].getId
-    let go : FnM (Var × String) := do
+    let go : FnM (Var × String × CAst.Globals) := do
       if reservedWords.contains x.toString then
         refuse decl s!"`{x}` is a word of C or its headers: rename it"
       let (t, c) ← valueTy d[1] decl[0].getNumArgs
@@ -1794,7 +1799,10 @@ meta def addStatics : PrintM Unit := do
         let (n, es) ← arrayDecl decl t (unions := true)
         let es ← es.mapM fun e => do coverUnions decl (← folded e)
         let init := if es.isEmpty then "" else s!" = \{{", ".intercalate (es.map E.initText)}}"
-        return ({ c := x.toString, t, kind := .array (.const n), static := true }, s!"{head}[{n}]{init};")
+        -- The semantics does not cover structs and unions: no value of theirs is recorded.
+        let v : Var := { c := x.toString, t, kind := .array (.const n), static := true }
+        return (v, s!"{head}[{n}]{init};",
+          {})
       if t.isAgg then
         let init := if decl[3].getNumArgs == 2 then some decl[3][1][0] else none
         let e ← match init with
@@ -1806,7 +1814,7 @@ meta def addStatics : PrintM Unit := do
         let init ← match ← folded e with
           | .zero _ => pure ""
           | e => do pure (" = " ++ (← coverUnions decl e).initText)
-        return ({ c := x.toString, t, kind := .scalar, static := true }, s!"{head}{init};")
+        return ({ c := x.toString, t, kind := .scalar, static := true }, s!"{head}{init};", {})
       if decl[2].getNumArgs > 0 then
         let (n, vs, str?) ← match ← stringInit? decl t with
           | some (n, bs) =>
@@ -1818,7 +1826,10 @@ meta def addStatics : PrintM Unit := do
         let init := if vs.all (· == 0) then "" else match str? with
           | some bs => " = " ++ CAst.strLitText bs
           | none => s!" = \{{", ".intercalate (vs.map fun v => E.stored (.lit t v))}}"
-        return ({ c := x.toString, t, kind := .array (.const n), static := true }, s!"{head}[{n}]{init};")
+        let vs := vs ++ List.replicate (n - vs.length) 0
+        let v : Var := { c := x.toString, t, kind := .array (.const n), static := true }
+        return (v, s!"{head}[{n}]{init};",
+          { arrs := [(x.toString, t, vs)] })
       let init := if decl[3].getNumArgs == 2 then some decl[3][1][0] else none
       let v ← match init with
         | none => pure 0
@@ -1826,18 +1837,20 @@ meta def addStatics : PrintM Unit := do
           let e ← transE i
           value (if t.isPtr then asPtr e t else conv e t)
       let init := if v == 0 then "" else " = " ++ E.stored (.lit t v)
-      return ({ c := x.toString, t, kind := .scalar, static := true }, s!"{head}{init};")
+      return ({ c := x.toString, t, kind := .scalar, static := true }, s!"{head}{init};",
+        { vars := [(x.toString, t, v)] })
     -- A static variable that cannot be printed matters only to the functions using it, which
     -- are refused with its reason.
     let saved ← get
     match ← (try Except.ok <$> go.run' { src } catch e => pure (Except.error e)) with
-    | .ok (v, text) =>
+    | .ok (v, text, g) =>
       if (← get).statics.fold (fun b _ w => b || w.c == v.c) false then
         throwRefusal { reason := s!"two static variables of the modules printed are named `{v.c}`: \
           rename one" }
       modify fun st => { st with
         statics := st.statics.insert (src.mod, .mkSimple x.toString) v,
-        staticDecls := st.staticDecls.push text }
+        staticDecls := st.staticDecls.push text,
+        globals := { vars := st.globals.vars ++ g.vars, arrs := st.globals.arrs ++ g.arrs } }
     | .error e =>
       set saved
       if let some r := refusalOf? e then
@@ -1954,11 +1967,18 @@ scoped syntax (name := cSourceInfoTerm) (priority := high)
 /-- `c_difftest% M₁, M₂`: a C program text that compares the functions of `c_source% M₁, M₂` with
 those of `c_glue% M₁, M₂`, which run the code Lean compiles (see `CStyle.Difftest`). -/
 scoped syntax (name := cDifftestTerm) (priority := high) "c_difftest%" ident,+ : term
+/-- `c_ast% M₁, M₂` or `c_ast% [f, g]`: the program `c_source%` prints, as a `CStyle.CAst.Prog`,
+which `CStyle.CSem` gives a meaning. -/
+scoped syntax (name := cAstTerm) (priority := high) "c_ast%" (("[" ident,* "]") <|> ident,+) : term
+/-- `c_fn% f`: the function `f` as `c_source%` prints it, a `CStyle.CAst.Fn`. -/
+scoped syntax (name := cFnTerm) (priority := high) "c_fn%" ident : term
 end ApiRule
 namespace Ext.Api
 attribute [scoped term_parser high] ApiRule.cSourceTerm
 attribute [scoped term_parser high] ApiRule.cSourceInfoTerm
 attribute [scoped term_parser high] ApiRule.cDifftestTerm
+attribute [scoped term_parser high] ApiRule.cAstTerm
+attribute [scoped term_parser high] ApiRule.cFnTerm
 end Ext.Api
 
 /-- `c_source%` where `CStyle.Ext.Api` is not open. -/
@@ -1973,19 +1993,22 @@ meta def printedHeading : String := "// Generated by CStyle. Do not edit.
 // Compile with -fwrapv, which the kernel's -fno-strict-overflow implies: signed overflow wraps.
 "
 
+/-- The function written in C that `f` names, printed as `c_source% [f]` prints it. -/
+meta def sourceOf (f : Syntax) : TermElabM CSource := do
+  let (imported, new) := sourceExt.getState (← getEnv)
+  let ns ← getCurrNamespace
+  let p (e : CSource) := (e.name == f.getId || e.name == ns ++ f.getId) && e.kind != "static"
+  let some e := (new.find? p) <|> imported.findSome? (·.find? p) |
+    throwErrorAt f "`{f.getId}` is not a function written in C"
+  return { e with kind := "implements" }
+
 /-- What `c_source%`'s argument `arg` prints: the modules of its functions, the functions, the
 header the file includes, and the exports it declares. -/
 meta def sourcesOf (arg : Syntax) :
     TermElabM (Array Name × Array CSource × Option String × Array Name) :=
   withRef arg do
     if arg[0].isToken "[" then
-      let (imported, new) := sourceExt.getState (← getEnv)
-      let srcs ← arg[1].getSepArgs.mapM fun f => do
-        let ns ← getCurrNamespace
-        let p (e : CSource) := (e.name == f.getId || e.name == ns ++ f.getId) && e.kind != "static"
-        let some e := (new.find? p) <|> imported.findSome? (·.find? p) |
-          throwErrorAt f "`{f.getId}` is not a function written in C"
-        return { e with kind := "implements" }
+      let srcs ← arg[1].getSepArgs.mapM sourceOf
       return (srcs.foldl (fun ms e => if ms.contains e.mod then ms else ms.push e.mod) #[], srcs,
         none, #[])
     else
@@ -2035,6 +2058,46 @@ meta def Print.Refusal.toJson (r : Refusal) : Json :=
         ("externs", Json.arr <| st.externs.map fun (c, _) => Json.str c)]
     | .error r => pure [("printed", Json.bool false), ("refusal", r.toJson)]
   return mkStrLit ((Json.mkObj (fields ++ [("entries", Json.arr entries)])).compress ++ "\n")
+
+
+meta section
+
+deriving instance ToExpr for CAst.Ty
+deriving instance ToExpr for CAst.Op
+deriving instance ToExpr for CAst.Cmp
+deriving instance ToExpr for CAst.Len
+deriving instance ToExpr for CAst.Place, CAst.E
+deriving instance ToExpr for CAst.Arg
+deriving instance ToExpr for CAst.Dest
+deriving instance ToExpr for CAst.S
+deriving instance ToExpr for CAst.Fn
+deriving instance ToExpr for CAst.Globals
+
+end
+
+/-- The function `f` as `c_source% [f]` prints it, and the static variables of its module. -/
+meta def printedFn (f : Syntax) : TermElabM (Fn × CAst.Globals) := do
+  StateRefT'.run' (s := ({} : PrintState)) do
+    let src ← sourceOf f
+    printFns #[src.mod] #[src]
+    checkNames
+    let st ← get
+    let some fn := st.fns.find? (·.name == src.name.getString!) | throwErrorAt f "unreachable"
+    return (fn, st.globals)
+
+@[term_elab CStyle.ApiRule.cFnTerm] meta def elabCFn : TermElab := fun stx _ => do
+  return toExpr (← printedFn stx[1]).1
+
+@[term_elab CStyle.ApiRule.cAstTerm] meta def elabCAst : TermElab := fun stx _ => do
+  -- `sourcesOf` takes `c_source%`'s modules and header, `M₁, M₂ "h.h"`, where this has no header.
+  let arg := if stx[1][0].isToken "[" then stx[1] else mkNullNode #[stx[1], mkNullNode]
+  let (mods, srcs, _, _) ← sourcesOf arg
+  let (fns, globals) ← withRef stx[1] <| StateRefT'.run' (s := ({} : PrintState)) do
+    printFns mods srcs
+    checkNames
+    let st ← get
+    return (st.fns, st.globals)
+  return mkApp2 (mkConst ``CAst.Prog.mk) (toExpr fns.toList) (toExpr globals)
 
 /-! ### Differential tests -/
 

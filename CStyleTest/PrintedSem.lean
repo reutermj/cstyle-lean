@@ -1,0 +1,145 @@
+module
+
+public import CStyleTest.Printed
+meta import CStyleTest.Printed
+
+/-! The programs `CStyleTest/Printed.lean` prints, run by their semantics (`CStyle.CSem`), against
+the Lean functions they were printed from, on every combination of a few values: the edges of each
+type, small numbers and the bounds of the arrays. `docs/compilers/fuzz.py --printed` compares the
+semantics with GCC. -/
+
+open CStyle.Ext.Api CStyle.CAst
+
+def P : Prog := c_ast% CStyleTest.Printed
+
+def u32s : List UInt32 := [0, 1, 2, 3, 5, 7, 8, 13, 299, 300, 0x7fffffff, 0x80000000, 0xffffffff]
+def i32s : List Int32 := [0, 1, -1, 2, 3, -7, 8, 97, 2147483647, -2147483648]
+def u64s : List UInt64 := [0, 1, 3, 100, 0xffffffff, 0x8000000000000000, 0xffffffffffffffff]
+def i64s : List Int64 := [0, 1, -1, 5, 70, -9223372036854775807 - 1, 9223372036854775807]
+
+/-- An array whose reads out of bounds are `default` without a panic, whose message and backtrace
+would take most of the test's time. -/
+structure Arr (α : Type) where
+  a : Array α
+
+instance [Inhabited α] : CArray (Arr α) α where
+  get x i := x.a.getD i default
+  modify x i f := ⟨x.a.modify i f⟩
+  getU x i := x.a.getD i.toNat default
+  modifyU x i f := ⟨x.a.modify i.toNat f⟩
+  toArray x := x.a
+  size x := x.a.size
+
+/-- The static variables as the semantics has them. -/
+def G (table : Arr UInt32) (total : Int16) (next : UInt32) (flags : Arr UInt8) : Globals :=
+  { vars := [("total", .i16, total.toInt), ("next", .u32, next.toNat), ("last", .ptr "dev", 0)],
+    arrs := [("table", .u32, table.a.toList.map (·.toNat)),
+      ("flags", .u8, flags.a.toList.map (·.toNat))] }
+
+def tables : List (Arr UInt32) :=
+  [⟨#[1, 2, 3, 0, 0, 0, 0, 0]⟩, ⟨#[9, 8, 7, 6, 5, 4, 3, 0xffffffff]⟩]
+def flagss : List (Arr UInt8) := [⟨.replicate 300 0⟩, ⟨.ofFn (n := 300) fun i => i.val.toUInt8⟩]
+def totals : List Int16 := [-3, 32767]
+
+/-- The static variables, for a function that uses none. -/
+def G0 : Globals := G ⟨#[]⟩ 0 0 ⟨#[]⟩
+
+/-- Whether calling `f` with `args` from `g` returns `r`, writes `outs` and leaves `g'`. -/
+def runs (f : String) (args : List Int) (g : Globals) (r : Option Int) (outs : List Int)
+    (g' : Globals) : Bool :=
+  P.call 100000 f args g == .ok (r, outs, g')
+
+/-- Whether `p` holds for every static state and every element of `xs`. -/
+def everywhere (xs : List α) (p : Arr UInt32 → Int16 → UInt32 → Arr UInt8 → α → Bool) : Bool :=
+  tables.all fun t => totals.all fun s => [7, 0xffffffff].all fun n => flagss.all fun f =>
+    xs.all (p t s n f)
+
+def pairs (xs : List α) (ys : List β) : List (α × β) := xs.flatMap fun x => ys.map (x, ·)
+
+#guard everywhere [()] fun t s n f _ =>
+  let r := ring_next.impl n
+  runs "ring_next" [] (G t s n f) (some r.1.toNat) [] (G t s r.2 f)
+
+#guard (pairs i32s (pairs i32s u32s)).all fun (a, b, n) =>
+  runs "arith32" [a.toInt, b.toInt, n.toNat] G0 (some (arith32.impl a b n).toInt) [] G0
+
+#guard (pairs i64s (pairs i64s i32s)).all fun (a, b, n) =>
+  runs "arith64" [a.toInt, b.toInt, n.toInt] G0 (some (arith64.impl a b n).toInt) [] G0
+
+#guard (pairs [0, 1, 200, 255] (pairs [0, -1, 127, -128] (pairs [0, 9, 65535]
+    (pairs [0, -1, -32768, 32767] [true, false])))).all fun (a, b, c, d, e) =>
+  runs "narrow" [a.toNat, b.toInt, c.toNat, d.toInt, if e then 1 else 0] G0
+    (some (narrow.impl a b c d e).toNat) [] G0
+
+#guard (pairs u32s (pairs u64s [0, 101, 0xffffffffffffffff])).all fun (a, b, c) =>
+  runs "wide" [a.toNat, b.toNat, c.toNat] G0 (some (wide.impl a b c).toNat) [] G0
+
+#guard (pairs u32s (pairs u32s u32s)).all fun (a, b, c) =>
+  runs "group" [a.toNat, b.toNat, c.toNat] G0 (some (group.impl a b c).toNat) [] G0
+
+#guard everywhere (pairs u32s (pairs i32s [0, 7, 255])) fun t s n f (i, j, k) =>
+  runs "lookup" [i.toNat, j.toInt, k.toNat] (G t s n f) (some (lookup.impl t f i j k).toNat) []
+    (G t s n f)
+
+#guard everywhere (pairs u32s (pairs i32s [0, 7, 255])) fun t s n f (i, j, v) =>
+  let (_, t', f') := update.impl t f i j v
+  runs "update" [i.toNat, j.toInt, v.toNat] (G t s n f) none [] (G t' s n f')
+
+#guard everywhere (pairs u32s (pairs [0, 1, 3, 9] [0, 5, 8, 0xffffffff])) fun t s n f (i, b, p) =>
+  let (r, t', s', n', p') := stale.impl t s n i b p
+  runs "stale" [i.toNat, b.toNat, p.toNat] (G t s n f) (some r.toNat) [p'.toNat] (G t' s' n' f)
+
+#guard everywhere (pairs u32s i32s) fun t s n f (m, k) =>
+  let (r, t', n') := loops.impl t n m k
+  runs "loops" [m.toNat, k.toInt] (G t s n f) (some r.toNat) [] (G t' s n' f)
+
+#guard u32s.all fun n =>
+  runs "skips" [n.toNat] G0 (some (skips.impl n).toNat) [] G0
+
+#guard everywhere (pairs u32s (pairs i32s [0, 1, 8])) fun t s n f (x, y, o) =>
+  let (r, t', s', o') := dispatch.impl t s x y o
+  runs "dispatch" [x.toNat, y.toInt, o.toNat] (G t s n f) (some r.toNat) [o'.toNat] (G t' s' n f)
+
+#guard everywhere (pairs u32s (pairs u32s [0, 4])) fun t s n f (i, v, o) =>
+  let (r, t', s', o') := put t s i v o
+  runs "put" [i.toNat, v.toNat, o.toNat] (G t s n f) (some (if r then 1 else 0)) [o'.toNat]
+    (G t' s' n f)
+
+#guard [0, 1, 2, 5, 12, 13, 40].all fun n =>
+  runs "fact" [n.toNat] G0 (some (fact n).toNat) [] G0
+
+#guard u64s.all fun x => runs "mix" [x.toNat] G0 (some (mix x).toNat) [] G0
+
+/-! What the semantics says is undefined. -/
+
+/-- The program of one function `f`, with parameters `ps` and body `b`, returning `int32_t`. -/
+def one (ps : List (String × Ty)) (b : S) (g : Globals := {}) : Prog :=
+  ⟨[⟨"f", "", ps, [], some .i32, false, b⟩], g⟩
+
+-- An index the printer left unchecked, and the least `int` divided by -1.
+#guard (one [("i", .u32)] (.ret (some (.index .u32 "a" (.const 2) (.var .u32 "i"))))
+  { arrs := [("a", .u32, [5, 6])] }).call 10 "f" [2] == .ub
+#guard (one [("a", .i32), ("b", .i32)]
+  (.ret (some (.bin .div .i32 (.var .i32 "a") (.var .i32 "b"))))).call 10 "f" [-2147483648, -1] ==
+  .ub
+-- A constant outside its type, which C would give another type.
+#guard (one [] (.ret (some (.lit .i32 3000000000)))).call 10 "f" [] == .ub
+-- Arithmetic narrower than `int`, which C never does.
+#guard (one [("a", .u8)] (.ret (some (.bin .add .u8 (.var .u8 "a") (.lit .u8 1))))).call
+  10 "f" [255] == .ub
+-- A loop that does not end runs out of fuel.
+#guard (one [] (.while (.lit .bool 1) .skip)).call 1000 "f" [] == .fuel
+-- What a block declares ends with it.
+#guard (one [] (.seq (.decl .i32 "int" "x" (.lit .i32 1)) (.seq (.ite (.lit .bool 1)
+    (.decl .i32 "int" "x" (.lit .i32 2)) .skip) (.ret (some (.var .i32 "x")))))).call 10 "f" [] ==
+  .ok (some 1, [], {})
+-- A value stored to a variable, and one returned, are converted to the declared type.
+#guard (one [("a", .i32)] (.seq (.decl .u8 "uint8_t" "x" (.var .i32 "a"))
+  (.ret (some (.var .i32 "x"))))).call 10 "f" [300] == .ok (some 44, [], {})
+#guard (one [("a", .i64)] (.ret (some (.var .i64 "a")))).call 10 "f" [-1] == .ok (some (-1), [], {})
+#guard (one [("a", .u8)] (.ret (some (.var .u8 "a")))).call 10 "f" [-1] == .ok (some 255, [], {})
+-- Two pointers to one variable.
+#guard (Prog.call ⟨[⟨"f", "", [("a", .i32)], [], some .i32, false,
+    .seq (.call none "g" [.ref "a", .ref "a"]) (.ret (some (.var .i32 "a")))⟩,
+  ⟨"g", "", [("*p", .i32), ("*q", .i32)], ["*p", "*q"], none, true, .skip⟩], {}⟩ 10 "f" [1]) ==
+  .ub

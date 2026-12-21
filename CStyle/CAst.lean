@@ -12,7 +12,7 @@ of bounds, a division by zero) is an ordinary expression or statement around the
 what the construct's documentation says. It knows nothing of CStyle or Lean's translation.
 -/
 
-public section
+@[expose] public section
 
 namespace CStyle.CAst
 
@@ -24,7 +24,7 @@ inductive Ty where
   /-- A struct or union spelled `c`, which is only copied, and read and written through its members.
   `unions` if it is or holds a union. -/
   | agg (c : String) (unions : Bool)
-  deriving BEq, Inhabited, Repr
+  deriving DecidableEq, Inhabited, Repr
 
 def Ty.c : Ty → String
   | .bool => "bool"
@@ -78,16 +78,16 @@ def Ty.wrap (t : Ty) (v : Int) : Int :=
 /-- Arithmetic operators. Signed ones wrap, which C compilers do with `-fwrapv`. -/
 inductive Op where
   | add | sub | mul
-  /-- Undefined for a zero divisor. -/
+  /-- Undefined for a zero divisor, and for the least value of a signed type divided by -1. -/
   | div | mod
   /-- Undefined for a count outside `[0, N)`. -/
   | shl | shr
   | and | xor | or
-  deriving BEq, Inhabited, Repr
+  deriving DecidableEq, Inhabited, Repr
 
 inductive Cmp where
   | lt | le | gt | ge | eq | ne
-  deriving BEq, Inhabited, Repr
+  deriving DecidableEq, Inhabited, Repr
 
 /-- The number of elements of an array: a constant, or the value of the `size_t` variable `x`, which
 holds an array parameter's. -/
@@ -174,16 +174,17 @@ result. -/
 inductive Dest where
   | var (x : String)
   | place (p : Place)
-  | decl (c x : String)
+  | decl (t : Ty) (c x : String)
   | ret
   deriving BEq, Inhabited, Repr
 
-/-- Statements. A type's `c` is its C spelling, such as a typedef's name. -/
+/-- Statements. A type's `c` is its C spelling, such as a typedef's name, and `t` the type it
+is. A value stored to a variable or element is converted to its type, as C converts it. -/
 inductive S where
   | skip
   | seq (a b : S)
   /-- `c x = e;`, the variable's scope the statements after it in its block. -/
-  | decl (c x : String) (e : E)
+  | decl (t : Ty) (c x : String) (e : E)
   /-- `c x[n] = {es};`, for elements of type `t`, the elements after `es` zero. -/
   | declArr (t : Ty) (c x : String) (n : Nat) (es : List E)
   /-- `c x[n] = "...";`, for an array of `int8_t` or `uint8_t`: its first elements the bytes `bs`,
@@ -213,6 +214,13 @@ inductive S where
 structure Fn where
   name : String
   sig : String
+  /-- The parameters, as variables of their types: `x` for a value, `*p` for a pointer written
+  through. -/
+  params : List (String × Ty)
+  /-- The parameters `*p`, in order. -/
+  outs : List String
+  /-- The result's type; `none` for `void`. -/
+  ret : Option Ty
   static : Bool
   body : S
   deriving Inhabited, Repr
@@ -225,8 +233,9 @@ def Op.eval (op : Op) (t : Ty) (a b : Int) : Option Int :=
   | .add => some (t.wrap (a + b))
   | .sub => some (t.wrap (a - b))
   | .mul => some (t.wrap (a * b))
-  | .div => if b == 0 then none else some (t.wrap (a.tdiv b))
-  | .mod => if b == 0 then none else some (t.wrap (a.tmod b))
+  -- The least value divided by -1 overflows, which traps even with `-fwrapv`.
+  | .div => if b == 0 || (t.signed && a == t.min && b == -1) then none else some (t.wrap (a.tdiv b))
+  | .mod => if b == 0 || (t.signed && a == t.min && b == -1) then none else some (t.wrap (a.tmod b))
   | .shl => if b < 0 || b ≥ t.bits then none else some (t.wrap (a * 2 ^ b.toNat))
   | .shr => if b < 0 || b ≥ t.bits then none else some (t.wrap (a >>> b.toNat))
   | .and => nat (· &&& ·)
@@ -419,7 +428,7 @@ def callText (dest : Option Dest) (f : String) (args : List Arg) : String :=
   | none => call
   | some (.var x) => s!"{x} = {call}"
   | some (.place p) => s!"{p.text} = {call}"
-  | some (.decl c x) => s!"{declText c x} = {call}"
+  | some (.decl _ c x) => s!"{declText c x} = {call}"
   | some .ret => s!"return {call}"
 
 def declArrText (t : Ty) (c x : String) (n : Nat) (es : List E) : String :=
@@ -441,7 +450,7 @@ def strLitText (bs : List UInt8) : String :=
 
 /-- A statement that fits on a `for`'s line, without its semicolon. -/
 def S.simple : S → String
-  | .decl c x e => s!"{declText c x} = {E.initText e}"
+  | .decl _ c x e => s!"{declText c x} = {E.initText e}"
   | .assign x e => assignText x (fun | .var _ y => y == x | _ => false) e
   | .store t a n i e => assignText s!"{a}[{i.text.1}]" (· == .index t a n i) e
   | .set t p e => assignText p.text (· == .load t p) e
@@ -464,7 +473,7 @@ mutual
 def S.lines (n : Nat) : S → List String
   | .skip => []
   | .seq a b => S.lines n a ++ S.lines n b
-  | .decl c x e => [s!"{tabs n}{S.simple (.decl c x e)};"]
+  | .decl t c x e => [s!"{tabs n}{S.simple (.decl t c x e)};"]
   | .assign x e => [s!"{tabs n}{S.simple (.assign x e)};"]
   | .store t a k i e => [s!"{tabs n}{S.simple (.store t a k i e)};"]
   | .set t p e => [s!"{tabs n}{S.simple (.set t p e)};"]
@@ -515,8 +524,11 @@ def strnlenFn (t : Ty) : Fn :=
   -- An element narrower than `int` is compared as one, as C promotes it.
   let (w, elem) := if t.bits < 32 then (Ty.i32, E.cast .i32 t (.index t "s" (.var "n") i))
     else (t, .index t "s" (.var "n") i)
+  -- The array parameter `s` is not a variable of the semantics' (`CStyle.CSem`), which runs a
+  -- read of it to `.outside`.
   { name := strnlenName t, sig := s!"size_t {strnlenName t}(const {t.c} *s, size_t n)", static := true
-    body := .seq (.decl "size_t" "i" (.lit .size 0)) <|
+    params := [("n", .size)], outs := [], ret := some .size
+    body := .seq (.decl .size "size_t" "i" (.lit .size 0)) <|
       .seq (.while (.land (.cmp .lt .size i (.var .size "n")) (.cmp .ne w elem (.lit w 0)))
         (.assign "i" (.bin .add .size i (.lit .size 1))))
       (.ret (some i)) }

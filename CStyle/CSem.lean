@@ -1,0 +1,401 @@
+module
+
+public import CStyle.CAst
+
+/-!
+# What the printed C programs do
+
+An executable semantics of `CStyle.CAst`: what C, compiled with `-fwrapv`, does with a program of
+it. Values are integers, each within its type. An operation C leaves undefined (an index out of
+bounds, a zero divisor, the least `int` divided by -1, a shift count outside `[0, N)`) is `.ub`, as
+is anything a C compiler would reject (an unknown variable, arithmetic narrower than `int`), so a
+theorem that a run is never `.ub` says the C is defined. A constant outside its type is `.ub` too:
+C would give it another type.
+
+Each variable, parameter, array and result has the type the program declares, and a value stored
+to it, passed to it or returned is converted to that type, as C converts it: a translation that
+declared the wrong type would change the result here as in the printed C. The types are those the
+program's printed text spells (`Ty.c`, or the spelling a declaration carries); that the two agree
+is part of what the printing is trusted for.
+
+The functions are defined by well-founded recursion: proofs unfold them through their equations,
+which the kernel checks one at a time, where structural recursion would have it unfold whole runs.
+
+Calls go through a `Calls`, which says what each function does: `Prog.calls` runs the program's
+own functions, and something else, such as a model of the platform, answers for the rest. A
+proof about one function can take any `Calls` whose functions do what their own theorems say.
+
+The semantics covers integers, `bool`, handles and fixed arrays of them. A program that uses a
+struct, a union, a bit field, a string or an array parameter runs to `.outside`: what it does there
+is not modeled.
+
+Loops and calls take fuel, one unit an iteration or a call: a run that is `.fuel` did not end
+within it. The semantics is about calls made one at a time, with each pointer argument its own
+object, as `docs/printing-c.md` asks of C callers: a pointer argument is the variable it points
+to, copied in, and copied back when the call returns.
+-/
+
+@[expose] public section
+
+namespace CStyle.CAst
+
+/-- A run's outcome: its result, undefined behaviour, the fuel ran out first, or the program does
+something the semantics does not cover (a struct, a union, a bit field, a string, an array
+parameter): a fact about the semantics, not about C. -/
+inductive Res (α : Type) where
+  | ok (a : α)
+  | ub
+  | fuel
+  | outside
+  deriving DecidableEq, Repr, Inhabited
+
+instance : Monad Res where
+  pure := .ok
+  bind r f := match r with
+    | .ok a => f a
+    | .ub => .ub
+    | .fuel => .fuel
+    | .outside => .outside
+
+instance : LawfulMonad Res := LawfulMonad.mk'
+  (id_map := fun x => by cases x <;> rfl)
+  (pure_bind := fun _ _ => rfl)
+  (bind_assoc := fun x _ _ => by cases x <;> rfl)
+
+@[simp] theorem Res.pure_eq (a : α) : (pure a : Res α) = .ok a := rfl
+@[simp] theorem Res.ok_bind (a : α) (f : α → Res β) : (Res.ok a >>= f) = f a := rfl
+@[simp] theorem Res.ub_bind (f : α → Res β) : (Res.ub >>= f) = .ub := rfl
+@[simp] theorem Res.fuel_bind (f : α → Res β) : (Res.fuel >>= f) = .fuel := rfl
+@[simp] theorem Res.outside_bind (f : α → Res β) : (Res.outside >>= f) = .outside := rfl
+
+def Res.ofOption : Option α → Res α
+  | some a => .ok a
+  | none => .ub
+
+@[simp] theorem Res.ofOption_some (a : α) : Res.ofOption (some a) = .ok a := rfl
+@[simp] theorem Res.ofOption_none : Res.ofOption (none : Option α) = .ub := rfl
+
+/-- The value of the first variable `x` in `l`. -/
+def valOf (x : String) : List (String × Ty × Int) → Option Int
+  | [] => none
+  | (y, _, v) :: r => if y = x then some v else valOf x r
+
+/-- `l` with the first variable `x` holding `v`, converted to its type, unless it has none. -/
+def setVal (x : String) (v : Int) : List (String × Ty × Int) → Option (List (String × Ty × Int))
+  | [] => none
+  | (y, t, w) :: r =>
+    if y = x then some ((y, t, t.wrap v) :: r) else ((y, t, w) :: ·) <$> setVal x v r
+
+/-- The element type and elements of the first array `a` in `l`. -/
+def arrOf (a : String) : List (String × Ty × List Int) → Option (Ty × List Int)
+  | [] => none
+  | (y, t, xs) :: r => if y = a then some (t, xs) else arrOf a r
+
+/-- `l` with the first array `a` holding `xs`, unless it has none. -/
+def setArrOf (a : String) (xs : List Int) :
+    List (String × Ty × List Int) → Option (List (String × Ty × List Int))
+  | [] => none
+  | (y, t, ys) :: r =>
+    if y = a then some ((y, t, xs) :: r) else ((y, t, ys) :: ·) <$> setArrOf a xs r
+
+/-- The static variables, by C name, each with its type: scalars, and arrays of elements of the
+type. -/
+structure Globals where
+  vars : List (String × Ty × Int) := []
+  arrs : List (String × Ty × List Int) := []
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What a function's variables hold: the static ones, and the local ones (parameters, and for a
+pointer parameter `p` the variable `*p`), the innermost first. Each has the type it is declared
+with, and a value stored to it is converted to that type, as C converts it. -/
+structure Store where
+  g : Globals
+  vars : List (String × Ty × Int) := []
+  arrs : List (String × Ty × List Int) := []
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Store
+
+def get (σ : Store) (x : String) : Option Int := (valOf x σ.vars).or (valOf x σ.g.vars)
+
+/-- An array's element type and elements. -/
+def getArr (σ : Store) (a : String) : Option (Ty × List Int) :=
+  (arrOf a σ.arrs).or (arrOf a σ.g.arrs)
+
+/-- Stores `v` to `x`, converted to `x`'s type. -/
+def set (σ : Store) (x : String) (v : Int) : Option Store :=
+  match setVal x v σ.vars with
+  | some vars => some { σ with vars }
+  | none => (setVal x v σ.g.vars).map fun vars => { σ with g := { σ.g with vars } }
+
+def setArr (σ : Store) (a : String) (xs : List Int) : Option Store :=
+  match setArrOf a xs σ.arrs with
+  | some arrs => some { σ with arrs }
+  | none => (setArrOf a xs σ.g.arrs).map fun arrs => { σ with g := { σ.g with arrs } }
+
+/-- Declares `x` of type `t` holding `v`, converted to `t`; it shadows any other `x` until its
+scope ends. -/
+def push (σ : Store) (x : String) (t : Ty) (v : Int) : Store :=
+  { σ with vars := (x, t, t.wrap v) :: σ.vars }
+
+def pushArr (σ : Store) (a : String) (t : Ty) (xs : List Int) : Store :=
+  { σ with arrs := (a, t, xs.map t.wrap) :: σ.arrs }
+
+/-- `σ` where the scope that started at `σ₀` ends: without what it declared. Declarations only
+add to the front, so they are the first so many. -/
+def close (σ σ₀ : Store) : Store :=
+  { σ with vars := σ.vars.drop (σ.vars.length - σ₀.vars.length),
+           arrs := σ.arrs.drop (σ.arrs.length - σ₀.arrs.length) }
+
+end Store
+
+/-- What each function does, by its C name: from its arguments and the static variables before
+the call, its result (`none` for `void`), the values left in the variables its pointer arguments
+point to, in order, and the static variables after it. -/
+abbrev Calls := String → List Int → Globals → Res (Option Int × List Int × Globals)
+
+/-- Whether `i` indexes an array of `n` elements held in `xs`. -/
+def inBounds (i : Int) (n : Nat) (xs : List Int) : Bool := 0 ≤ i && i < n && i < xs.length
+
+/-- An arithmetic operator, of the type it computes in. C computes narrower than `int` only after
+promoting, so a program that asks it to is not C's. -/
+def arithOk (t : Ty) : Bool := 32 ≤ t.bits && t != .bool
+
+/-- `x op y` computed in `t`. -/
+def E.arith (op : Op) (t : Ty) (x y : Int) : Res Int :=
+  if arithOk t then .ofOption (op.eval t x y) else .ub
+
+/-- `-v` (`compl := false`) or `~v` computed in `t`. -/
+def E.unary (compl : Bool) (t : Ty) (v : Int) : Res Int :=
+  if arithOk t then pure (t.wrap (if compl then -v - 1 else -v)) else .ub
+
+/-- The constant `v` of type `t`. One outside the type would be a constant of another type in C. -/
+def E.const (t : Ty) (v : Int) : Res Int := if t.wrap v = v then pure v else .ub
+
+/-- An array's length. One kept in a variable is an array parameter's, outside the semantics. -/
+def Len.eval : Len → Res Nat
+  | .const n => pure n
+  | .var _ => .outside
+
+mutual
+
+def E.eval (calls : Calls) (σ : Store) : E → Res Int
+  | .lit t v _ | .named _ t v => E.const t v
+  | .var _ x => .ofOption (σ.get x)
+  | .index _ a n i => do
+    let n ← n.eval
+    let i ← E.eval calls σ i
+    let (_, xs) ← .ofOption (σ.getArr a)
+    if inBounds i n xs then pure xs[i.toNat]! else .ub
+  | .neg t a => do E.unary false t (← E.eval calls σ a)
+  | .compl t a => do E.unary true t (← E.eval calls σ a)
+  | .not a => do return if (← E.eval calls σ a) = 0 then 1 else 0
+  | .bin op t a b => do
+    let x ← E.eval calls σ a
+    let y ← E.eval calls σ b
+    E.arith op t x y
+  | .cmp op _ a b => do
+    let x ← E.eval calls σ a
+    let y ← E.eval calls σ b
+    return if op.eval x y then 1 else 0
+  | .land a b => do
+    if (← E.eval calls σ a) = 0 then return 0
+    return if (← E.eval calls σ b) = 0 then 0 else 1
+  | .lor a b => do
+    if (← E.eval calls σ a) ≠ 0 then return 1
+    return if (← E.eval calls σ b) = 0 then 0 else 1
+  | .cond _ c a b => do
+    if (← E.eval calls σ c) ≠ 0 then E.eval calls σ a else E.eval calls σ b
+  | .cast t _ a => do return t.wrap (← E.eval calls σ a)
+  | .call _ f args => do
+    let vs ← E.evalList calls σ args
+    -- A call in an expression has no effect, and a result.
+    match ← calls f vs σ.g with
+    | (some v, [], g) => if g = σ.g then pure v else .ub
+    | _ => .ub
+  | .load .. | .field .. | .zero _ | .init .. | .strnlen .. => .outside
+termination_by e => sizeOf e
+
+def E.evalList (calls : Calls) (σ : Store) : List E → Res (List Int)
+  | [] => pure []
+  | e :: es => do
+    let v ← E.eval calls σ e
+    return v :: (← E.evalList calls σ es)
+termination_by es => sizeOf es
+
+end
+
+/-- What a call passes: a value, or the value of the variable it points to. -/
+def Arg.eval (calls : Calls) (σ : Store) : Arg → Res Int
+  | .val e => e.eval calls σ
+  | .ref x => .ofOption (σ.get x)
+  | .addr _ | .arr .. => .outside
+
+/-- Where a statement leaves its block. -/
+inductive Flow where
+  | normal
+  | brk
+  | cont
+  | ret (v : Option Int)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Whether a condition holds. -/
+def cond (calls : Calls) (c : E) (σ : Store) : Res Bool := do return (← c.eval calls σ) ≠ 0
+
+/-- A loop: while `test` holds, the body, then `step`. Each iteration takes a unit of fuel. -/
+def loop (test : Store → Res Bool) (body : Store → Res (Flow × Store))
+    (step : Store → Res Store) : Nat → Store → Res (Flow × Store)
+  | 0, _ => .fuel
+  | n + 1, σ => do
+    if !(← test σ) then return (.normal, σ)
+    let (fl, σ') ← body σ
+    match fl with
+    | .brk => return (.normal, σ')
+    | .ret v => return (.ret v, σ')
+    | .normal | .cont => loop test body step n (← step σ')
+
+/-- `do body while (test)`. -/
+def doLoop (body : Store → Res (Flow × Store)) (test : Store → Res Bool) :
+    Nat → Store → Res (Flow × Store)
+  | 0, _ => .fuel
+  | n + 1, σ => do
+    let (fl, σ') ← body σ
+    match fl with
+    | .brk => return (.normal, σ')
+    | .ret v => return (.ret v, σ')
+    | .normal | .cont => if ← test σ' then doLoop body test n σ' else return (.normal, σ')
+
+/-- `σ` after a call returned `outs` for the variables `args` point to. -/
+def writeBack (σ : Store) : List Arg → List Int → Option Store
+  | [], [] => some σ
+  | .val _ :: args, outs => writeBack σ args outs
+  | .ref x :: args, v :: outs => do writeBack (← σ.set x v) args outs
+  | .ref _ :: _, [] => none
+  | [], _ :: _ => none
+  | .addr _ :: _, _ => none
+  | .arr .. :: _, _ => none
+
+/-- Runs `x` as a block: what it declares ends with it. -/
+def inBlock (σ : Store) (x : Res (Flow × Store)) : Res (Flow × Store) := do
+  let (fl, σ') ← x
+  return (fl, σ'.close σ)
+
+mutual
+
+/-- Runs a statement: where it leaves, and the variables after it. -/
+def S.exec (calls : Calls) (fuel : Nat) : S → Store → Res (Flow × Store)
+  | .skip, σ => pure (.normal, σ)
+  | .seq a b, σ => do
+    let (fl, σ) ← S.exec calls fuel a σ
+    match fl with
+    | .normal => S.exec calls fuel b σ
+    | fl => pure (fl, σ)
+  | .decl t _ x e, σ => do return (.normal, σ.push x t (← e.eval calls σ))
+  | .declArr t _ x n es, σ => do
+    let vs ← E.evalList calls σ es
+    if vs.length ≤ n then return (.normal, σ.pushArr x t (vs ++ List.replicate (n - vs.length) 0))
+    else .ub
+  | .assign x e, σ => do
+    let v ← e.eval calls σ
+    return (.normal, ← .ofOption (σ.set x v))
+  | .store _ a n i e, σ => do
+    let n ← n.eval
+    let i ← i.eval calls σ
+    let v ← e.eval calls σ
+    let (t, xs) ← .ofOption (σ.getArr a)
+    if inBounds i n xs then return (.normal, ← .ofOption (σ.setArr a (xs.set i.toNat (t.wrap v))))
+    else .ub
+  | .call d f args, σ => do
+    -- Two pointers to one variable would alias, which the copies in and out do not model.
+    if !(args.filterMap fun | .ref x => some x | _ => none).Nodup then .ub
+    let vs ← args.mapM (Arg.eval calls σ)
+    let (r, outs, g) ← calls f vs σ.g
+    let σ ← .ofOption (writeBack { σ with g } args outs)
+    match d, r with
+    | none, _ => return (.normal, σ)
+    | some (.var x), some v => return (.normal, ← .ofOption (σ.set x v))
+    | some (.decl t _ x), some v => return (.normal, σ.push x t v)
+    | some .ret, some v => return (.ret (some v), σ)
+    | some (.place _), some _ => .outside
+    | some _, none => .ub
+  | .ite c a b, σ => do
+    if ← cond calls c σ then inBlock σ (S.exec calls fuel a σ)
+    else inBlock σ (S.exec calls fuel b σ)
+  | .while c body, σ =>
+    loop (cond calls c) (fun σ => inBlock σ (S.exec calls fuel body σ)) pure fuel σ
+  | .doWhile body c, σ =>
+    doLoop (fun σ => inBlock σ (S.exec calls fuel body σ)) (cond calls c) fuel σ
+  | .for init c steps body, σ => inBlock σ do
+    let (_, σ') ← S.exec calls fuel init σ
+    loop (cond calls c) (fun σ => inBlock σ (S.exec calls fuel body σ))
+      (S.execSteps calls fuel steps) fuel σ'
+  | .switch e cases d, σ => do
+    let v ← e.eval calls σ
+    let r ← match ← S.execCases calls fuel v cases σ with
+      | some r => pure r
+      | none => match d with
+        | some b => S.exec calls fuel b σ
+        | none => pure (.normal, σ)
+    return (if r.1 = .brk then .normal else r.1, r.2.close σ)
+  | .set .., _ | .declStr .., _ => .outside
+  | .brk, σ => pure (.brk, σ)
+  | .cont, σ => pure (.cont, σ)
+  | .ret none, σ => pure (.ret none, σ)
+  | .ret (some e), σ => do return (.ret (some (← e.eval calls σ)), σ)
+termination_by s => sizeOf s
+
+/-- A `for`'s steps. -/
+def S.execSteps (calls : Calls) (fuel : Nat) : List S → Store → Res Store
+  | [], σ => pure σ
+  | s :: ss, σ => do
+    let (_, σ) ← S.exec calls fuel s σ
+    S.execSteps calls fuel ss σ
+termination_by ss => sizeOf ss
+
+/-- The body of the first case with `v` among its labels, if one has. -/
+def S.execCases (calls : Calls) (fuel : Nat) (v : Int) :
+    List (List E × S) → Store → Res (Option (Flow × Store))
+  | [], _ => pure none
+  | (ls, b) :: rest, σ => do
+    if v ∈ (← E.evalList calls σ ls) then return some (← S.exec calls fuel b σ)
+    else S.execCases calls fuel v rest σ
+termination_by cs => sizeOf cs
+
+end
+
+/-- What the function `f` does when called with `args` (for a pointer parameter, the value it
+points to) and the static variables `g`: see `Calls`. -/
+def Fn.run (calls : Calls) (fuel : Nat) (f : Fn) (args : List Int) (g : Globals) :
+    Res (Option Int × List Int × Globals) := do
+  if args.length ≠ f.params.length then .ub
+  let σ : Store := { g, vars := f.params.zipWith (fun (x, t) v => (x, t, t.wrap v)) args }
+  let (fl, σ') ← S.exec calls fuel f.body σ
+  let outs ← f.outs.mapM fun x => Res.ofOption (σ'.get x)
+  match fl, f.ret with
+  | .normal, _ | .ret none, _ => return (none, outs, σ'.g)
+  -- The value returned is converted to the result's type.
+  | .ret (some v), some t => return (some (t.wrap v), outs, σ'.g)
+  | .ret (some _), none | .brk, _ | .cont, _ => .ub
+
+/-- A printed file's functions, and its static variables as they start. -/
+structure Prog where
+  fns : List Fn
+  globals : Globals
+  deriving Repr, Inhabited
+
+/-- What the functions of `fns` do, run with `fuel`; `ext` answers for the others. Each call takes
+a unit of fuel. -/
+def Prog.calls (fns : List Fn) (ext : Calls) : Nat → Calls
+  | 0 => fun _ _ _ => .fuel
+  | n + 1 => fun f args g => match fns.find? (·.name = f) with
+    | some fn => fn.run (Prog.calls fns ext n) n args g
+    | none => ext f args g
+
+/-- Calls the function `f` of `p` with `args`, from static variables `g`: with no platform. -/
+def Prog.call (p : Prog) (fuel : Nat) (f : String) (args : List Int) (g : Globals := p.globals) :
+    Res (Option Int × List Int × Globals) :=
+  Prog.calls p.fns (fun _ _ _ => .ub) (fuel + 1) f args g
+
+end CStyle.CAst
+
+end

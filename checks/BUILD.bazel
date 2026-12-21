@@ -95,7 +95,10 @@ COMPILE_ERRORS = {
     cstyle_symbol_test(
         name = "{}_{}_test".format(fixture, target),
         src = "testdata/{}.c".format(fixture),
-        expect = spec.get("expect_on", {}).get(target, spec["expect"]),
+        expect = spec.get("expect_on", {}).get(
+            target,
+            spec["expect"],
+        ),
         info = "testdata/{}.json".format(fixture),
         target = target,
     )

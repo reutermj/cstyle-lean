@@ -18,7 +18,8 @@ does.
 
 With --printed, also prints each function the core accepts as C (`c_source%`), compiles that with
 GCC and UBSan and, when `clang` is on PATH, with Clang at -O1, and compares the results of each with
-the core's. A function the printer rejects is counted.
+the core's, and those of the printed program as its semantics (`CStyle.CSem`) runs it. A function
+the printer rejects is counted.
 
 Functions of the kind `structs` use structs, arrays of them, pointers to them, members passed by
 `&`, and unions and arrays of them read through another member than the one written, with indexes
@@ -63,6 +64,14 @@ LEAN_HEAD = 'module\npublic import CStyle\nmeta import CStyle\nset_option linter
 CHUNK = 100
 FLOAT_LITS = ['0.5', '2.5', '1.0', '0.25', '3.0', '0.1', '0.5f', '1.5f']
 FLOAT_ARGS = ['0.5', '-3.25', '100.0', '0.1', '7.0', '-0.0', '1e10', '2.5']
+# A result of the printed program run by its semantics (`CStyle.CSem`), as `c_main` prints one.
+SEM_RESULT = '''def semResult : CStyle.CAst.Res (Option Int × List Int × CStyle.CAst.Globals) → String
+  | .ok (some v, _, _) => toString v
+  | .ok (none, _, _) => "void"
+  | .ub => "undefined"
+  | .fuel => "fuel"
+  | .outside => "outside"
+'''
 
 
 def int_lit():
@@ -631,6 +640,12 @@ def elaborate(path, parts):
   return r.stdout, errors
 
 
+def sem_calls(f):
+  """The Lean that runs the printed function `f` by the semantics on each of its inputs."""
+  return ', '.join(f'semResult ((c_ast% [{f[1]}]).call 10000 "{f[1]}" [{", ".join(f"({v})" for v in a)}])'
+                   for a in f[4])
+
+
 def chunks(xs):
   return [xs[k:k + CHUNK] for k in range(0, len(xs), CHUNK)]
 
@@ -642,11 +657,15 @@ def printed_results(fs, accepted, decls, out, seed):
   for k, chunk in enumerate(chunks(accepted)):
     o_k, rejected_k = elaborate(
         os.path.join(out, f'printed{seed}_{k}.lean'),
-        [(None, LEAN_HEAD)] + [(None, decls[i]) for i in chunk] + [(None, 'open CStyle.Ext.Api\n')] +
-        [(i, f'#eval IO.println ("<<<{i}\\n" ++ c_source% [{fs[i][1]}] ++ ">>>")\n') for i in chunk])
+        [(None, LEAN_HEAD)] + [(None, decls[i]) for i in chunk] +
+        [(None, 'open CStyle.Ext.Api\n' + SEM_RESULT)] +
+        [part for i in chunk for part in (
+            (i, f'#eval IO.println ("<<<{i}\\n" ++ c_source% [{fs[i][1]}] ++ ">>>")\n'),
+            (None, f'#eval IO.println ("S {i} " ++ " ".intercalate [{sem_calls(fs[i])}])\n'))])
     o += o_k
     rejected |= rejected_k
   texts = {int(m[1]): m[2] for m in re.finditer(r'<<<(\d+)\n(.*?)>>>', o, re.S)}
+  sem = {int(m[1]): m[2].split() for m in re.finditer(r'^S (\d+)(.*)$', o, re.M)}
   paths = []
   for i, text in texts.items():
     paths.append(os.path.join(out, f'printed{seed}_{i}.c'))
@@ -677,7 +696,7 @@ def printed_results(fs, accepted, decls, out, seed):
     for w in sorted({m[0] for m in re.finditer(r'\[-W[a-z-]+\]', r.stderr)}):
       print(f'  {cc} warns about the printed C:', w)
     got[cc] = results(exe)
-  return got, rejected, set(texts)
+  return got, sem, rejected, set(texts)
 
 
 def main():
@@ -757,7 +776,7 @@ def main():
     print(f'  {n:5} {reason}')
   if args.printed:
     accepted = [i for i in range(len(fs)) if i in core and i not in rejected]
-    printed, refused, texts = printed_results(fs, accepted, decls, out, args.seed)
+    printed, sem, refused, texts = printed_results(fs, accepted, decls, out, args.seed)
     lost = sorted(set(accepted) - texts - set(refused))
     for i in lost:
       print('NO PRINTED RESULT', fs[i][:4])
@@ -765,6 +784,9 @@ def main():
     wrong = 0
     for i in sorted(texts):
       differs = {cc: r.get(i) for cc, r in printed.items() if r.get(i) != core[i]}
+      # A function the semantics does not cover (a struct, a string...) is compared by the C alone.
+      if sem.get(i) != core[i] and 'outside' not in sem.get(i, []):
+        differs['semantics'] = sem.get(i)
       if differs:
         wrong += 1
         f = fs[i]

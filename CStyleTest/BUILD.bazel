@@ -60,6 +60,7 @@ build_test(
         ":OutParams",
         ":Pointers",
         ":PrintedModules",
+        ":PrintedSem",
         ":PrintedText",
         ":Properties",
         ":Refines",
@@ -1098,6 +1099,21 @@ lean_module(
     public_deps = [
         ":HeaderOwners/A",
         ":HeaderOwners/B",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "PrintedSem",
+    src = "PrintedSem.lean",
+    meta_deps = [
+        ":Printed",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.PrintedSem",
+    public_deps = [
+        ":Printed",
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
