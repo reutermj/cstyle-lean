@@ -217,12 +217,8 @@ meta def moduleExports (ref : Syntax) (m : Name) : TermElabM (Array Name) := do
   let fs := env.header.moduleData[idx.toNat]!.constNames.filterMap fun
     | .str f "cExport" => some f
     | _ => none
-  -- Sorted by where they are declared: a module records its constants in no particular order.
-  let keyed ← fs.mapM fun f => do
-    let pos := (← findDeclarationRanges? f).map (·.range.pos)
-    return ((pos.map (·.line)).getD 0, (pos.map (·.column)).getD 0, f)
-  return (keyed.qsort fun (l, c, f) (l', c', f') =>
-    l < l' || (l == l' && (c < c' || (c == c' && f.lt f')))).map (·.2.2)
+  let keyed := fs.map fun f => (((stringDecl? env (f ++ `cExportOrder)).bind String.toNat?).getD 0, f)
+  return (keyed.qsort fun (k, f) (k', f') => k < k' || (k == k' && f.lt f')).map (·.2)
 
 /-- The standard headers of the types a header or printed file uses, which a kernel module has
 under other names: `linux/types.h` declares `ssize_t` too. A freestanding compiler has

@@ -3854,7 +3854,7 @@ meta def cTypeDeclOf (name : Ident) (decl : String) (uses : Array Syntax := #[])
 /-- `cstyle_model% f n kind sig [T, U]`: records that the function `f` has `n` model parameters
 (`f.cModelParams`), and for `kind` `export` or `extern` its C prototype `sig` (`f.cExport`,
 `f.cExtern`). An export also records the types its prototype names, `T` and `U`
-(`f.cExportUses`). A function's definition and its prototype both record them; the second checks
+(`f.cExportUses`), and how many exports the module declares before it (`f.cExportOrder`). A function's definition and its prototype both record them; the second checks
 that they agree. -/
 syntax (name := cModelDecl) "cstyle_model%" ident num str str "[" ident,* "]" : command
 /-- `cstyle_model_check% f n`: a call of `f` passes `n` model arguments, as many as it has model
@@ -4411,8 +4411,14 @@ end
   else if n > 0 then record `cModelParams (toString n)
   for (k, suffix) in [("export", `cExport), ("extern", `cExtern)] do
     if kind == k && (← Lean.Elab.Command.liftTermElabM (cDecl? f suffix)).isNone then
+      if kind == "export" then
+        -- Its place among the module's exports, for its header: an imported module's
+        -- declarations have no positions to order them by, and it records them unordered.
+        let order := (← getEnv).constants.foldStage2 (fun k n _ =>
+          if let .str _ "cExport" := n then k + 1 else k) 0
+        record `cExportOrder (toString order)
+        record `cExportUses (← usesText uses)
       record suffix sig
-      if kind == "export" then record `cExportUses (← usesText uses)
 
 @[command_elab cModelCheck] meta def elabCModelCheck : Lean.Elab.Command.CommandElab := fun stx => do
   let has ← Lean.Elab.Command.liftTermElabM (modelParamsOf stx[1])
