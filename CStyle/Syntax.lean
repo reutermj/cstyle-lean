@@ -1217,9 +1217,11 @@ error: only a call made first takes an address. -/
 syntax (name := cAddr) "c_addr%" str : term
 
 /-- `t` with each call in it that does not say where it is (`c_call% ""`, `c_addr% ""`) saying it
-is in `place` (see `c_call%`). -/
+is in `place` (see `c_call%`). The arms of a `c_cond%` are placed already: only its condition is
+walked, so that nested `?:`s are walked once. -/
 meta partial def placeCalls (place : String) (t : Syntax) : Syntax :=
-  let t := t.setArgs (t.getArgs.map (placeCalls place))
+  let t := if t.isOfKind ``cCond then t.setArg 1 (placeCalls place t[1])
+    else t.setArgs (t.getArgs.map (placeCalls place))
   if (t.isOfKind ``cCall || t.isOfKind ``cAddr) && t[1].isStrLit? == some "" then
     t.setArg 1 (Syntax.mkStrLit place)
   else t
