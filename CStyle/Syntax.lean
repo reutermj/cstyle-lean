@@ -1199,7 +1199,8 @@ syntax (name := cIfTake) "c_iftake%" ident num term:max term:max term:max : term
 syntax (name := cIfRef) "c_ifref%" ident num term:max term:max : term
 
 /-- `c_arg% f k e`: `e` as argument `k` of `f`. A pointer where `f` takes the value is the object
-it points to (zero for a pointer holding `NULL`; a literal `NULL` is an error); a value where `f` takes a pointer is a new object holding it. -/
+it points to (zero for a pointer holding `NULL`; a literal `NULL` is an error); a value where
+`f` takes a pointer is a new object holding it. -/
 syntax (name := cArg) "c_arg%" ident num term:max : term
 /-- `c_valarg% f k e`: `c_arg% f k e` for a value `e` that nothing writes back, not an lvalue passed
 by address: an error if `f` writes through argument `k` and `e` is a number or a C struct, which
@@ -1395,12 +1396,29 @@ meta def isCValueTy (ty : Expr) : Lean.Elab.Term.TermElabM Bool := do
     | _ => false
   return value || (← arithTy? ty).isSome
 
+/-- The parameters of `f` that C declares as pointers or arrays, as `f.cPtrDecls` lists them,
+declared before `f` so that its recursive calls see them. -/
+meta def ptrDeclsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
+  let some (.defnInfo d) ← cDecl? f `cPtrDecls | return #[]
+  let .lit (.strVal s) := d.value.consumeMData | return #[]
+  return ((s.splitOn ",").filterMap String.toNat?).toArray
+
+/-- The parameters of `f` that are pointers, as `f.cPtrParams` lists them, declared before `f`
+so that its recursive calls see them. -/
+meta def ptrParamsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
+  let some (.defnInfo d) ← cDecl? f `cPtrParams | return #[]
+  let .lit (.strVal s) := d.value.consumeMData | return #[]
+  return ((s.splitOn ",").filterMap String.toNat?).toArray
+
 /-- Whether `t`, translated argument `k` of `f`, is `NULL` (`c_null%`) where `f` takes the value
-the pointer points to, a number or a C struct, as a parameter used only through `*p` or `p->x`
-does: there is no object to pass. A parameter of a pointer type holds `NULL`. -/
-meta def isNullForValue (f : Syntax) (k : Nat) (t : Syntax) : Lean.Elab.Term.TermElabM Bool := do
+the pointer points to, a number or a C struct, as a parameter C declares a pointer and `f` uses only
+through `*p` or `p->x` does: there is no object to pass. A parameter of a pointer type holds `NULL`.
+`pt?` is the parameter's type where `f`'s own is not known yet, in its recursive calls. -/
+meta def isNullForValue (f : Syntax) (k : Nat) (t : Syntax) (pt? : Option Expr := none) :
+    Lean.Elab.Term.TermElabM Bool := do
   unless (unparenTerm t).isOfKind ``cNull do return false
-  let some pt ← paramType? f k | return false
+  unless (← ptrDeclsOf f).contains k && !(← ptrParamsOf f).contains k do return false
+  let some pt := (← paramType? f k) <|> pt? | return false
   isCValueTy pt
 
 /-- Whether `a`, an argument of a `c_call%`, may be a reference: an address, or of a pointer or
@@ -1451,6 +1469,12 @@ meta def refArgError (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM String :=
 (`isNullForValue`). -/
 meta def nullArgError (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM String := do
   return s!"`{f.getId.eraseMacroScopes}` uses {(← paramText f) k} only for what it points to, so \
+    the argument for it cannot be `NULL`"
+
+/-- The error for `NULL` as argument `k` of `f`, where `f` takes a value that C declares as one, a
+number or a C struct, not a pointer. -/
+meta def nullValueError (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM String := do
+  return s!"`{f.getId.eraseMacroScopes}` takes {(← paramText f) k} as a value, not a pointer, so \
     the argument for it cannot be `NULL`"
 
 /-- Why the call of `f`, which takes the parameters `refs` by reference, cannot be in an expression
@@ -1599,20 +1623,6 @@ syntax (name := cValTy) "c_valty%" "(" term ")" : term
   let p ← ptrTypeOf α
   if ← isHandle p then return p
   return α
-
-/-- The parameters of `f` that C declares as pointers or arrays, as `f.cPtrDecls` lists them,
-declared before `f` so that its recursive calls see them. -/
-meta def ptrDeclsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
-  let some (.defnInfo d) ← cDecl? f `cPtrDecls | return #[]
-  let .lit (.strVal s) := d.value.consumeMData | return #[]
-  return ((s.splitOn ",").filterMap String.toNat?).toArray
-
-/-- The parameters of `f` that are pointers, as `f.cPtrParams` lists them, declared before `f`
-so that its recursive calls see them. -/
-meta def ptrParamsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
-  let some (.defnInfo d) ← cDecl? f `cPtrParams | return #[]
-  let .lit (.strVal s) := d.value.consumeMData | return #[]
-  return ((s.splitOn ",").filterMap String.toNat?).toArray
 
 /-- The new value of a reference after a call, `new`, for where `old` was: into the object `old`
 points to, when the callee took the value; the object's value, when it took a pointer. -/
@@ -1794,16 +1804,20 @@ syntax (name := cReadOrder) "c_readorder%" ident num cexpr cexpr (term:max)? : t
 
 @[term_elab cArg] meta def elabCArg : Lean.Elab.Term.TermElab := fun stx expected? => do
   let e : Term := ⟨stx[3]⟩
-  -- Where `f` only reads through the pointer, as where it writes through it.
   let k := stx[2].isNatLit?.getD 0
-  if ← isNullForValue stx[1] k e then throwError (← nullArgError stx[1] k)
   -- A function's own recursive calls see its type only as expected.
-  let pt? ← match ← paramType? stx[1] (stx[2].isNatLit?.getD 0) with
+  let pt? ← match ← paramType? stx[1] k with
     | some pt => pure (some pt)
     | none => pure expected?
   let some pt := pt? | Lean.Elab.Term.elabTerm e expected?
   let pt ← instantiateMVars pt
   if (← Lean.Meta.whnfR pt).getAppFn.isMVar then return ← Lean.Elab.Term.elabTerm e expected?
+  -- `NULL` where `f` only reads through the pointer, as where it writes through it, or where it
+  -- takes a value.
+  if (unparenTerm e).isOfKind ``cNull then
+    if ← isNullForValue stx[1] k e pt then throwError (← nullArgError stx[1] k)
+    if !(← ptrDeclsOf stx[1]).contains k then
+      if ← isCValueTy pt then throwError (← nullValueError stx[1] k)
   -- Most arguments are of the parameter's type, and literals need it.
   let saved ← saveState
   let err ← try
@@ -3651,7 +3665,8 @@ meta def transFun (d : Syntax) (handles : Array Name := #[]) : MacroM (Array (TS
   let declsLit := Syntax.mkStrLit (",".intercalate (declIdx.toList.map toString))
   let declsCmd ← if isStatic then `(command| private def $declsName : String := $declsLit)
     else `(command| @[expose] public def $declsName : String := $declsLit)
-  return fixed ++ (if refs.isEmpty then #[] else #[refsCmd, declsCmd]) ++
+  return fixed ++ (if refs.isEmpty then #[] else #[refsCmd]) ++
+    (if declIdx.isEmpty then #[] else #[declsCmd]) ++
     (if ptrIdx.isEmpty then #[] else #[ptrsCmd]) ++ #[cmd, moves]
 
 /-- A struct field: its type, name, array size and bit width. -/

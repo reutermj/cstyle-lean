@@ -500,6 +500,20 @@ be `NULL` -/
 #guard_msgs in
 i32 null_read_struct(void) { u32 x = 1; return sum_v((NULL)) + (i32)peek(&x); }
 
+-- In a recursive call, which sees only the function's type as expected.
+/-- error: `walk_back` uses its parameter `p` only for what it points to, so the argument for it
+cannot be `NULL` -/
+#guard_msgs in
+u32 walk_back(const u32 *p, u32 n) { if (n == 0) return *p; return walk_back(NULL, n - 1); }
+
+-- A parameter C declares as a value is not one used through a pointer.
+u32 idv(u32 x) { return x; }
+
+/-- error: `idv` takes its parameter `x` as a value, not a pointer, so the argument for it cannot be
+`NULL` -/
+#guard_msgs in
+u32 null_for_value(void) { return idv(NULL); }
+
 u32 null_held(void) {
   u32 *p = NULL;
   return peek(p) * 10 + peek((u32 *)NULL) + 1;
