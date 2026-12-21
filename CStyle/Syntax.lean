@@ -3997,6 +3997,11 @@ where
       s.getArgs.forM go
       if let some msg := check (← get) s then throw (s, msg)
 
+/-- The type `t` as C writes it in a declaration C code reads, a typedef's or a prototype's: `char`
+as `int8_t`, which is unsigned in the kernel and on ARM64 Linux, and signed in the core. -/
+meta def cTypeText (t : Syntax) : String :=
+  if scalarName? ⟨t⟩ == some "char" then "int8_t" else " ".intercalate (cTokens t)
+
 /-- A parameter as C writes it, `const nh_core **out`. -/
 meta def cParamText (p : Syntax) : String :=
   let quals := if (optional? p[0]).isSome then "const " else ""
@@ -4005,12 +4010,12 @@ meta def cParamText (p : Syntax) : String :=
   let name := if p[3].getNumArgs == 0 then ""
     else " ".intercalate (cTokens p[3]) |>.replace " [ ]" "[]"
   let decl := stars ++ name
-  s!"{quals}{" ".intercalate (cTokens p[1])}{if decl.isEmpty then "" else " " ++ decl}"
+  s!"{quals}{cTypeText p[1]}{if decl.isEmpty then "" else " " ++ decl}"
 
 /-- The C prototype of a function, without its model parameters: what C code calls. -/
 meta def abiSignature (ret : Syntax) (stars : Nat) (name : Syntax) (params : Array Syntax) : String :=
   let ps := if params.isEmpty then "void" else ", ".intercalate (params.toList.map cParamText)
-  s!"{" ".intercalate (cTokens ret)} {"".pushn '*' stars}{name.getId.eraseMacroScopes.toString (escape := false)}({ps});"
+  s!"{cTypeText ret} {"".pushn '*' stars}{name.getId.eraseMacroScopes.toString (escape := false)}({ps});"
 
 /-! ### Header declarations
 
@@ -4310,9 +4315,7 @@ meta def transDecl (d : TSyntax `cdecl) : MacroM (Array (TSyntax `command)) := d
     if raw[1].isOfKind ``tyStruct then
       let kw := Syntax.mkStrLit (typeKeyword ⟨raw[1]⟩)
       return #[← `(command| cstyle_typedef_tag% $kw $(⟨raw[1][1]⟩) $name)]
-    -- `char` is unsigned in the kernel and on ARM64 Linux, and signed in the core.
-    let spelled := if scalarName? ⟨raw[1]⟩ == some "char" then ["int8_t"] else cTokens raw[1]
-    let decl := s!"typedef {" ".intercalate spelled} {name.getId};"
+    let decl := s!"typedef {cTypeText raw[1]} {name.getId};"
     return #[← `(command| public abbrev $name := $(← transType ⟨raw[1]⟩)),
       ← cTypeDeclOf name decl (typeRefs raw[1])]
   | ``dIncomplete =>

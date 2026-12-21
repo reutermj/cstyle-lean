@@ -259,7 +259,7 @@ optimization level or with folding, or where x86-64 and ARM64 differ.
 | Case | GCC | Clang | ARM64 | Core |
 |---|---|---|---|---|
 | Sizes of `char`, `short`, `int`, `long`, `long long`, pointers, `size_t` | 1, 2, 4, 8, 8, 8, 8 | Same | Same (Linux and macOS) | Same |
-| ⚠ `char` signedness, `(char)200` | Signed: -56 | Signed: -56 | Unsigned on Linux (200); signed on macOS | Signed. Follows x86-64 and Apple ARM64. On ARM64 Linux, C code reading a `char` gets another value than the core; the generated header says `int8_t`, so a shared struct is not affected |
+| ⚠ `char` signedness, `(char)200` | Signed: -56 | Signed: -56 | Unsigned on Linux (200); signed on macOS | Signed. Follows x86-64 and Apple ARM64. On ARM64 Linux, C code reading a `char` gets another value than the core; the generated header says `int8_t`, so a shared struct, an export's argument and its result are not affected |
 | ⚠ `'\xff'` | -1 | -1 | 255 on Linux, -1 on macOS | -1, whatever the target, as `char` is signed |
 | `(int8_t)200`, `(int32_t)3000000000u` | -56, -1294967296 | Same | Two's complement on both | Same |
 | `-8 >> 1` | -4 | -4 | Arithmetic on both | Same |

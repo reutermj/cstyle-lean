@@ -69,6 +69,12 @@ export hd_color hd_mix(hd_color a, enum hd_shape s, hd_flags f) {
 
 export void hd_open(struct hd_ctx *ctx, const hd_pen *pen, struct hd_wire *w);
 
+-- `char` is spelled `int8_t`, as the core reads it: C's `char` is unsigned in the kernel and on
+-- ARM64 Linux.
+export char hd_initial(const char name[], size_t n, char fallback) {
+  return n == 0 ? fallback : name[0];
+}
+
 -- Not exported: not in the header.
 uint32_t hd_helper(hd_private p) {
   return (uint32_t)p.unused;

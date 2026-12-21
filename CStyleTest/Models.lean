@@ -96,6 +96,12 @@ export uint32_t nh_num_devices<const nh_host *host>(void) {
 #guard nh_num_devices.cExport == "uint32_t nh_num_devices(void);"
 #guard nh_num_devices default == 0
 #guard nh_drv_reserve.cExtern == "int32_t nh_drv_reserve(int32_t fd, uint32_t *slot);"
+
+-- An `extern`'s prototype spells `char` as `int8_t`, as an export's does: the platform's C must
+-- agree with the core that it is signed.
+extern char nh_drv_tag(char c) { return c; }
+
+#guard nh_drv_tag.cExtern == "int8_t nh_drv_tag(int8_t c);"
 #guard nh_claim_core.cModelParams == "1"
 
 nh_host two_devices(void) {

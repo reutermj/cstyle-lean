@@ -75,6 +75,7 @@ bool hd_contains(const struct hd_rect *r, hd_point p);
 hd_box hd_grow(hd_box b, int32_t by);
 hd_color hd_mix(hd_color a, enum hd_shape s, hd_flags f);
 void hd_open(struct hd_ctx *ctx, const hd_pen *pen, struct hd_wire *w);
+int8_t hd_initial(const int8_t name[], size_t n, int8_t fallback);
 "#
 
 -- In the order Models declares its exports, not by name.
