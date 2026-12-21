@@ -301,6 +301,32 @@ pointer variable, a member or element of one, or an address, `&x`, for the write
 #guard_msgs in
 u32 sum_arg(u32 *p) { return bump_by(p + 1, 1); }
 
+-- On the right of `&&` or `||`, where the call is made only if the left does not decide.
+/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 or_arg(u32 c, u32 x) { return c || bump_by(x, 1); }
+
+/-- error: `fill` writes through its parameter `a`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 and_arg(u32 c, u32 x) { u32 r = c && fill(x); return r; }
+
+/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 and_and_arg(u32 c, u32 x) { u32 y = 0; return c && bump_by(&y, 1) && bump_by(x, 1); }
+
+/-- error: `bump_by` uses its parameter `p` only for what it points to, so the argument for it
+cannot be `NULL` -/
+#guard_msgs in
+void and_null(u32 c) { c && bump_by(NULL, 1); }
+
+-- An expression statement makes its calls first, as a `return` does.
+u32 and_statement(u32 c) { u32 y = 0; c && bump_by(&y, 1); return y; }
+
+#guard and_statement 1 == 1 && and_statement 0 == 0
+
 -- A pointer in parentheses is the pointer.
 u32 paren_arg(u32 *p) { return bump_by((p), 1); }
 u32 paren_arg_demo(void) { u32 x = 1; u32 r = paren_arg(&x); return r * 10 + x; }

@@ -1488,6 +1488,10 @@ meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) (args : A
     else s!"through {param k}"
   let g := f.getId.eraseMacroScopes
   let writes := s!"`{g}` writes {" and ".intercalate (refs.toList.map what)}"
+  -- `NULL` where `f` takes what it points to is wrong wherever the call is.
+  if let some k ← refs.findM? fun k => do
+      pure (!isStatic k) <&&> (args[k]?.elim (pure false) (isNullForValue f k ·)) then
+    return ← nullArgError f k
   match placeError? place with
   | some why => return s!"{writes}, so a call of it {why}"
   | none =>
@@ -1495,8 +1499,7 @@ meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) (args : A
     -- (`notRefsCall`); the static variables the call passes are references. Any other call is in
     -- a position not placed: no argument is blamed.
     if place == "args" then
-      if let some k := refs.find? (!isStatic ·) then
-        return ← if ← isNullForValue f k args[k]! then nullArgError f k else refArgError f k
+      if let some k := refs.find? (!isStatic ·) then return ← refArgError f k
     return s!"{writes}, so a call of it can only be a statement, an assignment's value, an \
       initializer or a `return`, or in an `if` or `while` condition, for the writes to go back"
 
@@ -2843,7 +2846,9 @@ meta partial def hoistNested (ctx : Ctx) (e : Syntax) :
       -- The left side is computed first, so its calls and the right side's are in order.
       let (pre, a, refsA, readsA) ← hoistNested ctx e[0]
       let (preB, b, refsB, readsB) ← hoistNested ctx e[2]
-      if preB.isEmpty then return (pre, e.setArg 0 a, refsA ++ refsB, readsA ++ readsB)
+      -- Nothing is made first on the right, but its calls may be marked (`notRefsCall`).
+      if preB.isEmpty then
+        return (pre, (e.setArg 0 a).setArg 2 b, refsA ++ refsB, readsA ++ readsB)
       -- The right side runs only when the left does not decide, so its calls do too.
       let r ← withFreshMacroScope `(cond)
       let ca ← transCond ⟨a⟩
@@ -3206,10 +3211,12 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
     match ← hoistCall? ctx raw[0] with
     | some (items, _) => return items
     | none =>
-      -- A call without references has no effect; it is still elaborated, to check it.
+      -- A call without references has no effect; it is still elaborated, to check it. The calls in
+      -- another expression, `c && f(&x);`, are made first, as in a `return`.
       let e := unparen raw[0]
-      let e := if e.isOfKind ``eCall then notRefsCall e else raw[0]
-      return #[← `(doElem| let _ := $(← transExpr ⟨e⟩))]
+      if e.isOfKind ``eCall then return #[← `(doElem| let _ := $(← transExpr ⟨notRefsCall e⟩))]
+      let (pre, e, _, _) ← hoistNested ctx raw[0]
+      return pre.push (← `(doElem| let _ := $(← transExpr ⟨e⟩)))
   | ``sBreak => return #[← `(doElem| break)]
   | ``sContinue => return #[← `(doElem| continue)]
   -- Each condition is a hypothesis `h` where it holds, from which an array access may prove its
