@@ -207,9 +207,9 @@ i32 switch_shadow_demo(void) {
 
 /-! A call that writes something back is made before the expression it is in, so it cannot be
 where C makes it only sometimes, or more than once: in an arm of `?:`, or in the condition of a
-`for` or a `do`-`while`; nor, yet, in the value a `switch` tests or an array's length; nor where
-there is nothing to write back to, a `case` label or a constant. Each error says which, or else
-what is wrong with the argument. -/
+`for` or a `do`-`while`; nor, yet, in the value a `switch` tests, an array's length or an index
+of an assignment's target; nor where there is nothing to write back to, a `case` label or a
+constant. Each error says which, or else what is wrong with the argument. -/
 
 u32 tick(void) { ticks += 1; return ticks; }
 u32 bump_by(u32 *p, u32 k) { *p += k; return *p; }
@@ -276,6 +276,36 @@ u32 arg_not_array(u32 x) { return fill(x); }
 pointer or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 void arg_not_pointer(u32 x) { bump_by(x, 1); }
+
+/-- error: `bump_by` writes through its parameter `p`, so a call of it cannot be in an index of an
+assignment's target: make the call into a variable first -/
+#guard_msgs in
+u32 call_in_target(void) { u32 x = 0; u32 a[4] = {0, 0, 0, 0}; a[bump_by(&x, 1)] = 2; return a[1]; }
+
+/-- error: `tick` writes the static variable `ticks`, so a call of it cannot be in an index of an
+assignment's target: make the call into a variable first -/
+#guard_msgs in
+u32 static_call_in_target(void) { u32 a[4] = {0, 0, 0, 0}; a[tick()] = 2; return a[1]; }
+
+/-- error: `fill` writes through its parameter `a`, so a call of it cannot be in an index of an
+assignment's target: make the call into a variable first -/
+#guard_msgs in
+u32 array_call_in_target(void) {
+  u32 b[2] = {0, 0};
+  u32 a[4] = {0, 0, 0, 0};
+  a[fill(b)] = 2;
+  return a[1];
+}
+
+-- `(x) - f(&y)` parses as a cast and as a difference; as a value, its call is made first all the
+-- same.
+u32 call_in_difference(u32 x) {
+  u32 y = 0;
+  u32 r = (x) - bump_by(&y, 1);
+  return r + y * 10;
+}
+
+#guard call_in_difference 5 == 4 + 10
 
 -- A `while`'s condition makes its calls at the top of each iteration.
 u32 call_in_while(void) {

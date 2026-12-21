@@ -1207,9 +1207,9 @@ syntax (name := cPtr) "c_ptr%" "(" term ")" term:max : term
 
 /-- `c_call% "place" f a b`: a call in an expression, which cannot write arguments back. `place`
 is where the call is, when that is why it is not made first and its arguments written back
-(`placeCalls`): `"arm"`, `"for"`, `"do"`, `"switch"`, `"case"`, `"length"`, `"const"` or
-`"lean"`. Empty, the call is where one passing references would be made first, so it is not one:
-its arguments are not references. -/
+(`placeCalls`): `"arm"`, `"for"`, `"do"`, `"switch"`, `"case"`, `"length"`, `"const"`, `"lean"`
+or `"target"`, the index of an assignment's target. `"made"`, or empty, the call is where one
+passing references would be made first, so it is not one: its arguments are not references. -/
 syntax (name := cCall) "c_call%" str ident term:max* : term
 
 /-- `c_addr% "place"`: an argument `&x` of a call that is in `place` (see `c_call%`), which is an
@@ -1241,6 +1241,8 @@ meta def placeError? (place : String) : Option String :=
       back to"
   | "lean" => some "cannot be in `c!(...)`, which has nothing to write back to: make the call in a \
       C function"
+  | "target" => some "cannot be in an index of an assignment's target: make the call into a \
+      variable first"
   | _ => none
 
 /-- Throws `msg` at `ref`, unless the same error is already logged there: an expression the
@@ -1340,9 +1342,51 @@ meta def staticNamesOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array String) :=
   let .lit (.strVal s) := d.value.consumeMData | return #[]
   return (s.splitOn ",").toArray.map fun e => (e.splitOn ":").headD e
 
+/-- The type a pointer type `ty` points to (`CPtr`). -/
+meta def ptrTarget? (ty : Expr) : Lean.Elab.Term.TermElabM (Option Expr) := do
+  let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
+  if ty.getAppFn.isMVar then return none
+  -- Heap arrays and scalars are never pointers; only applications and constants may be.
+  unless ty.getAppFn.isConst do return none
+  if ty.isAppOfArity ``Array 1 then return none
+  let α ← Lean.Meta.mkFreshTypeMVar
+  let cls := mkApp2 (mkConst ``CPtr) ty α
+  match ← Lean.Meta.trySynthInstance cls with
+  | .some _ => return some (← instantiateMVars α)
+  | _ => return none
+
+/-- The element type of a heap array type `ty` (`CHeapArray`). -/
+meta def heapArrElem? (ty : Expr) : Lean.Elab.Term.TermElabM (Option Expr) := do
+  let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
+  unless ty.getAppFn.isConst do return none
+  let α ← Lean.Meta.mkFreshTypeMVar
+  match ← Lean.Meta.trySynthInstance (mkApp2 (mkConst ``CHeapArray) ty α) with
+  | .some _ => return some (← instantiateMVars α)
+  | _ => return none
+
+/-- Whether `a`, an argument of a `c_call%`, may be a reference: an address, or of a pointer or
+array type. An argument that does not elaborate may be one too. -/
+meta def isRefArg (a : Syntax) : Lean.Elab.Term.TermElabM Bool := do
+  if a.isOfKind ``cAddr then return true
+  -- A value stored to the parameter takes its type from it: the value's own type is inside.
+  let a := if a.isOfKind ``cStore then a[1] else a
+  let saved ← saveState
+  try
+    let ty ← Lean.Elab.Term.withoutErrToSorry do
+      -- Not synthesizing pending problems, which are the enclosing term's too.
+      let e ← Lean.Elab.Term.elabTerm a none
+      instantiateMVars (← Lean.Meta.inferType e)
+    let α ← Lean.Meta.mkFreshTypeMVar
+    let isArray := (← Lean.Meta.trySynthInstance (mkApp2 (mkConst ``CArray) ty α)) matches .some _
+    let r := isArray || (← ptrTarget? ty).isSome || (← heapArrElem? ty).isSome ||
+      ty.getAppFn.isMVar
+    saved.restore
+    return r
+  catch _ => saved.restore; return true
+
 /-- Why the call of `f`, which takes the parameters `refs` by reference, cannot be in an expression
-where it is, `place` (see `c_call%`). -/
-meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) :
+where it is, `place` (see `c_call%`), with the arguments `args`. -/
+meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) (args : Array Syntax) :
     Lean.Elab.Term.TermElabM String := do
   let n ← modelParamsOf f
   let statics ← staticNamesOf f
@@ -1366,41 +1410,26 @@ meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) :
   match placeError? place with
   | some why => return s!"{writes}, so a call of it {why}"
   | none =>
-    -- Where a call passing references would be made first, the arguments are what is wrong. Not
-    -- the static variables, which the call passes as references.
-    let k := (refs.find? (!isStatic ·)).getD refs[0]!
-    return s!"`{g}` writes through {param k}, so the argument for it must be an array, a pointer \
-      or an address, `&x`, for the write to go back to"
+    -- Where a call passing references is made first, an argument that is not one is what is
+    -- wrong; the static variables the call passes always are. Any other call is where calls are
+    -- not made first, a position not placed: no argument is blamed.
+    let bad ← refs.findM? fun k => do
+      if isStatic k then return false
+      let some a := args[k]? | return false
+      return !(← isRefArg a)
+    if let some k := bad then
+      return s!"`{g}` writes through {param k}, so the argument for it must be an array, a \
+        pointer or an address, `&x`, for the write to go back to"
+    return s!"{writes}, so a call of it can only be a statement, an assignment's value, an \
+      initializer or a `return`, or in an `if` or `while` condition, for the writes to go back"
 
 @[term_elab cCall] meta def elabCCall : Lean.Elab.Term.TermElab := fun stx expected? => do
   let refs ← refsOf stx[2]
   if !refs.isEmpty then
-    throwOnceAt stx[2] (← refCallError stx[2] refs (stx[1].isStrLit?.getD ""))
+    throwOnceAt stx[2] (← refCallError stx[2] refs (stx[1].isStrLit?.getD "") stx[3].getArgs)
   let f : Ident := ⟨stx[2]⟩
   let args ← stx[3].getArgs.mapIdxM fun k a => `(c_arg% $f $(Syntax.mkNumLit (toString k)) $(⟨a⟩))
   Lean.Elab.Term.elabTerm (← if args.isEmpty then pure (f : Term) else `($f $args*)) expected?
-
-/-- The type a pointer type `ty` points to (`CPtr`). -/
-meta def ptrTarget? (ty : Expr) : Lean.Elab.Term.TermElabM (Option Expr) := do
-  let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
-  if ty.getAppFn.isMVar then return none
-  -- Heap arrays and scalars are never pointers; only applications and constants may be.
-  unless ty.getAppFn.isConst do return none
-  if ty.isAppOfArity ``Array 1 then return none
-  let α ← Lean.Meta.mkFreshTypeMVar
-  let cls := mkApp2 (mkConst ``CPtr) ty α
-  match ← Lean.Meta.trySynthInstance cls with
-  | .some _ => return some (← instantiateMVars α)
-  | _ => return none
-
-/-- The element type of a heap array type `ty` (`CHeapArray`). -/
-meta def heapArrElem? (ty : Expr) : Lean.Elab.Term.TermElabM (Option Expr) := do
-  let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
-  unless ty.getAppFn.isConst do return none
-  let α ← Lean.Meta.mkFreshTypeMVar
-  match ← Lean.Meta.trySynthInstance (mkApp2 (mkConst ``CHeapArray) ty α) with
-  | .some _ => return some (← instantiateMVars α)
-  | _ => return none
 
 /-- The heap arrays of wider scalars kept in a `ByteArray`: the element type, the array's name, the
 element's width, the `ByteArray` read and write it uses, and how its value is that read's. -/
@@ -2813,7 +2842,9 @@ meta def transAssign (ctx : Ctx) (lv rhs : TSyntax `cexpr) (g : Term → Term �
   for p in pathPointers lv do
     for (f, k, a) in refs do
       if let some c ← readCheck? p f k a (ptr := true) then checks := checks.push c
-  return checks ++ pre ++ (← transAssignTerm lv (← storedAs rhs v) g)
+  -- The calls left in the value are where calls are made first; those in the target are not.
+  let v : Term := ⟨placeCalls "made" (← storedAs rhs v)⟩
+  return checks ++ pre ++ (← transAssignTerm lv v g).map (⟨placeCalls "target" ·⟩)
 
 meta def transSimple (ctx : Ctx) (s : TSyntax `csimple) : MacroM (Array (TSyntax `doElem)) := do
   let raw := s.raw
