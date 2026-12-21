@@ -204,3 +204,68 @@ i32 switch_shadow_demo(void) {
 }
 
 #guard switch_shadow_demo == 6 * 10 + 6
+
+/-! A call that writes something back is made before the expression it is in, so it cannot be
+where C makes it only sometimes, or more than once: in an arm of `?:`, or in the condition of a
+`for` or a `do`-`while`; nor, yet, in the value a `switch` tests. Each error says which, or else
+what is wrong with the argument. -/
+
+u32 tick(void) { ticks += 1; return ticks; }
+u32 bump_by(u32 *p, u32 k) { *p += k; return *p; }
+u32 fill(u32 a[]) { a[0] = 1; return 0; }
+u32 peek(const u32 *p) { return *p; }
+
+/-- error: `tick` writes the static variable `ticks`, so a call of it cannot be in an arm of `?:`:
+make the call in an `if` statement -/
+#guard_msgs in
+u32 call_in_arm(u32 c) { return c ? tick() : 0; }
+
+/-- error: `bump_by` writes through its parameter `p`, so a call of it cannot be in an arm of `?:`:
+make the call in an `if` statement -/
+#guard_msgs in
+u32 address_in_arm(u32 c) { u32 x = 0; return c ? bump_by(&x, 2) + c : 0; }
+
+/-- error: a call passing an address, `&x`, cannot be in an arm of `?:`: make the call in an `if`
+statement -/
+#guard_msgs in
+u32 read_in_arm(u32 c) { u32 x = 0; return c ? peek(&x) : 0; }
+
+/--
+error: `tick` writes the static variable `ticks`, so a call of it cannot be in the condition of a
+`for`: write the loop as a `while`, whose condition can make it
+---
+error: `tick` writes the static variable `ticks`, so a call of it cannot be in the condition of a
+`for`: write the loop as a `while`, whose condition can make it
+-/
+#guard_msgs in
+u32 call_in_for(u32 c) { for (; tick() < 3; c += 1) { } return c; }
+
+/-- error: `tick` writes the static variable `ticks`, so a call of it cannot be in the condition of
+a `do`-`while`: make the call at the end of the body, into a variable the condition tests -/
+#guard_msgs in
+u32 call_in_do(u32 c) { do { c += 1; } while (tick() < 3); return c; }
+
+/-- error: `tick` writes the static variable `ticks`, so a call of it cannot be the value a
+`switch` tests: make the call into a variable first -/
+#guard_msgs in
+u32 call_in_switch(void) { switch (tick()) { case 1: return 1; default: return 0; } }
+
+/-- error: `fill` writes through its parameter `a`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 arg_not_array(u32 x) { return fill(x); }
+
+/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+void arg_not_pointer(u32 x) { bump_by(x, 1); }
+
+-- A `while`'s condition makes its calls at the top of each iteration.
+u32 call_in_while(void) {
+  u32 x = 0;
+  u32 n = 0;
+  while (bump_by(&x, 2) < 7) n += 1;
+  return n * 10 + x;
+}
+
+#guard call_in_while == 3 * 10 + 8

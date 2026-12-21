@@ -1205,8 +1205,40 @@ syntax (name := cArg) "c_arg%" ident num term:max : term
 otherwise a pointer to one `T`. -/
 syntax (name := cPtr) "c_ptr%" "(" term ")" term:max : term
 
-/-- `c_call% f a b`: a call in an expression, which cannot write arguments back. -/
-syntax (name := cCall) "c_call%" ident term:max* : term
+/-- `c_call% "place" f a b`: a call in an expression, which cannot write arguments back. `place`
+is where the call is, when that is why it is not made first and its arguments written back
+(`placeCalls`): `"arm"`, `"for"`, `"do"` or `"switch"`. Empty, the call is where one passing
+references would be made first, so it is not one: its arguments are not references. -/
+syntax (name := cCall) "c_call%" str ident term:max* : term
+
+/-- `c_addr% "place"`: an argument `&x` of a call that is in `place` (see `c_call%`), which is an
+error: only a call made first takes an address. -/
+syntax (name := cAddr) "c_addr%" str : term
+
+/-- `t` with each call in it that does not say where it is (`c_call% ""`, `c_addr% ""`) saying it
+is in `place` (see `c_call%`). -/
+meta partial def placeCalls (place : String) (t : Syntax) : Syntax :=
+  let t := t.setArgs (t.getArgs.map (placeCalls place))
+  if (t.isOfKind ``cCall || t.isOfKind ``cAddr) && t[1].isStrLit? == some "" then
+    t.setArg 1 (Syntax.mkStrLit place)
+  else t
+
+/-- Why a call that writes back cannot be in `place` (see `c_call%`), and what to do instead. -/
+meta def placeError? (place : String) : Option String :=
+  match place with
+  | "arm" => some "cannot be in an arm of `?:`: make the call in an `if` statement"
+  | "for" => some "cannot be in the condition of a `for`: write the loop as a `while`, whose \
+      condition can make it"
+  | "do" => some "cannot be in the condition of a `do`-`while`: make the call at the end of the \
+      body, into a variable the condition tests"
+  | "switch" => some "cannot be the value a `switch` tests: make the call into a variable first"
+  | _ => none
+
+@[term_elab cAddr] meta def elabCAddr : Lean.Elab.Term.TermElab := fun stx _ => do
+  match placeError? (stx[1].isStrLit?.getD "") with
+  | some why => throwError s!"a call passing an address, `&x`, {why}"
+  | none => throwError "`&` is supported only on the argument of a call"
+
 /-- `c_res% f r`: the result of the call `r` of `f`, without its references. -/
 syntax (name := cRes) "c_res%" ident term:max : term
 /-- `c_ref% f k r x`: the new value of argument `k` after the call `r` of `f`; `x` if `f` does not
@@ -1282,11 +1314,52 @@ syntax (name := cModelCheckTerm) "c_modelcheck%" ident num term:max : term
     throwErrorAt stx[1] msg
   Lean.Elab.Term.elabTerm stx[3] expected?
 
+/-- The static variables whose parameters `f` takes after its model parameters, as `f.cStatics`
+records them. -/
+meta def staticNamesOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array String) := do
+  let some (.defnInfo d) ← cDecl? f `cStatics | return #[]
+  let .lit (.strVal s) := d.value.consumeMData | return #[]
+  return (s.splitOn ",").toArray.map fun e => (e.splitOn ":").headD e
+
+/-- Why the call of `f`, which takes the parameters `refs` by reference, cannot be in an expression
+where it is, `place` (see `c_call%`). -/
+meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) :
+    Lean.Elab.Term.TermElabM String := do
+  let n ← modelParamsOf f
+  let statics ← staticNamesOf f
+  -- The parameters' names, from `f`'s type: its explicit binders are its parameters, in order.
+  let rec explicit : Expr → Array Name
+    | .forallE x _ b bi => (if bi.isExplicit then #[x.eraseMacroScopes] else #[]) ++ explicit b
+    | _ => #[]
+  let names ← try
+      Lean.Elab.Term.withoutErrToSorry do
+        let ty ← Lean.Meta.inferType (← Lean.Elab.Term.elabTerm f none)
+        pure (explicit (← instantiateMVars ty))
+    catch _ => pure #[]
+  let isStatic (k : Nat) := n ≤ k && k < n + statics.size
+  let param (k : Nat) := match names[k]? with
+    | some x => s!"its parameter `{x}`"
+    | none => s!"its argument {k + 1 - n - statics.size}"
+  let what (k : Nat) := if isStatic k then s!"the static variable `{statics[k - n]!}`"
+    else s!"through {param k}"
+  let g := f.getId.eraseMacroScopes
+  let writes := s!"`{g}` writes {" and ".intercalate (refs.toList.map what)}"
+  match placeError? place with
+  | some why => return s!"{writes}, so a call of it {why}"
+  | none =>
+    -- Where a call passing references would be made first, the arguments are what is wrong.
+    let some k := refs.find? (!isStatic ·)
+      | return s!"{writes}, so a call of it must be a statement, an assignment, an initializer \
+          or a `return`, for the writes to go back"
+    return s!"`{g}` writes through {param k}, so the argument for it must be an array, a pointer \
+      or an address, `&x`, for the write to go back to"
+
 @[term_elab cCall] meta def elabCCall : Lean.Elab.Term.TermElab := fun stx expected? => do
-  if !(← refsOf stx[1]).isEmpty then
-    throwErrorAt stx[1] "a call passing pointers must be a statement, an assignment, an initializer or a `return`, so its arguments can be written back"
-  let f : Ident := ⟨stx[1]⟩
-  let args ← stx[2].getArgs.mapIdxM fun k a => `(c_arg% $f $(Syntax.mkNumLit (toString k)) $(⟨a⟩))
+  let refs ← refsOf stx[2]
+  if !refs.isEmpty then
+    throwErrorAt stx[2] (← refCallError stx[2] refs (stx[1].isStrLit?.getD ""))
+  let f : Ident := ⟨stx[2]⟩
+  let args ← stx[3].getArgs.mapIdxM fun k a => `(c_arg% $f $(Syntax.mkNumLit (toString k)) $(⟨a⟩))
   Lean.Elab.Term.elabTerm (← if args.isEmpty then pure (f : Term) else `($f $args*)) expected?
 
 /-- The type a pointer type `ty` points to (`CPtr`). -/
@@ -1903,6 +1976,11 @@ meta def modelCallAsCall (e : Syntax) : Syntax :=
   Syntax.node .none ``eCall #[e[0], mkAtomFrom e[4] "(", mkNullNode (mkSepArray args (mkAtom ",")),
     mkAtomFrom e[6] ")"]
 
+/-- The argument `a` as the call uses it: without parentheses, also around the operand of `&`. -/
+meta def callArg (a : Syntax) : Syntax :=
+  let a := unparen a
+  if a.isOfKind ``eAddr then a.setArg 1 (unparen a[1]) else a
+
 mutual
 
 /-- `{ .x = 1, .y = 2 }` of type `ty`: the default value, with the members given. -/
@@ -2003,8 +2081,10 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   | ``eCall =>
     let f : Ident := ⟨raw[0]⟩
     if let some t ← transAlloc? raw then return t
-    let args ← raw[2].getSepArgs.mapM fun a => do storedAs a (← transExpr ⟨a⟩)
-    `(c_call% $f $args*)
+    -- An address is taken only by a call made first, which this one is not (see `c_addr%`).
+    let args ← raw[2].getSepArgs.mapM fun a => do
+      if (callArg a).isOfKind ``eAddr then withRef a `(c_addr% "") else storedAs a (← transExpr ⟨a⟩)
+    `(c_call% "" $f $args*)
   | ``eModelCallClosed => Macro.throwErrorAt e needsApiOpen
   | ``ApiRule.eModelCall =>
     let n := Syntax.mkNumLit (toString raw[2].getSepArgs.size)
@@ -2054,6 +2134,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
   | ``eCompl => withOpFacts <$> withRef raw `(c_arith% "~" $(← transExpr ⟨raw[1]⟩))
   | ``eCond =>
     let (c, a, b) := (← transCond ⟨raw[0]⟩, ← transExpr ⟨raw[2]⟩, ← transExpr ⟨raw[4]⟩)
+    let (a, b) : Term × Term := (⟨placeCalls "arm" a⟩, ⟨placeCalls "arm" b⟩)
     withOpFacts <$> withRef raw `(c_cond% ($c) $a $b)
   | _ =>
     if let some op := binaryOp? e then
@@ -2489,11 +2570,6 @@ meta def readChecks (reads : Array Reads) (refs : Array CallRefs) :
 an array on to any other call counts as writing it, since a call site cannot see the callee's
 declaration; counting these would return a read-only array parameter with every result. -/
 meta def readOnlyCalls : List Name := [`strlen, `strnlen, `memcmp, `strncmp]
-
-/-- The argument `a` as the call uses it: without parentheses, also around the operand of `&`. -/
-meta def callArg (a : Syntax) : Syntax :=
-  let a := unparen a
-  if a.isOfKind ``eAddr then a.setArg 1 (unparen a[1]) else a
 
 mutual
 
@@ -2975,7 +3051,7 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
     return #[← `(doElem| while $c do if h : $c then $body)]
   | ``sDoWhile =>
     let body ← transBodyItems ctx raw[1]
-    let c ← transCond ⟨raw[4]⟩
+    let c : Term := ⟨placeCalls "do" (← transCond ⟨raw[4]⟩)⟩
     if containsKind ``sContinue loopKinds raw[1] then
       -- `continue` jumps to the condition, so the condition is checked at the top of each
       -- iteration after the first. Each loop's flag has its own name: Lean rejects a `let mut`
@@ -2998,7 +3074,7 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
         else i.getSepArgs.foldlM (fun acc s => (acc ++ ·) <$> transSimple ctx ⟨s⟩) #[]
       | none => pure #[]
     let c ← match optional? raw[4] with
-      | some c => transCond ⟨c⟩
+      | some c => do pure ⟨placeCalls "for" (← transCond ⟨c⟩)⟩
       | none => `(true)
     let steps ← raw[6].getSepArgs.foldlM (fun acc s => (acc ++ ·) <$> transSimple ctx ⟨s⟩) #[]
     let body ← transBodyItems ctx raw[8]
@@ -3068,7 +3144,7 @@ meta partial def transSwitch (ctx : Ctx) (e : TSyntax `cexpr) (cases : Array Syn
       | some rest, _ => `(doElem| if $cond then $seq else $(← mkSeq #[rest]))
       | none, some d => `(doElem| if $cond then $seq else $d)
       | none, none => `(doElem| if $cond then $seq)
-  let bind ← `(doElem| let $(⟨scrutinee⟩):ident := $(← transExpr e))
+  let bind ← `(doElem| let $(⟨scrutinee⟩):ident := $(⟨placeCalls "switch" (← transExpr e)⟩))
   match chain, defaultArm with
   | some c, _ => return #[bind, c]
   | none, some d => return #[← `(doElem| do $d)]

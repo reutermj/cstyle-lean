@@ -777,7 +777,8 @@ C's meaning, what it rejects, the choices it makes where C leaves one, and the k
   there is no pointer arithmetic, and pointers compare only with `NULL`, except
   [handles](#handles), which compare with each other. Shared mutable state,
   cycles, and writing through a cursor into a structure another pointer owns are not supported. A
-  call passing references must be a statement, an assignment, an initializer or a `return`.
+  call that writes through its arguments, or a static variable, cannot be in an arm of `?:`, the
+  condition of a `for` or `do`, or the value a `switch` tests.
   Arrays are passed by reference, as in C; one passed on to another call counts as written.
 - **Pure functions.** There is no I/O and no global mutable state: a
   [static variable](#static-variables) is a parameter the module's functions pass along unseen.
