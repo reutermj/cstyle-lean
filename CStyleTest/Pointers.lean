@@ -467,3 +467,22 @@ u32 member_array(Shape s) {
 }
 
 #guard member_array default == 1 * 10 + 2
+
+/-! `NULL` where the callee writes through the pointer is an error, alone or beside an address:
+C's write through it is undefined. -/
+
+/-- error: `add_to` writes through its parameter `b`, so the argument for it cannot be `NULL` -/
+#guard_msgs in
+u32 null_beside_address(void) { u32 y = 0; add_to(&y, NULL); return y; }
+
+/-- error: `inc` writes through its parameter `b`, so the argument for it cannot be `NULL` -/
+#guard_msgs in
+u32 null_alone(void) { inc((NULL)); return 0; }
+
+/-- error: `fill_both` writes through its parameter `a`, so the argument for it cannot be `NULL` -/
+#guard_msgs in
+u32 null_for_array(void) { u32 y = 0; fill_both(NULL, &y); return y; }
+
+/-- error: `scale_tick` writes through its parameter `p`, so the argument for it cannot be `NULL` -/
+#guard_msgs in
+i32 null_for_struct(void) { return scale_tick(NULL); }
