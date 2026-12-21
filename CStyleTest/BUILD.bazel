@@ -3,7 +3,6 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_lean//lean:defs.bzl", "lean_module", "lean_test")
 load("//:defs.bzl", "cstyle_api", "cstyle_c_api", "cstyle_c_impl", "cstyle_c_source", "cstyle_c_structs")
-load("//checks:defs.bzl", "cstyle_symbol_test")
 
 lean_module(
     name = "Basics",
@@ -700,15 +699,6 @@ cstyle_c_source(
     module_name = "CStyleTest.Printed",
 )
 
-# The build platform picks the C environment printed C is built for; these keep a freestanding
-# build checked in a hosted one.
-cstyle_symbol_test(
-    name = "printed_c_freestanding_test",
-    src = ":printed_c.c",
-    info = ":printed_c.json",
-    target = "freestanding",
-)
-
 # The worked example of docs/writing-an-api.md, whose modules are CStyleTest/Claim.lean and those
 # in CStyleTest/Claim/: its C library, for C callers and, through its files, the kernel module in
 # examples/kernel_module; and its checks.
@@ -716,14 +706,6 @@ cstyle_api(
     name = "claim_api",
     spec = "Claim.lean",
     visibility = ["//:__subpackages__"],
-)
-
-cstyle_symbol_test(
-    name = "claim_api_freestanding_test",
-    src = ":claim_api.c",
-    info = ":claim_api.json",
-    target = "freestanding",
-    deps = [":claim_api_header"],
 )
 
 # A smaller API, whose C library a C program calls.

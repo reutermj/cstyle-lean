@@ -32,7 +32,8 @@ cstyle_api(
 
 `claim_api` is the `cc_library` of the header and `claim_api.c`, built for the C environment of
 the target platform ([below](#targets)); `claim_api_symbol_test` checks that the file needs nothing
-that environment lacks, `claim_api_ilp32_test` that a 32-bit build fails ([below](#targets)), and
+that environment lacks, `claim_api_freestanding_test` the same for a freestanding environment
+whatever the platform, `claim_api_ilp32_test` that a 32-bit build fails ([below](#targets)), and
 `claim_api_difftest` compares it with the code Lean compiles
 ([below](#why-the-c-does-what-the-implementation-does)). The file includes the API's header, so the
 types and prototypes are those C callers see. `cstyle_c_source` in [defs.bzl](../defs.bzl) does the
@@ -128,14 +129,13 @@ otherwise. `//environment:host_freestanding` is this machine without libc:
 `bazel build --platforms=//environment:host_freestanding //net:claim_api`.
 
 `<name>_symbol_test` checks the file for the environment of the platform it is built for
-(`cstyle_symbol_test` in [checks/defs.bzl](../checks/defs.bzl)), and a `cstyle_symbol_test` with
-`target = "freestanding"` checks it for a freestanding one from a hosted build, as
-`claim_api_freestanding_test` in [CStyleTest/BUILD.bazel](../CStyleTest/BUILD.bazel) does. The file
-is compiled by the registered C compiler with `-fwrapv -O2 -Wall -Wextra -Werror`: hosted by the
-toolchain's command line, freestanding with `-ffreestanding -nostdlibinc`, which keeps Clang's own
-headers and drops the system's, so that a libc header is not found. The object's undefined symbols
-must then be the platform functions the file calls, which `c_source_info%` lists, and those the
-target allows, as in the table. A `lean_` function fails on every target, even declared. Fixtures in
+(`cstyle_symbol_test` in [checks/defs.bzl](../checks/defs.bzl)), and `<name>_freestanding_test` for
+a freestanding one whatever the platform, so that a hosted build checks both. The file is compiled
+by the registered C compiler with `-fwrapv -O2 -Wall -Wextra -Werror`: hosted by the toolchain's
+command line, freestanding with `-ffreestanding -nostdlibinc`, which keeps Clang's own headers and
+drops the system's, so that a libc header is not found. The object's undefined symbols must then be
+the platform functions the file calls, which `c_source_info%` lists, and those the target allows, as
+in the table. A `lean_` function fails on every target, even declared. Fixtures in
 [checks/testdata](../checks/testdata) make each part of the check fail, and check that a
 freestanding build refuses `<stdio.h>` and `ssize_t`. Nothing in the build compiles the kernel's
 files yet: that needs a kernel's build.

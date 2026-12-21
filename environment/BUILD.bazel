@@ -43,7 +43,7 @@ selects.config_setting_group(
 # This machine without libc, to build printed C freestanding:
 # `bazel build --platforms=//environment:host_freestanding //CStyleTest:claim_api`. Tests built for
 # it do not run here, which has no execution platform like it: tests of a hosted build check the
-# freestanding one too (`cstyle_symbol_test` with `target = "freestanding"`).
+# freestanding one too (`<name>_freestanding_test`).
 platform(
     name = "host_freestanding",
     constraint_values = [":freestanding"],

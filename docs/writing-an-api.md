@@ -364,6 +364,7 @@ of its own.
 | `claim_api` | The `cc_library` of the API's header and its implementation printed as C, for C callers: it needs nothing of Lean ([printing C](printing-c.md)). It is built for the C environment of the target platform: hosted by default, freestanding on a platform saying so. |
 | `claim_api_header_test` | Compiles the header as C. |
 | `claim_api_symbol_test` | Checks that the printed C needs nothing the platform's C environment lacks. |
+| `claim_api_freestanding_test` | The same for a freestanding environment, whatever the platform, so a hosted build checks both. |
 | `claim_api_ilp32_test` | Checks that the printed C refuses to build for a 32-bit target ([printing C](printing-c.md#targets)). |
 | `claim_api_difftest` | Makes the same random calls of the printed C and of the code Lean compiles. |
 | `claim_api_check_test` | Builds a Lean module running `#check_api` on all the modules, so `bazel test //...` fails when a check does. |

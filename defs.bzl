@@ -288,7 +288,8 @@ def _printed_c(name, src, info, hdrs, deps, visibility, kwargs):
     """The cc_library of printed C, and its tests.
 
     Both `name` and `<name>_symbol_test` are for the C environment of the target platform;
-    `<name>_ilp32_test` checks that a 32-bit build fails. `hdrs` are the libraries of the headers
+    `<name>_freestanding_test` checks the file for a freestanding one whatever the platform, and
+    `<name>_ilp32_test` that a 32-bit build fails. `hdrs` are the libraries of the headers
     `src` includes.
     """
     cc_library(
@@ -303,6 +304,16 @@ def _printed_c(name, src, info, hdrs, deps, visibility, kwargs):
         src = src,
         info = info,
         target = _PRINTED_TARGET,
+        deps = hdrs,
+        **kwargs
+    )
+
+    # The platform picks one environment; a hosted build checks the freestanding one too.
+    cstyle_symbol_test(
+        name = name + "_freestanding_test",
+        src = src,
+        info = info,
+        target = "freestanding",
         deps = hdrs,
         **kwargs
     )
@@ -386,6 +397,8 @@ def cstyle_c_source(
         but the platform functions it calls and what the environment provides (see
         `cstyle_symbol_test`): libc when hosted; when freestanding, only the compiler's own headers
         and the `memcpy`, `memmove`, `memset` and `memcmp` that GCC and Clang require. No Lean.
+      <name>_freestanding_test: the same for a freestanding environment, whatever the platform, so
+        that a hosted build checks both.
       <name>_ilp32_test: a test that `<name>.c` fails to compile for a 32-bit target, on its
         assertion that the target is LP64.
       <name>_difftest: with `impl`, a test making the same random calls of both, the functions
@@ -627,7 +640,8 @@ def cstyle_api(name, spec, srcs = None, deps = [], visibility = None, **kwargs):
         the C file is empty.
       <name>_header_test: compiles the header as C.
       <name>_symbol_test: `<name>.c` builds for the platform's C environment and needs nothing it
-        lacks, and <name>_ilp32_test: it fails to build for a 32-bit target (see
+        lacks, <name>_freestanding_test: the same for a freestanding environment whatever the
+        platform, and <name>_ilp32_test: it fails to build for a 32-bit target (see
         `cstyle_c_source`).
       <name>_difftest: the printed C makes the same random calls as the code Lean compiles.
       <name>_check_test: builds `<name>_check`, a Lean module that builds only if the checks of
