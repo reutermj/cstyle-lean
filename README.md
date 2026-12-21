@@ -779,8 +779,7 @@ C's meaning, what it rejects, the choices it makes where C leaves one, and the k
   [handles](#handles), which compare with each other. Shared mutable state,
   cycles, and writing through a cursor into a structure another pointer owns are not supported. A
   call that writes through its arguments or a static variable, or that passes an address `&x`,
-  cannot be in an arm of `?:`, the condition of a `for` or `do`, the value a `switch` tests, an
-  array's length or an index of an assignment's target.
+  cannot be in an arm of `?:`, an array's length or an index of an assignment's target.
   Arrays are passed by reference, as in C; one passed on to another call counts as written.
 - **Pure functions.** There is no I/O and no global mutable state: a
   [static variable](#static-variables) is a parameter the module's functions pass along unseen.

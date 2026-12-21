@@ -1215,8 +1215,8 @@ syntax (name := cPtr) "c_ptr%" "(" term ")" term:max : term
 
 /-- `c_call% "place" f a b`: a call in an expression, which cannot write arguments back. `place`
 is where the call is, when that is why it is not made first and its arguments written back
-(`placeCalls`): `"arm"`, `"for"`, `"do"`, `"switch"`, `"case"`, `"length"`, `"const"`, `"lean"`
-or `"target"`, the index of an assignment's target. `"made"`, or empty, the call is where one
+(`placeCalls`): `"arm"`, `"case"`, `"length"`, `"const"`, `"lean"` or `"target"`, the index of
+an assignment's target. `"made"`, or empty, the call is where one
 passing references would be made first, so it is not one: its arguments are not references. -/
 syntax (name := cCall) "c_call%" str ident term:max* : term
 
@@ -1238,11 +1238,6 @@ meta partial def placeCalls (place : String) (t : Syntax) : Syntax :=
 meta def placeError? (place : String) : Option String :=
   match place with
   | "arm" => some "cannot be in an arm of `?:`: make the call in an `if` statement"
-  | "for" => some "cannot be in the condition of a `for`: write the loop as a `while`, whose \
-      condition can make it"
-  | "do" => some "cannot be in the condition of a `do`-`while`: make the call at the end of the \
-      body, into a variable the condition tests"
-  | "switch" => some "cannot be the value a `switch` tests: make the call into a variable first"
   | "case" => some "cannot be a `case` label, which is a constant"
   | "length" => some "cannot be in an array's length: make the call into a variable first"
   | "const" => some "cannot be in the value of a constant or an `enum`, which has nothing to write \
@@ -3165,20 +3160,23 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
     return #[← `(doElem| while $c do if h : $c then $body)]
   | ``sDoWhile =>
     let body ← transBodyItems ctx raw[1]
-    let c : Term := ⟨placeCalls "do" (← transCond ⟨raw[4]⟩)⟩
+    -- A condition calling functions that write back runs them each time it is checked.
+    let (pre, cond, _, _) ← hoistNested ctx raw[4]
+    let c ← transCond ⟨cond⟩
+    let exit ← `(doElem| if !$c then break)
     if containsKind ``sContinue loopKinds raw[1] then
       -- `continue` jumps to the condition, so the condition is checked at the top of each
       -- iteration after the first. Each loop's flag has its own name: Lean rejects a `let mut`
       -- that shadows another, as a nested loop's would.
       let first : Ident ← withFreshMacroScope `(first)
-      let check ← `(doElem| if !$first && !$c then break)
+      let check ← if pre.isEmpty then `(doElem| if !$first && !$c then break)
+        else `(doElem| if !$first then $(← mkSeq (pre.push exit)))
       let clear ← `(doElem| $first:ident := false)
       let loop ← mkSeq (#[check, clear] ++ body)
       return #[← `(doElem| do
         let mut $first:ident := true
         while true do $loop)]
-    let exit ← `(doElem| if !$c then break)
-    let loop ← mkSeq (body.push exit)
+    let loop ← mkSeq (body ++ pre.push exit)
     return #[← `(doElem| while true do $loop)]
   | ``sFor =>
     let init ← match optional? raw[2] with
@@ -3187,9 +3185,12 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
         if i.isOfKind ``cvardecl then transDeclarators ctx i
         else i.getSepArgs.foldlM (fun acc s => (acc ++ ·) <$> transSimple ctx ⟨s⟩) #[]
       | none => pure #[]
-    let c ← match optional? raw[4] with
-      | some c => do pure ⟨placeCalls "for" (← transCond ⟨c⟩)⟩
-      | none => `(true)
+    -- A condition calling functions that write back runs them before each test of it.
+    let (pre, c) ← match optional? raw[4] with
+      | some c => do
+        let (pre, cond, _, _) ← hoistNested ctx c
+        pure (pre, ← transCond ⟨cond⟩)
+      | none => pure (#[], ← `(true))
     let steps ← raw[6].getSepArgs.foldlM (fun acc s => (acc ++ ·) <$> transSimple ctx ⟨s⟩) #[]
     let body ← transBodyItems ctx raw[8]
     let loop ← if containsKind ``sContinue loopKinds raw[8] then
@@ -3199,7 +3200,7 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
         let step ← `(doElem| if $first then $first:ident := false else $(← mkSeq steps))
         let exit ← `(doElem| if !$c then break)
         let decl ← `(doElem| let mut $first:ident := true)
-        let loop ← `(doElem| while true do $(← mkSeq (#[step, exit] ++ body)))
+        let loop ← `(doElem| while true do $(← mkSeq (#[step] ++ pre ++ #[exit] ++ body)))
         pure #[decl, loop]
       else
         let seq ← mkSeq (body ++ steps)
@@ -3209,7 +3210,11 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
             let lo : Term := ⟨lit⟩
             `(Lean.Parser.Term.doSeq| if h : decide ($lo ≤ $v) then $seq else break)
           | none => pure seq
-        pure #[← `(doElem| while $c do if h : $c then $seq)]
+        if pre.isEmpty then pure #[← `(doElem| while $c do if h : $c then $seq)]
+        else
+          let exit ← `(doElem| if !$c then break)
+          let rest ← `(doElem| if h : $c then $seq)
+          pure #[← `(doElem| while true do $(← mkSeq (pre ++ #[exit, rest])))]
     -- A nested `do` scopes the loop variable to the loop, as in C.
     let items := init ++ loop
     return #[← `(doElem| do $[$items:doElem]*)]
@@ -3258,11 +3263,13 @@ meta partial def transSwitch (ctx : Ctx) (e : TSyntax `cexpr) (cases : Array Syn
       | some rest, _ => `(doElem| if $cond then $seq else $(← mkSeq #[rest]))
       | none, some d => `(doElem| if $cond then $seq else $d)
       | none, none => `(doElem| if $cond then $seq)
-  let bind ← `(doElem| let $(⟨scrutinee⟩):ident := $(⟨placeCalls "switch" (← transExpr e)⟩))
+  -- The calls in the value that write back are made before it, even where no case tests it.
+  let (pre, e, _, _) ← hoistNested ctx e
+  let bind ← `(doElem| let $(⟨scrutinee⟩):ident := $(← transExpr ⟨e⟩))
   match chain, defaultArm with
-  | some c, _ => return #[bind, c]
-  | none, some d => return #[← `(doElem| do $d)]
-  | none, none => return #[]
+  | some c, _ => return pre ++ #[bind, c]
+  | none, some d => return pre.push (← `(doElem| do $d))
+  | none, none => return pre
 
 end
 

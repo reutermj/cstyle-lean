@@ -206,10 +206,9 @@ i32 switch_shadow_demo(void) {
 #guard switch_shadow_demo == 6 * 10 + 6
 
 /-! A call that writes something back is made before the expression it is in, so it cannot be
-where C makes it only sometimes, or more than once: in an arm of `?:`, or in the condition of a
-`for` or a `do`-`while`; nor, yet, in the value a `switch` tests, an array's length or an index
-of an assignment's target; nor where there is nothing to write back to, a `case` label or a
-constant. Each error says which, or else what is wrong with the argument. -/
+where C makes it only sometimes: in an arm of `?:`; nor, yet, in an array's length or an index of
+an assignment's target; nor where there is nothing to write back to, a `case` label or a constant.
+Each error says which, or else what is wrong with the argument. -/
 
 u32 tick(void) { ticks += 1; return ticks; }
 u32 bump_by(u32 *p, u32 k) { *p += k; return *p; }
@@ -230,21 +229,6 @@ u32 address_in_arm(u32 c) { u32 x = 0; return c ? bump_by(&x, 2) + c : 0; }
 statement -/
 #guard_msgs in
 u32 read_in_arm(u32 c) { u32 x = 0; return c ? peek(&x) : 0; }
-
-/-- error: `tick` writes the static variable `ticks`, so a call of it cannot be in the condition of
-a `for`: write the loop as a `while`, whose condition can make it -/
-#guard_msgs in
-u32 call_in_for(u32 c) { for (; tick() < 3; c += 1) { } return c; }
-
-/-- error: `tick` writes the static variable `ticks`, so a call of it cannot be in the condition of
-a `do`-`while`: make the call at the end of the body, into a variable the condition tests -/
-#guard_msgs in
-u32 call_in_do(u32 c) { do { c += 1; } while (tick() < 3); return c; }
-
-/-- error: `tick` writes the static variable `ticks`, so a call of it cannot be the value a
-`switch` tests: make the call into a variable first -/
-#guard_msgs in
-u32 call_in_switch(void) { switch (tick()) { case 1: return 1; default: return 0; } }
 
 /-- error: `tick` writes the static variable `ticks`, so a call of it cannot be a `case` label,
 which is a constant -/
@@ -316,6 +300,74 @@ u32 call_in_while(void) {
 }
 
 #guard call_in_while == 3 * 10 + 8
+
+-- A `for`'s condition makes its calls before each test of it, after the steps, `continue` or not.
+u32 call_in_for(void) {
+  u32 x = 0;
+  u32 n = 0;
+  for (u32 i = 0; bump_by(&x, 2) < 7; i += 1) n += i + 1;
+  return n * 10 + x;
+}
+
+#guard call_in_for == 6 * 10 + 8
+
+u32 call_in_for_continue(void) {
+  u32 x = 0;
+  u32 n = 0;
+  for (u32 i = 0; bump_by(&x, 1) < 5; i += 1) {
+    if (i == 1) continue;
+    n += 1;
+  }
+  return n * 10 + x;
+}
+
+#guard call_in_for_continue == 3 * 10 + 5
+
+-- A `do`-`while`'s condition makes its calls after each iteration, and at a `continue`; it reads
+-- the `x` around the loop, not the body's.
+u32 call_in_do(void) {
+  u32 x = 0;
+  u32 n = 0;
+  do {
+    u32 x = 100;
+    n += x - 99;
+  } while (bump_by(&x, 2) < 7);
+  return n * 10 + x;
+}
+
+#guard call_in_do == 4 * 10 + 8
+
+u32 call_in_do_continue(void) {
+  u32 x = 0;
+  u32 n = 0;
+  do {
+    n += 1;
+    if (n == 12) continue;
+    n += 10;
+  } while (bump_by(&x, 2) < 7);
+  return n * 10 + x;
+}
+
+#guard call_in_do_continue == 34 * 10 + 8
+
+-- A `switch`'s value makes its calls first, even where only `default` is left to run.
+u32 call_in_switch(void) {
+  u32 x = 0;
+  switch (bump_by(&x, 2)) {
+    case 2: return x * 10 + 1;
+    default: return 0;
+  }
+}
+
+#guard call_in_switch == 21
+
+u32 call_in_default_switch(void) {
+  u32 x = 0;
+  switch (bump_by(&x, 3)) { default: break; }
+  return x;
+}
+
+#guard call_in_default_switch == 3
 
 /-! A number passed where the callee writes through a pointer is an error beside a reference
 argument too, which makes the call take its arguments by reference, as is a struct passed where it
