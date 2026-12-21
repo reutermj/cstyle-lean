@@ -821,7 +821,10 @@ meta partial def transPlace (s : Syntax) : FnM PlaceT := do
 
 /-- The value of the object `s` names. -/
 meta partial def readPlace (s : Syntax) : FnM Typed := do
-  return (← transPlace s).read
+  let pl ← transPlace s
+  -- The elaborator lets a member array be compared with `NULL`, as `q.k != NULL`.
+  if pl.count.isSome then refuse s "an array can only be indexed"
+  return pl.read
 
 /-- The value `s`, stored as a `t`: braces give a struct of that type. -/
 meta partial def transValue (s : Syntax) (t : Ty) : FnM E := do
@@ -1518,7 +1521,8 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
 
 meta partial def transSwitchS (s : Syntax) : FnM (Array S) := do
   let (pre, e) ← hoisting (return promote (← transE s[2]))
-  if e.t.isPtr then refuse s[2] "a `switch` is on an integer"
+  -- The elaborator lets a `bool` through with `case true:`.
+  if e.t == .bool || e.t.isPtr then refuse s[2] "a `switch` is on an integer"
   checkOrder s[2] pre [e.e]
   let facts := (← get).facts
   let mut labels : Array E := #[]

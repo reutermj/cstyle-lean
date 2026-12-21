@@ -495,6 +495,22 @@ uint64_t storage_of(struct dot_pair p) { return p.storage; }
 #guard_msgs in
 example := c_source% [storage_of]
 
+struct dot_pair_k { uint32_t x; uint32_t k[3]; };
+uint32_t member_null(struct dot_pair_k q) { return q.k != NULL ? 1 : 0; }
+/-- error: cannot print `member_null` as C: `q.k`: an array can only be indexed -/
+#guard_msgs in
+example := c_source% [member_null]
+
+uint32_t member_null_ptr(struct dot_pair_k *q) { return q->k == NULL ? 1 : 0; }
+/-- error: cannot print `member_null_ptr` as C: `q -> k`: an array can only be indexed -/
+#guard_msgs in
+example := c_source% [member_null_ptr]
+
+uint32_t switch_bool(bool b) { switch (b) { case true: return 1; default: return 2; } }
+/-- error: cannot print `switch_bool` as C: `b`: a `switch` is on an integer -/
+#guard_msgs in
+example := c_source% [switch_bool]
+
 uint32_t register(uint32_t x) { return x; }
 /-- error: cannot print `register` as C: `register`: `register` is a word of C or its headers: rename it -/
 #guard_msgs in

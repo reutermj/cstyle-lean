@@ -249,7 +249,7 @@ rejects:
 
 | Checked | Rejected |
 |---|---|
-| Operand types: arithmetic, `-` and `~` on a pointer, a struct or a `bool`; a `bool` compared with a number; a struct as a condition, a struct or a `bool` as an index; a cast of a struct; `?:` arms of different types; a `switch` on a `bool` | `b + x`, `if (p)`, `(uint32_t)p` |
+| Operand types: arithmetic, `-` and `~` on a pointer, a struct or a `bool`; a `bool` compared with a number; a struct as a condition, a struct or a `bool` as an index; a cast of a struct; `?:` arms of different types | `b + x`, `if (p)`, `(uint32_t)p` |
 | Declarations and stores: a value of another type, braces for a scalar, a designator in an array's initializer, more values than members; a pointer to a pointer but as a parameter | `struct pt p = 3;`, `uint32_t x = {1};` |
 | Names: unknown types, a member of a scalar or an array (Lean's dot notation), an assignment to a `const` or to what is not an object | `nosuch_t x;`, `x.toUInt64`, `(x + 1) = 2;` |
 | Arguments: how many, and their types: where an array is taken, one of another element type, or a `const` one where the parameter is not; where a pointer is taken, no pointer, or the address of another type or of an array | `take(a)` for a `uint16_t a[2]` |

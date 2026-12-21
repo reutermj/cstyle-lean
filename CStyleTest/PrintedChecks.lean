@@ -117,13 +117,6 @@ error: Application type mismatch: The argument
 #guard_msgs (substring := true) in
 uint32_t arms_bool(uint32_t c) { return c ? 1 : true; }
 
-/--
-error: failed to synthesize instance of type class
-  OfNat Bool 0
--/
-#guard_msgs (substring := true) in
-uint32_t switch_bool(bool b) { switch (b) { case 0: return 1; default: return 2; } }
-
 /-! Declarations and stores -/
 
 /--
