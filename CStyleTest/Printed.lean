@@ -427,6 +427,36 @@ implements uint32_t guarded(uint32_t n, uint32_t budget, uint32_t *out) {
   return got * 3 + budget + (both ? 1 : 0) + (uint32_t)total;
 }
 
+-- Calls with effects in the condition of a `for` or `do`-`while`, made each time it is tested,
+-- and in the value a `switch` tests, made before it.
+uint32_t draw(uint32_t *b) { *b -= 1; return *b & 3; }
+
+export uint32_t polled<model *m>(uint32_t n, uint32_t budget) { return n; }
+implements uint32_t polled(uint32_t n, uint32_t budget) {
+  uint32_t got = 0;
+  for (uint32_t i = n & 7; i < 12 && take(&budget, i); i += 1) {
+    if (i == 4) continue;
+    got += i;
+  }
+  for (uint32_t i = 0; draw(&budget) != 0 && got < 40; i += plat_read(i) & 3) got += i & 5;
+  uint32_t k = 0;
+  do {
+    k += 1;
+    if (k == 2) continue;
+    got += k;
+  } while (k < 9 && take(&budget, k));
+  do {
+    uint32_t ret = got & 1;
+    got += ret + 1;
+  } while (plat_read(got) > 3 && got < 60);
+  switch (draw(&budget)) {
+    case 1: got += 7; break;
+    case 2: return got + budget;
+    default: got += 1; break;
+  }
+  return got * 3 + budget + (uint32_t)total;
+}
+
 -- A step writing an element whose index may be out of bounds.
 export uint32_t stepped<model *m>(uint32_t n) { return n; }
 implements uint32_t stepped(uint32_t n) {

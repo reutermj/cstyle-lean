@@ -981,8 +981,8 @@ meta partial def transCall (s : Syntax) (dest : Option (Ty → Option CAst.Dest)
   let hoist := (← get).hoist
   let args ← transArgs s f args
   unless hoist do
-    refuse s "a call that writes something is not supported in an arm of `?:`, or in the condition \
-      of a `for` or `do`: make it a statement of its own"
+    refuse s "a call that writes something is not supported in an arm of `?:`: make it a \
+      statement of its own"
   let d? := match dest, f.ret with
     | some d, some (t, _) => d t
     | _, _ => none
@@ -1492,10 +1492,24 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
   | ``sDoWhile =>
     enterLoop #[s[1], s[4]]
     let top := (← get).facts
-    let body ← withSteps none (transBlock s[1])
-    modify fun st => { st with facts := top }
-    let c ← unhoisted (transCondE s[4])
-    return #[.doWhile body c]
+    let outer := (← get).vars
+    let visible := (← get).visible
+    let body ← withSteps none (seqOf <$> transStmtM s[1])
+    modify fun st => { st with facts := top, vars := outer }
+    -- The calls in the condition are made each time it is checked: after the body, where they
+    -- may not reuse a name of the body's, or, as `continue` jumps to the check, at the top of each
+    -- iteration after the first, in a block of their own.
+    let (pre, c) ← hoisting (transCondE s[4])
+    checkOrder s[4] pre [c]
+    let check := seqOf (pre.push (.ite (.not c) .brk .skip))
+    let loop ← if pre.isEmpty then pure (.doWhile body c)
+      else if containsKind ``sContinue loopKinds s[1] then do
+        let first ← declareName s "first"
+        pure (.for (.decl "bool" first (.lit .bool 1)) (.lit .bool 1)
+          [.assign first (.lit .bool 0)] (.seq (.ite (.not (.var .bool first)) check .skip) body))
+      else pure (.while (.lit .bool 1) (.seq body check))
+    modify fun st => { st with visible }
+    return #[loop]
   | ``sFor => innerScope do
     let mut out := #[]
     let mut init := S.skip
@@ -1526,21 +1540,27 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
       | _ => false
     unless simple do set before
     modify fun st => { st with facts := top }
-    let c ← match optional? s[4] with
-      | some c => unhoisted (transCondE c)
-      | none => pure (.lit .bool 1)
+    let (pre, c) ← match optional? s[4] with
+      | some c => do
+        let (pre, e) ← hoisting (transCondE c)
+        checkOrder c pre [e]
+        pure (pre, e)
+      | none => pure (#[], .lit .bool 1)
     modify fun st => { st with facts := assume st.facts c true }
+    -- The calls in the condition are made at the top of each iteration, after the steps.
+    let (test, checked) : E × (S → S) := if pre.isEmpty then (c, id)
+      else (.lit .bool 1, .seq (seqOf (pre.push (.ite (.not c) .brk .skip))))
     if simple then
       let body ← withSteps none (transBlock s[8])
       modify fun st => { st with facts := top }
-      return out.push (.for init c (stepS.toList.map (·[0]!)) body)
+      return out.push (.for init test (stepS.toList.map (·[0]!)) (checked body))
     let lowered := some (steps, (← get).vars, top)
     let body ← innerScope <| withSteps lowered do
       let body := seqOf (← transStmtM s[8])
       if body.exits then return body
       return seqOf (#[body] ++ (← stepsHere))
     modify fun st => { st with facts := top }
-    return out.push (.for init c [] body)
+    return out.push (.for init test [] (checked body))
   | ``sSwitch => transSwitchS s
   | _ => refuse s "this statement is not supported"
 

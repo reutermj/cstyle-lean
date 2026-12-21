@@ -7,12 +7,12 @@ Run from the repository root, after `lake build`. Writes COUNT random functions,
 expression, storing them to a narrow variable or a bit field, storing a negated or parenthesized
 literal alone, or calling a function that writes through the pointers it is passed (`&x`, array
 elements and members, while its other arguments read the same variables, or a call of it as an
-argument of another, also on the right of `&&` or `||` and in a `for`'s step) and returning its
-result and every variable after, or storing values of one type to another in each place C stores
-one, as a C file and a Lean file; compiles the C with GCC (-fwrapv, so signed overflow wraps as in
-the core) and elaborates the Lean with `lake env lean`; and compares each function's results on four
-inputs. A function the core rejects is counted, not compared: rejecting is allowed, a different
-answer is not.
+argument of another, also on the right of `&&` or `||`, in a `for`'s step, in the condition of a
+`for` or `do`-`while` and in the value a `switch` tests) and returning its result and every variable
+after, or storing values of one type to another in each place C stores one, as a C file and a Lean
+file; compiles the C with GCC (-fwrapv, so signed overflow wraps as in the core) and elaborates the
+Lean with `lake env lean`; and compares each function's results on four inputs. A function the core
+rejects is counted, not compared: rejecting is allowed, a different answer is not.
 
 With --printed, also prints each function the core accepts as C (`c_source%`), compiles that with
 GCC and UBSan and, when `clang` is on PATH, with Clang at -O1, and compares the results of each with
@@ -214,7 +214,15 @@ def call(i, t):
                         f'{t} r = 0; if ({left()} {op} {callexpr} > {value(unwritten)}) {{ r = 1; }}',
                         f'{t} r = ({left()} {op} {callexpr} < {value(unwritten)}) ? x : z;',
                         f'{t} r = 0; for (uint32_t k = 0; k < 3; r += {callexpr}) '
-                        f'{{ k += 1; if (k == 2) continue; r ^= 1; }}'])
+                        f'{{ k += 1; if (k == 2) continue; r ^= 1; }}',
+                        f'{t} r = 0; for (uint32_t k = 0; k < 3 && {callexpr} > {value(unwritten)}; '
+                        f'k += 1) {{ r += 1; if (k == 1) continue; r ^= 2; }}',
+                        f'{t} r = 0; uint32_t k = 0; do {{ k += 1; r ^= 1; }} '
+                        f'while (k < 3 && {callexpr} > {value(unwritten)});',
+                        f'{t} r = 0; uint32_t k = 0; do {{ k += 1; if (k == 2) continue; r ^= 1; }} '
+                        f'while (k < 3 && {callexpr} > {value(unwritten)});',
+                        f'{t} r = 0; switch ({callexpr}) {{ case 0: r = 1; break; '
+                        f'case 1: r = 2; break; default: r = 3; break; }}'])
   body = (f'{t} x = px; {t} y = py; {t} z = pz; {t} a[3] = {{ px, py, 7 }}; '
           f'struct S{i} s = {{ py, pz }}; ' +
           (f'struct S{i} *h = malloc(sizeof(struct S{i})); h->m = pz; h->n = px; ' if heap else '') +
