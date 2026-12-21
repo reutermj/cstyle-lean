@@ -261,6 +261,28 @@ pointer or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 void arg_not_pointer(u32 x) { bump_by(x, 1); }
 
+-- A literal, `NULL`, a cast or a call's result is no variable for the write to go back to, whatever
+-- its type.
+/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+void literal_arg(void) { bump_by(5, 1); }
+
+/-- error: `fill` writes through its parameter `a`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 zero_arg(void) { return fill(0); }
+
+/-- error: `bump_by` uses its parameter `p` only for what it points to, so the argument for it
+cannot be `NULL` -/
+#guard_msgs in
+u32 null_arg(void) { return bump_by(NULL, 1); }
+
+/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 cast_arg(u32 *p) { return bump_by((u32 *)p, 1); }
+
 /-- error: `bump_by` writes through its parameter `p`, so a call of it cannot be in an index of an
 assignment's target: make the call into a variable first -/
 #guard_msgs in

@@ -1439,18 +1439,26 @@ meta def isNullForValue (f : Syntax) (k : Nat) (t : Syntax) (pt? : Option Expr :
   let some pt := (← paramType? f k) <|> pt? | return false
   isCValueTy pt
 
-/-- Whether `a`, an argument of a `c_call%`, may be a reference: an address, or of a pointer or
-array type, other than `NULL`. An argument that does not elaborate may be one too. -/
+/-- Whether `a`, an argument of a `c_call%`, may be a reference: an address, or a variable, member
+or element of a pointer or array type. One that does not elaborate may be one too. For error
+messages only: it elaborates `a` a second time, and restores the state after, so that this
+elaboration leaves no errors or metavariables behind. -/
 meta def isRefArg (a : Syntax) : Lean.Elab.Term.TermElabM Bool := do
   if a.isOfKind ``cAddr then return true
   -- A value stored to the parameter takes its type from it: the value's own type is inside.
-  let a := if a.isOfKind ``cStore then a[1] else a
+  let a := unparenTerm (if a.isOfKind ``cStore then a[1] else a)
+  -- Only a variable, or a member or element of one, can be written back to: not `NULL`, a
+  -- literal, a cast or a call's result, whatever their types.
+  unless a.isIdent || a.isOfKind `CStyle.cPath do return false
   let saved ← saveState
   try
     let ty ← Lean.Elab.Term.withoutErrToSorry do
-      -- Not synthesizing pending problems, which are the enclosing term's too.
-      let e ← Lean.Elab.Term.elabTerm a none
-      instantiateMVars (← Lean.Meta.inferType e)
+      -- Only the argument's own pending problems, not the enclosing term's, are synthesized: a
+      -- literal takes its default type.
+      Lean.Elab.Term.withSynthesize (postpone := .partial) do
+        let e ← Lean.Elab.Term.elabTerm a none
+        instantiateMVars (← Lean.Meta.inferType e)
+    let ty ← instantiateMVars ty
     let α ← Lean.Meta.mkFreshTypeMVar
     let isArray := (← Lean.Meta.trySynthInstance (mkApp2 (mkConst ``CArray) ty α)) matches .some _
     let r := isArray || (← ptrTarget? ty).isSome || (← heapArrElem? ty).isSome ||
