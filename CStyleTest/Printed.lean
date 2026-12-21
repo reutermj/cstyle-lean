@@ -547,7 +547,7 @@ implements uint64_t bit_regs(uint32_t a, int32_t b, uint64_t c) {
 }
 
 -- An array of unions: the local's elements are written member by member, the static keeps its
--- braces.
+-- braces, each union given through a member that holds all its bytes.
 static union word wtable[3] = { { .all = 0x01020304 }, { .low = 5 } };
 export uint32_t worded<model *m>(uint32_t v, uint8_t b) { return v; }
 implements uint32_t worded(uint32_t v, uint8_t b) {

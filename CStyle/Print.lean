@@ -188,6 +188,22 @@ meta partial def dataBytes (env : Environment) (n : Name) : Array Bool :=
       (List.range (size * m.count.getD 1)).foldl (fun mask j =>
         if sub[j % size]?.getD true then set mask (m.offset / 8 + j) else mask) mask
 
+/-- The bytes a member takes up: an array's elements'. -/
+meta def _root_.CStyle.Member.extent (m : Member) : Nat := m.bits / 8 * m.count.getD 1
+
+/-- Whether byte `j` of the member `m`, below its extent, holds data rather than padding. -/
+meta def memberData (env : Environment) (m : Member) : Nat → Bool :=
+  let sub := dataBytes env m.type
+  fun j => m.isBitField || sub[j % (m.bits / 8)]?.getD true
+
+/-- Whether the member `m` of the union `l` holds every byte that one of its members holds. Clang
+leaves the bytes of a static union outside the member initialized `undef`, so a static is given
+through such a member. -/
+meta def coversUnion (env : Environment) (l : Layout) (m : Member) : Bool :=
+  let data := memberData env m
+  (List.range l.size).all fun j =>
+    (j < m.extent && data j) || l.members.all fun k => !(j < k.extent && memberData env k j)
+
 /-- The struct or union the type `n` names, after checking that the printed C gives its bytes the
 values the core does. A store to a member of a union leaves the bytes outside it as they were: GCC
 and Clang do, although ISO C leaves them unspecified (C11 6.2.6.1p7), and the printed C relies on
@@ -205,15 +221,11 @@ meta partial def aggTy (s : Syntax) (n : Name) : FnM Ty := do
     if (getLayout? env (resolveType env m.type)).isSome then
       if let .agg _ u ← aggTy s m.type then unions := unions || u
   if l.isUnion then
-    let extent (m : Member) := m.bits / 8 * m.count.getD 1
-    let masks := l.members.map fun m =>
-      let sub := dataBytes env m.type
-      let size := m.bits / 8
-      fun j => m.isBitField || sub[j % size]?.getD true
+    let masks := l.members.map (memberData env)
     for (m, i) in l.members.zipIdx do
       for (m', k) in l.members.zipIdx do
         if i == k || m.isBitField then continue
-        if (List.range (min (extent m) (extent m'))).any fun j => !masks[i]! j && masks[k]! j then
+        if (List.range (min m.extent m'.extent)).any fun j => !masks[i]! j && masks[k]! j then
           refuse s s!"in `{l.cType}`, the padding of `{m.name}` lies under `{m'.name}`: C leaves \
             padding unspecified, where the core has zeros"
   let t := Ty.agg l.cType unions
@@ -1391,7 +1403,7 @@ meta partial def stringInit? (decl : Syntax) (t : Ty) : FnM (Option (Nat × List
 
 /-- The length and the elements given of the array that `decl` declares, of `t`s. Elements that are
 or hold a union are given braces only if `unions`, for a static array, whose bytes outside the
-members given C zeroes (see `transInit`). -/
+members given are zero once `coverUnions` gives each union's all (see `transInit`). -/
 meta partial def arrayDecl (decl : Syntax) (t : Ty) (unions := false) : FnM (Nat × List E) := do
   let (n, items) ← arrayInit decl
   let (pre, es) ← hoisting <| items.mapM fun a =>
@@ -1636,6 +1648,81 @@ meta partial def foldConst (e : E) : Option E :=
   | .init t ms => do return .init t (← ms.mapM fun (m, e) => return (m, ← foldConst e))
   | e => do return .lit e.ty (← e.const?)
 
+/-- `bs` with the `w` low bits of `v` at bit `off`: bit `k % 8` of byte `k / 8`, as the core lays
+out a value. -/
+meta def putBits (bs : Array UInt8) (off w : Nat) (v : Int) : Array UInt8 :=
+  let v := (v % 2 ^ w).toNat
+  (List.range w).foldl (init := bs) fun bs i =>
+    let k := off + i
+    if v.testBit i then bs.modify (k / 8) (· ||| (1 <<< (k % 8).toUInt8)) else bs
+
+/-- The `w` bits of `bs` from bit `off`, as `putBits` writes them. -/
+meta def getBits (bs : Array UInt8) (off w : Nat) : Nat :=
+  (List.range w).foldl (init := 0) fun v i =>
+    let k := off + i
+    if bs[k / 8]!.toNat.testBit (k % 8) then v + 2 ^ i else v
+
+/-- `bs` with the constant struct or union `e` written at bit `off`. -/
+meta partial def putValue (bs : Array UInt8) (off : Nat) (e : E) : FnM (Array UInt8) := do
+  let .init t ms := e | return bs
+  let l ← layoutOf t
+  ms.foldlM (init := bs) fun bs (n, v) => do
+    let some m := l.members.find? (·.name == n) | throwError "unreachable: no member `{n}`"
+    if let some x := v.const? then return putBits bs (off + m.offset) m.bits x
+    putValue bs (off + m.offset) v
+
+/-- The struct or union `t` whose bytes from bit `off` of `bs` are given, as an initializer that
+gives every byte: a union through a member that holds them all (`coversUnion`), and a struct's
+members that are not all zero, which C then zeroes. -/
+meta partial def valueOfBytes (s : Syntax) (bs : Array UInt8) (off : Nat) (t : Ty) : FnM E := do
+  let env ← getEnv
+  let l ← layoutOf t
+  let ms ← if l.isUnion then
+      -- An array member is given by its elements, which an initializer here cannot.
+      let (scalars, arrays) := l.members.partition (·.count.isNone)
+      -- The largest member holds every byte another holds: `aggTy` refuses the union otherwise.
+      let some m := (scalars ++ arrays).find? (coversUnion env l) |
+        throwError "unreachable: no member of `{l.cType}` holds all its bytes"
+      pure #[m]
+    else pure l.members
+  let mut out := []
+  for m in ms do
+    let start := off + m.offset
+    if !l.isUnion && getBits bs start (m.extent * 8) == 0 then continue
+    -- An array member's bytes are left to the check below, which they fail unless zero.
+    if m.count.isSome then continue
+    let mt ← memberTy s m
+    let v ← if mt.isAgg then valueOfBytes s bs start mt else
+      let x := getBits bs start m.bits
+      if mt == .bool && x > 1 then
+        refuse s s!"the `bool` member `{m.name}` of `{l.cType}` is given a byte other than 0 or 1"
+      pure (.lit mt (if mt.signed && x ≥ 2 ^ (m.bits - 1) then x - 2 ^ m.bits else x))
+    out := out ++ [(m.name, v)]
+  if out.isEmpty && !l.isUnion then return .zero t
+  let e := E.init t out
+  unless (← putValue (Array.replicate bs.size 0) 0 e).extract (off / 8) (off / 8 + l.size) ==
+      bs.extract (off / 8) (off / 8 + l.size) do
+    refuse s s!"the bytes of `{l.cType}` given cannot all be given through one member of each union"
+  return e
+
+/-- The constant `e`, of a static variable, with every union in it given through a member that
+holds all its bytes. Clang gives the bytes outside the member initialized `undef`, even for `{}`
+(GCC zeroes them), where the core has zeros. -/
+meta partial def coverUnions (s : Syntax) (e : E) : FnM E := do
+  let env ← getEnv
+  match e with
+  | .zero t@(.agg _ true) =>
+    let l ← layoutOf t
+    if !l.isUnion || l.members[0]?.all (coversUnion env l) then return e
+    valueOfBytes s (Array.replicate l.size 0) 0 t
+  | .init t ms =>
+    let l ← layoutOf t
+    if let [(n, _)] := ms then
+      if l.isUnion && !(l.members.find? (·.name == n)).all (coversUnion env l) then
+        return ← valueOfBytes s (← putValue (Array.replicate l.size 0) 0 e) 0 t
+    return .init t (← ms.mapM fun (n, v) => return (n, ← coverUnions s v))
+  | e => return e
+
 /-- The static variables of the module printed: their declarations, and how its functions see
 them. -/
 meta def addStatics : PrintM Unit := do
@@ -1659,19 +1746,20 @@ meta def addStatics : PrintM Unit := do
         return e
       if decl[2].getNumArgs > 0 && t.isAgg then
         let (n, es) ← arrayDecl decl t (unions := true)
-        let es ← es.mapM folded
+        let es ← es.mapM fun e => do coverUnions decl (← folded e)
         let init := if es.isEmpty then "" else s!" = \{{", ".intercalate (es.map E.initText)}}"
         return ({ c := x.toString, t, kind := .array (.const n), static := true }, s!"{head}[{n}]{init};")
       if t.isAgg then
         let init := if decl[3].getNumArgs == 2 then some decl[3][1][0] else none
         let e ← match init with
           | none => pure (.zero t)
-          -- A static variable's bytes outside the members given are zero, unions' too.
+          -- A static variable's bytes outside the members given are zero, and `coverUnions` gives
+          -- a union's all.
           | some i =>
             if isBrace i then transInit i i[1].getSepArgs t (unions := true) else transValue i t
-        let init := match ← folded e with
-          | .zero _ => ""
-          | e => " = " ++ e.initText
+        let init ← match ← folded e with
+          | .zero _ => pure ""
+          | e => do pure (" = " ++ (← coverUnions decl e).initText)
         return ({ c := x.toString, t, kind := .scalar, static := true }, s!"{head}{init};")
       if decl[2].getNumArgs > 0 then
         let (n, vs, str?) ← match ← stringInit? decl t with
