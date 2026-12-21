@@ -745,6 +745,51 @@ theorem sle_setWidth (x y : BitVec w) (h : w < v) :
     (x.setWidth v).sle (y.setWidth v) = decide (x.toNat ≤ y.toNat) := by
   rw [Bool.eq_iff_iff, BitVec.sle_iff_toInt_le, toInt_setWidth_lt _ h, toInt_setWidth_lt _ h]; simp
 
+/-! The same against a constant: C's `x < 200` on a `uint8_t` is Lean's. The constant's value as
+`int` is checked by `decide`. -/
+
+theorem slt_setWidth_ofNat (x : BitVec w) (h : w < v) (hc : (BitVec.ofNat v c).toInt = c) :
+    (x.setWidth v).slt (BitVec.ofNat v c) = decide (x.toNat < c) := by
+  rw [Bool.eq_iff_iff, BitVec.slt_iff_toInt_lt, toInt_setWidth_lt _ h, hc]; simp
+theorem sle_setWidth_ofNat (x : BitVec w) (h : w < v) (hc : (BitVec.ofNat v c).toInt = c) :
+    (x.setWidth v).sle (BitVec.ofNat v c) = decide (x.toNat ≤ c) := by
+  rw [Bool.eq_iff_iff, BitVec.sle_iff_toInt_le, toInt_setWidth_lt _ h, hc]; simp
+theorem ofNat_slt_setWidth (x : BitVec w) (h : w < v) (hc : (BitVec.ofNat v c).toInt = c) :
+    (BitVec.ofNat v c).slt (x.setWidth v) = decide (c < x.toNat) := by
+  rw [Bool.eq_iff_iff, BitVec.slt_iff_toInt_lt, toInt_setWidth_lt _ h, hc]; simp
+theorem ofNat_sle_setWidth (x : BitVec w) (h : w < v) (hc : (BitVec.ofNat v c).toInt = c) :
+    (BitVec.ofNat v c).sle (x.setWidth v) = decide (c ≤ x.toNat) := by
+  rw [Bool.eq_iff_iff, BitVec.sle_iff_toInt_le, toInt_setWidth_lt _ h, hc]; simp
+
+/-! A sign-extended value compares with a constant as the narrow value does with the constant's
+low bits, when they are the same number: C's `7 <= y` on an `int8_t` is Lean's. -/
+
+theorem slt_signExtend_ofNat (x : BitVec w) (h : w ≤ v)
+    (hc : (BitVec.ofNat v c).toInt = (BitVec.ofNat w c).toInt) :
+    (x.signExtend v).slt (BitVec.ofNat v c) = x.slt (BitVec.ofNat w c) := by
+  rw [Bool.eq_iff_iff, BitVec.slt_iff_toInt_lt, BitVec.slt_iff_toInt_lt,
+    BitVec.toInt_signExtend_of_le h, hc]
+theorem sle_signExtend_ofNat (x : BitVec w) (h : w ≤ v)
+    (hc : (BitVec.ofNat v c).toInt = (BitVec.ofNat w c).toInt) :
+    (x.signExtend v).sle (BitVec.ofNat v c) = x.sle (BitVec.ofNat w c) := by
+  rw [Bool.eq_iff_iff, BitVec.sle_iff_toInt_le, BitVec.sle_iff_toInt_le,
+    BitVec.toInt_signExtend_of_le h, hc]
+theorem ofNat_slt_signExtend (x : BitVec w) (h : w ≤ v)
+    (hc : (BitVec.ofNat v c).toInt = (BitVec.ofNat w c).toInt) :
+    (BitVec.ofNat v c).slt (x.signExtend v) = (BitVec.ofNat w c).slt x := by
+  rw [Bool.eq_iff_iff, BitVec.slt_iff_toInt_lt, BitVec.slt_iff_toInt_lt,
+    BitVec.toInt_signExtend_of_le h, hc]
+theorem ofNat_sle_signExtend (x : BitVec w) (h : w ≤ v)
+    (hc : (BitVec.ofNat v c).toInt = (BitVec.ofNat w c).toInt) :
+    (BitVec.ofNat v c).sle (x.signExtend v) = (BitVec.ofNat w c).sle x := by
+  rw [Bool.eq_iff_iff, BitVec.sle_iff_toInt_le, BitVec.sle_iff_toInt_le,
+    BitVec.toInt_signExtend_of_le h, hc]
+
+/-- C stores the low bits of the branch it took; Lean takes the branch of low bits. -/
+theorem setWidth_ite (c : Prop) [Decidable c] (x y : BitVec w) :
+    (if c then x else y).setWidth v = if c then x.setWidth v else y.setWidth v := by
+  split <;> rfl
+
 /-! A truth value the program computes is one bit; Lean's is a `Bool`. -/
 
 theorem ofBool_ite (c : Prop) [Decidable c] (x y : Bool) :
@@ -1021,10 +1066,13 @@ macro_rules
       BitVec.setWidth_add, BitVec.setWidth_mul, setWidth_sub', BitVec.setWidth_neg_of_le,
       BitVec.setWidth_or, BitVec.setWidth_and, BitVec.setWidth_xor, BitVec.setWidth_not,
       BitVec.setWidth_setWidth_of_le, setWidth_signExtend, BitVec.setWidth_eq, signExtend_setWidth,
-      slt_setWidth, sle_setWidth, intMax_eq, intMin_eq, BitVec.shiftLeft_zero,
+      slt_setWidth, sle_setWidth, slt_setWidth_ofNat, sle_setWidth_ofNat, ofNat_slt_setWidth,
+      ofNat_sle_setWidth, slt_signExtend_ofNat, sle_signExtend_ofNat, ofNat_slt_signExtend,
+      ofNat_sle_signExtend, setWidth_ite, intMax_eq, intMin_eq, BitVec.shiftLeft_zero,
       BitVec.ushiftRight_zero, BitVec.sshiftRight_zero,
       Bool.not_eq_eq_eq_not, Bool.not_false, Bool.not_true, decide_eq_false_iff_not,
-      decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, decide_not, Bool.not_not, ne_eq,
+      decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, decide_not, Bool.not_not,
+      Decidable.not_not, ne_eq,
       and_false, false_and, or_false, false_or]
     -- What ISO C leaves undefined, as bounds on the operands' values, which `grind` compares
     -- with the bounds of their types, and which constants decide.

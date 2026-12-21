@@ -150,6 +150,36 @@ info: `shl_top` printed as C is proved with -fwrapv only: the proof under ISO C,
 /-- error: Unknown constant `arith32.printed_iso` -/
 #guard_msgs in #print axioms arith32.printed_iso
 
+/-! Comparisons C makes in `int` of narrow values with constants, and a branch stored narrow.
+Those that multiply are proved with `-fwrapv` only: under ISO C, that a product of narrow values
+does not overflow `int` needs bounds on products, which the proof does not find yet. -/
+
+int32_t or_div(int8_t x, int8_t y) { return (((7 <= y) ? y : 0) | (x / 2)) * x; }
+int32_t or_div_lt(int8_t x, int8_t y) { return (((7 < y) ? y : 0) | (x / 2)) * x; }
+int32_t or_div_flip(int8_t x, int8_t y) { return (((y < 7) ? y : 0) | (x / 2)) * x; }
+int32_t or_div_neg(int8_t x, int8_t y) { return (((y <= -7) ? y : 0) | (x / 2)) * x; }
+int32_t below(uint8_t x) { return (x < 200) ? x : 0; }
+int32_t above(uint8_t x) { return (x > 200) ? 1 : 2; }
+int32_t at_least(uint16_t x) { return (x >= 1000) ? 1 : 2; }
+int64_t at_most(uint16_t y) { return (y <= 1000) ? (int64_t)127 : 1000; }
+uint16_t picked(uint8_t x) { return (x <= (2 >> 6)) ? (255 / 7) : 8; }
+int8_t mixed(int8_t x, int8_t y) {
+  return (x - (x ^ 0x7FFFFFFF)) <= ((8 >> 4) & x) ? 0x80000000 ^ (x % 2) : y * y * (-129 & 200);
+}
+int8_t masked(int8_t x, int8_t y) { return (x != y) ? ((y - 127) & ((uint16_t)y)) : 300; }
+
+set_option printed.iso false in prove_printed or_div
+set_option printed.iso false in prove_printed or_div_lt
+set_option printed.iso false in prove_printed or_div_flip
+set_option printed.iso false in prove_printed or_div_neg
+prove_printed below
+prove_printed above
+prove_printed at_least
+prove_printed at_most
+prove_printed picked
+set_option printed.iso false in prove_printed mixed
+prove_printed masked
+
 /-! The kernel checks the proofs, with the standard axioms only: no native evaluation. -/
 
 /-- info: 'ring_next.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -222,6 +252,29 @@ info: `shl_top` printed as C is proved with -fwrapv only: the proof under ISO C,
 /-- info: 'shl_small.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms shl_small.printed_iso
 
+/-- info: 'or_div.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms or_div.printed
+/-- info: 'or_div_lt.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms or_div_lt.printed
+/-- info: 'or_div_flip.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms or_div_flip.printed
+/-- info: 'or_div_neg.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms or_div_neg.printed
+/-- info: 'above.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms above.printed
+/-- info: 'at_least.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms at_least.printed
+/-- info: 'below.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms below.printed
+/-- info: 'at_most.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms at_most.printed
+/-- info: 'picked.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms picked.printed
+/-- info: 'mixed.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms mixed.printed
+/-- info: 'masked.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms masked.printed
+
 /-! What it does not prove: reported, not an error. -/
 
 /-- info: `skips` printed as C is not proved, tested only: it has a loop -/
@@ -245,7 +298,7 @@ info: `first_byte` printed as C is not proved, tested only: it uses a struct, a 
 
 -- A loop-free function whose proof does not go through yet: reported, and it leaves no theorem.
 -- If the proofs come to cover it, this needs another such function.
-int8_t not_closed(int8_t x, int8_t y) { return (x != y) ? ((y - 127) & ((uint16_t)y)) : 300; }
+int16_t not_closed(int16_t x, uint16_t s) { return x >> (s % 16); }
 
 /-- info: `not_closed` printed as C is not proved, tested only: the proof did not go through -/
 #guard_msgs in prove_printed not_closed
