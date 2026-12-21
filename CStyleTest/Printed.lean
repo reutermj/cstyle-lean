@@ -522,3 +522,18 @@ implements uint32_t worded(uint32_t v, uint8_t b) {
   ws[2].low = b;
   return ws[0].all + ws[1].all + ws[2].all + wtable[0].all;
 }
+
+-- Arrays initialized from strings: printed as literals, which C pads with zeros, and as their bytes
+-- where the zero does not fit.
+static uint8_t motto[12] = "be\tkind\xffz";
+export uint64_t spelled<model *m>(uint32_t i, uint8_t b) { return i; }
+implements uint64_t spelled(uint32_t i, uint8_t b) {
+  char s[] = "the \"quick\" fox?";
+  int8_t t[4] = "abcd";
+  s[i % 17] = (char)b;
+  t[i % 4] ^= (int8_t)motto[i % 12];
+  uint64_t acc = 0;
+  for (uint32_t k = 0; k < 17; k += 1) acc = acc * 31 + (uint64_t)s[k];
+  for (uint32_t k = 0; k < 4; k += 1) acc = acc * 7 + (uint64_t)t[k];
+  return acc + motto[i % 12];
+}

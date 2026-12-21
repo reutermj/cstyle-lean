@@ -145,7 +145,8 @@ Integers, `bool`, enums, handles, and structs and unions with C's layout, bit fi
 local, parameter and static variables; arrays of these with a fixed length; array parameters
 (below); pointer parameters to a scalar or a struct; members, elements and `p->m` at any depth,
 such as `h.devices[d].cores[i].claimed`; passing the address of a variable, a member or an element
-whose index is known to be in bounds; designated and positional initializers and `(T){ ... }`; all
+whose index is known to be in bounds; designated and positional initializers and `(T){ ... }`; a
+string initializing an array of `int8_t` or `uint8_t` (below); all
 statements of the core; calls of other functions, implementations and `extern`s; functions
 calling themselves or each other, with a prototype for one printed after a function calling it;
 constants, as macros, which a file including the API's header leaves to the header where it
@@ -186,9 +187,17 @@ function taking an array is printed `static`, so only the printed C calls it, an
 passed is always the array's own. A function C code calls cannot take one: an implementation's
 parameters cannot be arrays, and `c_source% [f]` refuses an `f` with an array parameter.
 
-Not yet: a `T *p` parameter that is indexed, strings, floating point, and `extern`s taking or
-returning a struct. A call that writes something in an arm of `?:` or in the condition of a `for`
-or `do` is refused, as the core refuses it.
+A string initializing an array, `char s[] = "abc";` or `uint8_t s[8] = "abc";`, is printed as a
+string literal, which C pads with zeros to the array's length as the core does; `char` is printed
+`int8_t`, as everywhere. A byte outside printable ASCII is an octal escape, `\377`, but for `\n`
+and `\t`, and `?` is `\?`, so that no `??=` reads as a trigraph. Where the array has no room for
+the zero, the string's bytes are given as elements, `{97, 98, 99}`, since GCC warns of a string
+that does not end in one.
+A string longer than the array is refused: the core keeps the bytes that fit, and C refuses it.
+
+Not yet: a `T *p` parameter that is indexed, strings other than an array's initializer, floating
+point, and `extern`s taking or returning a struct. A call that writes something in an arm of `?:`
+or in the condition of a `for` or `do` is refused, as the core refuses it.
 
 `malloc` is never printed: the core's allocation never fails, and it has no `free`. A large struct
 copied or zeroed may compile to a call of `memcpy` or `memset`, which a kernel module has, and which

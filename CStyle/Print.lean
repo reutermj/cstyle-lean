@@ -552,7 +552,7 @@ meta def enterLoop (parts : Array Syntax) : FnM Unit := do
 meta partial def pureS (statics : Std.HashSet String) (s : S) : Bool :=
   let own (x : String) := !statics.contains x && !x.startsWith "*"
   match s with
-  | .skip | .decl .. | .declArr .. | .brk | .cont | .ret _ => true
+  | .skip | .decl .. | .declArr .. | .declStr .. | .brk | .cont | .ret _ => true
   | .assign x _ => own x
   | .store _ a _ _ _ => own a
   | .set _ p _ => own p.root
@@ -1256,6 +1256,15 @@ meta partial def transDecls (d : Syntax) : FnM (Array S) := do
     let brace := init.filter isBrace
     let isArray := decl[2].getNumArgs > 0
     if isArray then
+      if let some (n, bs) ← stringInit? decl t then
+        let y ← declareName decl x.toString
+        modify fun st => { st with
+          vars := st.vars.insert x { c := y, t, kind := .array (.const n), isConst } }
+        -- With no room for the zero, GCC warns that the string does not end in one (`-Wextra`):
+        -- its bytes are given as elements.
+        out := out.push <| if bs.length < n then .declStr c y n bs
+          else .declArr t c y n (bs.map fun b => .lit t (t.wrap b.toNat))
+        continue
       if t matches .agg _ true then
         -- As for a union variable: the array is zeroed with `{}`, and its elements' members
         -- written.
@@ -1299,27 +1308,47 @@ meta partial def transDecls (d : Syntax) : FnM (Array S) := do
     modify fun st => { st with vars := st.vars.insert x { c := y, t, kind := .scalar, isConst } }
   return out
 
+/-- The length of the array that `decl` declares: the one it gives, or `k`. -/
+meta partial def arrayLen (decl : Syntax) (k : Nat) : FnM Nat := do
+  let n ← match optional? decl[2][1] with
+    | some n => do
+      let v ← constOf n
+      if v ≤ 0 then refuse decl "an array needs a length"
+      pure v.toNat
+    | none => pure k
+  if n == 0 then refuse decl "an array needs a length"
+  return n
+
 /-- The length of the array that `decl` declares, and the elements its initializer gives. -/
 meta partial def arrayInit (decl : Syntax) : FnM (Nat × Array Syntax) := do
   let init := (if decl[3].getNumArgs == 2 then some decl[3][1] else none).map (·[0])
   let items ← match init with
     | none => pure #[]
     | some i =>
-      unless isBrace i do refuse decl "an array is initialized with a list of elements"
+      unless isBrace i do refuse decl "an array is initialized only with braces or a string"
       let items := i[1].getSepArgs
       if let some a := items.find? (·.isOfKind ``cfieldInit) then
         refuse a "an array's elements are given in order"
       pure items
-  let size := optional? decl[2][1]
-  let n ← match size with
-    | some n => do
-      let v ← constOf n
-      if v ≤ 0 then refuse decl "an array needs a length"
-      pure v.toNat
-    | none => pure items.size
-  if n == 0 then refuse decl "an array needs a length"
+  let n ← arrayLen decl items.size
   if items.size > n then refuse decl "more elements than the array holds"
   return (n, items)
+
+/-- The length of the array of `t`s that `decl` declares and the bytes of the string initializing
+it, if one does: the core's `c_str%`, of which the array keeps the first elements, zero after. -/
+meta partial def stringInit? (decl : Syntax) (t : Ty) : FnM (Option (Nat × List UInt8)) := do
+  let some i := (if decl[3].getNumArgs == 2 then some decl[3][1][0] else none) | return none
+  unless i.isOfKind ``eStr do return none
+  -- C initializes only an array of a character type from a string.
+  unless t == .i8 || t == .u8 do
+    refuse decl "a string initializes only an array of `int8_t` or `uint8_t`"
+  let bs ← match strLitBytes i[0] with
+    | .ok bs => pure bs
+    | .error msg => refuse i msg
+  let n ← arrayLen decl (bs.length + 1)
+  -- The core keeps the first `n` bytes, where C refuses the initializer.
+  if bs.length > n then refuse decl "the string is longer than the array"
+  return some (n, bs)
 
 /-- The length and the elements given of the array that `decl` declares, of `t`s. Elements that are
 or hold a union are given braces only if `unions`, for a static array, whose bytes outside the
@@ -1602,10 +1631,16 @@ meta def addStatics : PrintM Unit := do
           | e => " = " ++ e.initText
         return ({ c := x.toString, t, kind := .scalar, static := true }, s!"{head}{init};")
       if decl[2].getNumArgs > 0 then
-        let (n, es) ← arrayDecl decl t
-        let vs ← es.mapM value
-        let init := if vs.all (· == 0) then "" else
-          s!" = \{{", ".intercalate (vs.map fun v => E.stored (.lit t v))}}"
+        let (n, vs, str?) ← match ← stringInit? decl t with
+          | some (n, bs) =>
+            -- As for a local, with no room for the zero the bytes are given as elements.
+            pure (n, bs.map (t.wrap ·.toNat), if bs.length < n then some bs else none)
+          | none =>
+            let (n, es) ← arrayDecl decl t
+            pure (n, ← es.mapM value, none)
+        let init := if vs.all (· == 0) then "" else match str? with
+          | some bs => " = " ++ CAst.strLitText bs
+          | none => s!" = \{{", ".intercalate (vs.map fun v => E.stored (.lit t v))}}"
         return ({ c := x.toString, t, kind := .array (.const n), static := true }, s!"{head}[{n}]{init};")
       let init := if decl[3].getNumArgs == 2 then some decl[3][1][0] else none
       let v ← match init with

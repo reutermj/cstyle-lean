@@ -42,7 +42,7 @@ listed with the first construct the printer refuses.
 | sha256 | 66 | yes | passes | |
 | shifts | 11 | yes | passes | |
 | sort | 22 | yes | passes | |
-| strings | 21 | no | | `run`: `s [ ] = "the quick brown fox jumps over the lazy dog"`: an array is initialized with a list of elements |
+| strings | 21 | no | | `count`: `char`: `char` is unsigned on some targets and in the kernel: write `int8_t` or `uint8_t` |
 | struct_arraymember | 22 | yes | passes | |
 | struct_bitfield | 20 | yes | passes | |
 | struct_body | 22 | no | | `run`: `1.0`: floating-point types are not supported |
@@ -53,7 +53,7 @@ listed with the first construct the printer refuses.
 | tagged_shape | 53 | no | | `run`: `double`: floating-point types are not supported |
 | tree | 56 | no | | `run`: `Tree`: a pointer to a struct is supported only as a parameter |
 | union_pun | 19 | no | | `run`: `float`: floating-point types are not supported |
-| wordfreq | 101 | no | | `run`: `syl [ 32 ] = "kalomenitusaporevidanexu"`: an array is initialized with a list of elements |
+| wordfreq | 101 | no | | `run`: `* text = calloc ( 8192 , sizeof ( char ) sizeof ( char ) )`: `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes |
 | xorshift | 11 | yes | passes | |
 
 ## Refusals by reason
@@ -61,6 +61,6 @@ listed with the first construct the printer refuses.
 | Reason | Kernels |
 |---|---:|
 | floating-point types are not supported | 12 |
-| `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes | 3 |
+| `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes | 4 |
 | a pointer to a struct is supported only as a parameter | 3 |
-| an array is initialized with a list of elements | 2 |
+| `char` is unsigned on some targets and in the kernel: write `int8_t` or `uint8_t` | 1 |

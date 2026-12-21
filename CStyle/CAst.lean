@@ -181,6 +181,9 @@ inductive S where
   | decl (c x : String) (e : E)
   /-- `c x[n] = {es};`, for elements of type `t`, the elements after `es` zero. -/
   | declArr (t : Ty) (c x : String) (n : Nat) (es : List E)
+  /-- `c x[n] = "...";`, for an array of `int8_t` or `uint8_t`: its first elements the bytes `bs`,
+  fewer than `n`, and the others zero. -/
+  | declStr (c x : String) (n : Nat) (bs : List UInt8)
   | assign (x : String) (e : E)
   /-- `a[i] = e;`, for an array of `n` elements of type `t`. Undefined unless `0 ≤ i < n`. -/
   | store (t : Ty) (a : String) (n : Len) (i e : E)
@@ -414,6 +417,19 @@ def declArrText (t : Ty) (c x : String) (n : Nat) (es : List E) : String :=
   let init := if es.isEmpty then t.zeroInit else s!"\{{", ".intercalate (es.map E.initText)}}"
   s!"{declText c x}[{n}] = {init}"
 
+/-- The string literal of the bytes `bs`. A byte outside printable ASCII, but a newline or a tab,
+is a three-digit octal escape, which, unlike `\x`, does not take in a digit after it; `?` is
+escaped, so that no `??` reads as a trigraph under `-std=c11`. -/
+def strLitText (bs : List UInt8) : String :=
+  let byte (b : UInt8) : String :=
+    if b == 0x22 then "\\\"" else if b == 0x5c then "\\\\" else if b == 0x3f then "\\?"
+    else if b == 0x0a then "\\n" else if b == 0x09 then "\\t"
+    else if 0x20 ≤ b && b < 0x7f then (Char.ofNat b.toNat).toString
+    else
+      let d (k : Nat) := (Char.ofNat ('0'.toNat + b.toNat / 8 ^ k % 8)).toString
+      "\\" ++ d 2 ++ d 1 ++ d 0
+  "\"" ++ String.join (bs.map byte) ++ "\""
+
 /-- A statement that fits on a `for`'s line, without its semicolon. -/
 def S.simple : S → String
   | .decl c x e => s!"{declText c x} = {E.initText e}"
@@ -444,6 +460,7 @@ def S.lines (n : Nat) : S → List String
   | .store t a k i e => [s!"{tabs n}{S.simple (.store t a k i e)};"]
   | .set t p e => [s!"{tabs n}{S.simple (.set t p e)};"]
   | .declArr t c x k es => [s!"{tabs n}{declArrText t c x k es};"]
+  | .declStr c x k bs => [s!"{tabs n}{declText c x}[{k}] = {strLitText bs};"]
   | .call d f args => [s!"{tabs n}{callText d f args};"]
   | .ite c a .skip => block n s!"if ({c.text.1})" (S.lines (n + 1) a)
   | .ite c a b =>
