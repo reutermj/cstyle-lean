@@ -474,6 +474,35 @@ implements uint32_t arrays(int32_t i, uint32_t v, uint32_t n) {
   return r + (uint32_t)span(vs, n % 4) + local[5];
 }
 
+/-! `char` in helpers, spelled `int8_t`. -/
+uint32_t count_char(char c, const char s[]) {
+  uint32_t k = 0;
+  for (size_t i = 0; i < 8; i += 1) {
+    if (s[i] == c) k += 1;
+  }
+  return k;
+}
+
+char upper(char c) { return c >= 'a' && c <= 'z' ? (char)(c - 32) : c; }
+
+void next_char(char *p) { *p += 1; }
+
+struct label { int8_t text[6]; uint8_t tag; };
+
+export uint64_t strings<model *m>(uint32_t a, uint32_t b, uint32_t n) { return a; }
+implements uint64_t strings(uint32_t a, uint32_t b, uint32_t n) {
+  char s[8] = { 'h', 'e', 'l', 'l', 'o' };
+  s[a % 9] = (char)b;
+  s[(a >> 4) % 8] = (char)(b >> 8);
+  struct label l = { .tag = 7 };
+  l.text[0] = 'a';
+  l.text[1] = 'b';
+  l.text[b % 7] = upper((char)a);
+  next_char(&l.text[2]);
+  uint64_t r = (uint64_t)count_char(s[0], s) * 100000;
+  return r + (uint64_t)count_char('l', s) * 1000000 + (uint64_t)(uint8_t)l.text[n % 6];
+}
+
 /-! Bit fields: read as the type they promote to, written wrapping to their width, in a packed
 struct, through a pointer and in a union. -/
 struct dev_regs { uint32_t mode : 3; int32_t delta : 5; uint64_t addr : 40; bool on : 1;

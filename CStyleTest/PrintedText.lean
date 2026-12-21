@@ -228,7 +228,7 @@ error: cannot print `fresh` as C: `* c = malloc ( sizeof ( struct cell ) )`: `ma
 #guard_msgs in
 example := c_source% [fresh]
 
--- `char` is unsigned in the kernel, and signed here.
+-- C code would call an implementation with its own `char`, unsigned in the kernel and signed here.
 int32_t code(char c) { return c; }
 /--
 error: cannot print `code` as C: `char`: `char` is unsigned on some targets and in the kernel: write `int8_t` or `uint8_t`

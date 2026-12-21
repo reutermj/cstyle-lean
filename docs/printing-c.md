@@ -157,6 +157,10 @@ calling themselves or each other, with a prototype for one printed after a funct
 constants, as macros, which a file including the API's header leaves to the header where it
 declares them.
 
+`char` is signed in the core, and unsigned in the kernel and on ARM64 Linux, so a function printed
+as C spells it `int8_t`, as the core has it. A function C code calls cannot take or return one,
+since C would pass its own `char`; a `static` function can, only the printed C calling it.
+
 A bit field's type in C is the compiler's choice: one narrower than `int` promotes to `int`, as in
 the core, and under GCC a wider one has a type of its own width, in which `+` and `<<` wrap there.
 So a bit field is read cast to the type the core gives it, `(int32_t)s.mode` or `(uint64_t)s.addr`.

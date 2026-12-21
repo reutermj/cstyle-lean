@@ -42,7 +42,7 @@ listed with the first construct the printer refuses.
 | sha256 | 66 | yes | passes | |
 | shifts | 11 | yes | passes | |
 | sort | 22 | yes | passes | |
-| strings | 21 | no | | `count`: `char`: `char` is unsigned on some targets and in the kernel: write `int8_t` or `uint8_t` |
+| strings | 21 | no | | `count`: `strlen ( s )`: only functions written in C, implementations and `extern`s can be called |
 | struct_arraymember | 22 | yes | passes | |
 | struct_bitfield | 20 | yes | passes | |
 | struct_body | 22 | no | | `run`: `1.0`: floating-point types are not supported |
@@ -63,4 +63,4 @@ listed with the first construct the printer refuses.
 | floating-point types are not supported | 12 |
 | `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes | 4 |
 | a pointer to a struct is supported only as a parameter | 3 |
-| `char` is unsigned on some targets and in the kernel: write `int8_t` or `uint8_t` | 1 |
+| only functions written in C, implementations and `extern`s can be called | 1 |

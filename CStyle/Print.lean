@@ -114,6 +114,11 @@ meta instance : Inhabited (FnM α) := ⟨throwError "unreachable"⟩
 /-- The text of `s`, for a message. -/
 meta def stxText (s : Syntax) : String := " ".intercalate (cTokens s)
 
+meta def isChar (t : Syntax) : Bool := t.isOfKind ``tyName && t[0].getId == `char
+
+/-- The type `t` as the printed C spells it: `char` as `int8_t`, which it is in the core. -/
+meta def tyText (t : Syntax) : String := if isChar t then "int8_t" else stxText t
+
 /-- A construct the printer refuses: the function it is in and its text, unless it is about the
 whole file, and why. -/
 meta structure Refusal where
@@ -1535,9 +1540,13 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
   let go : FnM Callee := do
     if reservedWords.contains c then refuse d[4] s!"`{c}` is a word of C or its headers: rename it"
     let ps := d[6].getSepArgs
-    for t in #[d[2]] ++ ps.map (·[1]) do
-      if t.isOfKind ``tyName && t[0].getId == `char then
-        refuse t "`char` is unsigned on some targets and in the kernel: write `int8_t` or `uint8_t`"
+    -- C code calling an implementation would pass its own `char`, which is unsigned in the kernel
+    -- and on ARM64 Linux, and signed in the core. Only the printed C calls a `static` function,
+    -- which spells it `int8_t`, as it does a local's.
+    if src.kind == "implements" then
+      for t in #[d[2]] ++ ps.map (·[1]) do
+        if isChar t then
+          refuse t "`char` is unsigned on some targets and in the kernel: write `int8_t` or `uint8_t`"
     let (ret, params) ← signature d
     -- Only the printed C calls a `static` function, and it passes the array's own length; C code
     -- would have to be trusted to.
@@ -1563,10 +1572,9 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
     -- One taking an array is called as a statement, `Arg.arr` passing the array.
     let callee := { callee with pure := pureS statics body && params.all (·.kind == .scalar) }
     let texts := (ps.filter (!isVoidParam ·)).zip params |>.map fun (p, v) => match v.kind with
-      | .array (.var len) =>
-        s!"{if v.isConst then "const " else ""}{" ".intercalate (cTokens p[1])} *{v.c}, size_t {len}"
-      | _ => cParamText p
-    let sig := s!"{" ".intercalate (cTokens d[2])} {"".pushn '*' d[3].getNumArgs}{c}{cParamList texts}"
+      | .array (.var len) => s!"{if v.isConst then "const " else ""}{tyText p[1]} *{v.c}, size_t {len}"
+      | _ => cParamText (if isChar p[1] then p.setArg 1 (mkIdent `int8_t) else p)
+    let sig := s!"{tyText d[2]} {"".pushn '*' d[3].getNumArgs}{c}{cParamList texts}"
     let fn : Fn := { name := c, sig, static := src.kind != "implements", body }
     if (← getThe PrintState).fns.any (·.name == c) then
       refuse d[4] s!"two functions are named `{c}`"
