@@ -53,6 +53,8 @@ lean_lib CStyleTest where
     `CStyleTest.HeaderConstsLocal,
     `CStyleTest.HeaderOwners,
     `CStyleTest.HeaderOwners.A,
+    `CStyleTest.HeaderOwners.B,
+    `CStyleTest.HeaderOwners.C,
     `CStyleTest.HeaderOwners.Types,
     `CStyleTest.Headers,
     `CStyleTest.Heap,

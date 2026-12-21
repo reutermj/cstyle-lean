@@ -16,8 +16,10 @@ type C cannot declare, such as a `lean struct`, is an error naming the function 
 
 A type that the header of another API declares is that API's: the header includes the other API's
 header, named by its module (`Net.Socket` is `"Net/Socket.h"`), instead of declaring the type
-again. The other APIs are those whose spec modules the exports' modules import; a type of theirs
-their headers do not declare, such as a model, is declared here.
+again. The other APIs are those whose spec modules the exports' modules import. A type of another
+module that their headers do not declare, such as a model or a type of a module without exports,
+is declared here inside `#ifndef CSTYLE_TYPE_<name>`, as every header declaring it does, so that
+a file including several of them declares it once.
 
 The header also declares, as macros after the types, the constants (`const nh_status NH_OK = 0;`)
 whose type is one it declares, from the modules of its exports and of those types, by value: a
@@ -116,6 +118,13 @@ meta def importsOf (env : Environment) (ms : Array Name) : NameSet := Id.run do
       todo := todo ++ direct m
   return seen
 
+/-- The declaration `decl` of the type `n`, made only once in a file however often it appears: in
+`#ifndef CSTYLE_TYPE_n`. -/
+meta def typeGuarded (n : Name) (decl : String) : String :=
+  let guard := "CSTYLE_TYPE_" ++ String.map (fun c => if c.isAlphanum then c else '_')
+    (n.toString (escape := false))
+  s!"#ifndef {guard}\n#define {guard}\n{decl}\n#endif"
+
 mutual
 /-- Declares the type `n`, which `user` uses, after the types it uses. -/
 meta partial def declareType (user n : Name) : StateT HeaderState TermElabM Unit := do
@@ -143,7 +152,12 @@ meta partial def declareType (user n : Name) : StateT HeaderState TermElabM Unit
       return
   if let some decl := stringDecl? env (n ++ `cTypeDecl) then
     for u in usesOf env (n ++ `cTypeUses) do declareType n u
-    modify fun s => { s with decls := s.decls.push (n, decl.trimAscii.toString),
+    let decl := decl.trimAscii.toString
+    -- A type of another module that no included header declares, such as a model or a type of a
+    -- module without exports, may be declared by other headers too, which one file can include
+    -- together: each declaration is guarded, by the type's name, so that the first one counts.
+    let decl := if !own.isEmpty && !own.contains home then typeGuarded n decl else decl
+    modify fun s => { s with decls := s.decls.push (n, decl),
                              layouts := s.layouts || (getLayout? env n).isSome }
     return
   -- `struct Tag`, declared with the typedef `Name`, is `Name` (or the other way round): the
@@ -156,7 +170,9 @@ meta partial def declareType (user n : Name) : StateT HeaderState TermElabM Unit
 
 /-- The APIs whose headers a header of the modules `own` may include: the modules with exports
 that `own` imports, imported ones first, each with the types its header declares itself rather
-than including from another. A module whose header cannot be made declares none. -/
+than including from another. A module whose header cannot be made, for whatever error, declares
+none: the header then declares those types itself, guarded as any type of another module is
+(`typeGuarded`), so that a declaration in another header the same file includes does not clash. -/
 meta partial def apiOwners (own : Array Name) : TermElabM (Array (Name × NameSet)) := do
   let env ← getEnv
   let imported := importsOf env own

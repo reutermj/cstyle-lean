@@ -728,6 +728,27 @@ cstyle_api(
     deps = [":ticket_api"],
 )
 
+# Two APIs that both declare `ho_point`, of a module without exports, in their headers, and a
+# third whose header includes both: its header test compiles the two declarations in one file.
+cstyle_api(
+    name = "header_owners_a_api",
+    spec = "HeaderOwners/A.lean",
+)
+
+cstyle_api(
+    name = "header_owners_b_api",
+    spec = "HeaderOwners/B.lean",
+)
+
+cstyle_api(
+    name = "header_owners_c_api",
+    spec = "HeaderOwners/C.lean",
+    deps = [
+        ":header_owners_a_api",
+        ":header_owners_b_api",
+    ],
+)
+
 lean_module(
     name = "PrintedText",
     src = "PrintedText.lean",
@@ -1052,6 +1073,31 @@ lean_module(
     module = "CStyleTest.HeaderOwners.Types",
     public_deps = [
         "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "HeaderOwners/B",
+    src = "HeaderOwners/B.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.HeaderOwners.B",
+    public_deps = [
+        ":HeaderOwners/Types",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "HeaderOwners/C",
+    src = "HeaderOwners/C.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.HeaderOwners.C",
+    public_deps = [
+        ":HeaderOwners/A",
+        ":HeaderOwners/B",
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],

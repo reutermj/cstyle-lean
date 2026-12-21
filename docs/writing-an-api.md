@@ -372,9 +372,12 @@ of its own.
 The header is included by the path of the spec module, `Net.Claim` as `"Net/Claim.h"`. It holds
 the exports' prototypes, without their model parameters, the types in their signatures (typedefs,
 incomplete structs for handles, structs passed by value or pointer) and the constants of those
-types: never a model, and never a spec's body. A type declared in another API's spec is that API's:
-the header includes the other API's header instead of declaring it again, and `deps` lists the
-other API's `cstyle_api`, so that the include graph, the import graph and the Bazel graph agree.
+types: never a model, and never a spec's body. A type that another API's header declares is that
+API's: the header includes the other API's header instead of declaring it again, and `deps` lists
+the other API's `cstyle_api`, so that the include graph, the import graph and the Bazel graph
+agree. A type of another module that no such header declares, such as another API's model or a
+type of a module without exports, is declared in every header that uses it, inside
+`#ifndef CSTYLE_TYPE_<name>`, so that a file including several of them declares it once.
 
 The C file holds the implementations (`implements`) and everything they reach: the functions they
 call, as `static` wherever they are declared, a spec helper among them, the static variables, and

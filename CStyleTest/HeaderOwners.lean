@@ -10,7 +10,8 @@ declares, wherever they are declared, and no other. -/
 open CStyle.Ext.Api
 
 -- `ho_point` and `ho_status` are in `CStyleTest/HeaderOwners/A.h`, though `ho_point` is not of
--- that API's module; `ho_model` is of it but not in its header, so this header declares it.
+-- that API's module; `ho_model` is of it but not in its header, so this header declares it, guarded
+-- as other headers declaring it are.
 export ho_status ho_reset(const ho_model *m, ho_point *p) {
   p->x = (int32_t)m->n;
   return HO_OK;
@@ -37,11 +38,14 @@ _Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
 #error "CStyle structs have the System V layout of little-endian targets"
 #endif
 
+#ifndef CSTYLE_TYPE_ho_model
+#define CSTYLE_TYPE_ho_model
 typedef struct ho_model {
   uint32_t n;
 } ho_model;
 
 _Static_assert(sizeof(struct ho_model) == 4, "struct ho_model: size differs from Lean's layout");
+#endif
 
 ho_status ho_reset(const ho_model *m, ho_point *p);
 "#
@@ -78,3 +82,10 @@ ho_status ho_check(int32_t x)
 	return q.x - x;
 }
 "#
+
+-- A header guards a type of another module, here a module without exports, which other headers
+-- may declare too (CStyleTest/HeaderOwners/B.lean, compiled with A's in `header_owners_c_api`),
+-- and not a type of its own module.
+#guard (c_header% CStyleTest.HeaderOwners.A).contains "#ifndef CSTYLE_TYPE_ho_point\n\
+  #define CSTYLE_TYPE_ho_point\ntypedef struct ho_point {"
+#guard !(c_header% CStyleTest.HeaderOwners.A).contains "CSTYLE_TYPE_ho_status"
