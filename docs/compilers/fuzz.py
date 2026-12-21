@@ -9,10 +9,12 @@ literal alone, or calling a function that writes through the pointers it is pass
 elements and members, while its other arguments read the same variables, or a call of it as an
 argument of another, also on the right of `&&` or `||`, in a `for`'s step, in the condition of a
 `for` or `do`-`while` and in the value a `switch` tests) and returning its result and every variable
-after, or storing values of one type to another in each place C stores one, as a C file and a Lean
-file; compiles the C with GCC (-fwrapv, so signed overflow wraps as in the core) and elaborates the
-Lean with `lake env lean`; and compares each function's results on four inputs. A function the core
-rejects is counted, not compared: rejecting is allowed, a different answer is not.
+after, or storing values of one type to another in each place C stores one, as a C file and Lean
+files of 100 functions each; compiles the C with GCC (-fwrapv, so signed overflow wraps as in the
+core) and elaborates the Lean with `lake env lean`; and compares each function's results on four
+inputs. A function the core rejects is counted, not compared: rejecting is allowed, a different
+answer is not. A function with no result, as when Lean stops early, fails the run as a difference
+does.
 
 With --printed, also prints each function the core accepts as C (`c_source%`), compiles that with
 GCC and UBSan and, when `clang` is on PATH, with Clang at -O1, and compares the results of each with
@@ -56,6 +58,9 @@ FAMILIES = [
 FIELDS = [('a', 'uint32_t', 3), ('b', 'uint64_t', 5), ('c', 'int32_t', 4), ('d', 'uint8_t', 2),
           ('e', 'uint16_t', 12)]
 BITS_STRUCT = 'struct BF { ' + ' '.join(f'{t} {m} : {w};' for m, t, w in FIELDS) + ' };\n'
+LEAN_HEAD = 'module\npublic import CStyle\nmeta import CStyle\nset_option linter.all false\n' + BITS_STRUCT
+# Functions per Lean file: one file of 800 grew past 6 GB as Lean elaborated it.
+CHUNK = 100
 FLOAT_LITS = ['0.5', '2.5', '1.0', '0.25', '3.0', '0.1', '0.5f', '1.5f']
 FLOAT_ARGS = ['0.5', '-3.25', '100.0', '0.1', '7.0', '-0.0', '1e10', '2.5']
 
@@ -598,21 +603,46 @@ def results(exe):
   return {int(m[1]): m[2].split() for m in re.finditer(r'^R (\d+)(.*)$', out, re.M)}
 
 
-def printed_results(fs, accepted, lean, out, seed):
+def elaborate(path, parts):
+  """Writes `parts`, pairs of a function's number (or None) and Lean text, to `path` as one file
+  and elaborates it: Lean's output, and the first error in each numbered part."""
+  text, line_of = '', {}
+  for i, part in parts:
+    first = text.count('\n') + 1
+    text += part
+    if i is not None:
+      for line in range(first, text.count('\n') + 1):
+        line_of[line] = i
+  open(path, 'w').write(text)
+  # Lean stops after `maxErrors` errors, 100 by default; `set_option` in the file does not lift it.
+  r = subprocess.run(['lake', 'env', 'lean', '-DmaxErrors=1000000', path], capture_output=True,
+                     text=True)
+  # 1 is for errors in the file. Otherwise the functions after where it stopped would have no result.
+  if r.returncode not in (0, 1):
+    sys.exit(f'lean exited with {r.returncode} on {path}\n' + (r.stderr or r.stdout)[-2000:])
+  errors = {}
+  for m in re.finditer(r'^\S*\.lean:(\d+):\d+: error\S*: (.*)$', r.stdout, re.M):
+    if int(m[1]) in line_of:
+      errors.setdefault(line_of[int(m[1])], m[2])
+  return r.stdout, errors
+
+
+def chunks(xs):
+  return [xs[k:k + CHUNK] for k in range(0, len(xs), CHUNK)]
+
+
+def printed_results(fs, accepted, decls, out, seed):
   """The results of the functions `accepted`, printed as C and compiled, and why the printer
   rejected the others."""
-  lean += 'open CStyle.Ext.Api\n'
-  line_of = {}
-  for i in accepted:
-    line_of[lean.count('\n') + 1] = i
-    lean += f'#eval IO.println ("<<<{i}\\n" ++ c_source% [{fs[i][1]}] ++ ">>>")\n'
-  lpath = os.path.join(out, f'printed{seed}.lean')
-  open(lpath, 'w').write(lean)
-  o = subprocess.run(['lake', 'env', 'lean', '-DmaxErrors=1000000', lpath], capture_output=True,
-                     text=True).stdout
+  o, rejected = '', {}
+  for k, chunk in enumerate(chunks(accepted)):
+    o_k, rejected_k = elaborate(
+        os.path.join(out, f'printed{seed}_{k}.lean'),
+        [(None, LEAN_HEAD)] + [(None, decls[i]) for i in chunk] + [(None, 'open CStyle.Ext.Api\n')] +
+        [(i, f'#eval IO.println ("<<<{i}\\n" ++ c_source% [{fs[i][1]}] ++ ">>>")\n') for i in chunk])
+    o += o_k
+    rejected |= rejected_k
   texts = {int(m[1]): m[2] for m in re.finditer(r'<<<(\d+)\n(.*?)>>>', o, re.S)}
-  rejected = {line_of[int(m[1])]: m[2] for m in re.finditer(r'^\S*\.lean:(\d+):\d+: error\S*: (.*)$', o, re.M)
-              if int(m[1]) in line_of}
   paths = []
   for i, text in texts.items():
     paths.append(os.path.join(out, f'printed{seed}_{i}.c'))
@@ -663,19 +693,13 @@ def main():
   c = ('#define _POSIX_C_SOURCE 200809L\n'
        '#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
        '#include <string.h>\n' + BITS_STRUCT)
-  lean = 'module\npublic import CStyle\nmeta import CStyle\nset_option linter.all false\n' + BITS_STRUCT
-  line_of = {}
+  decls = []
   for rt, name, params, body, _, _, helpers in fs:
-    sig = helpers + f'{rt} {name}({", ".join(f"{t} {v}" for t, v in params)}) {{ {body} }}\n'
-    c += sig
-    first = lean.count('\n') + 1
-    lean += sig
-    # An error in a helper rejects the function too.
-    for line in range(first, lean.count('\n') + 1):
-      line_of[line] = int(name[1:])
+    decls.append(helpers + f'{rt} {name}({", ".join(f"{t} {v}" for t, v in params)}) {{ {body} }}\n')
+    c += decls[-1]
   # What C leaves undefined in these could crash GCC's build: they are not run there.
   c += c_main([None if f[5] in CORE_ONLY else f for f in fs])
-  decls = lean
+  evals = []
   for i, (rt, name, params, _, argss, _, _) in enumerate(fs):
     calls = []
     for a in argss:
@@ -685,41 +709,42 @@ def main():
       call = f'({head} {" ".join(lean_arg(t, v) for (t, _), v in zip(params, a))})'
       calls.append(f'(if {call} then "1" else "0")' if rt == 'bool' else
                    f'toString {call}.toBits' if rt == 'double' else f'toString {call}')
-    lean += f'#eval "R {i} " ++ " ".intercalate [{", ".join(calls)}]\n'
+    evals.append(f'#eval "R {i} " ++ " ".intercalate [{", ".join(calls)}]\n')
 
-  cpath, lpath, exe = (os.path.join(out, f'fuzz{args.seed}{x}') for x in ('.c', '.lean', ''))
+  cpath, exe = (os.path.join(out, f'fuzz{args.seed}{x}') for x in ('.c', ''))
   open(cpath, 'w').write(c)
-  open(lpath, 'w').write(lean)
   r = subprocess.run(['gcc', '-std=c2x', '-w', '-O0', '-fwrapv', cpath, '-o', exe],
                      capture_output=True, text=True)
   if r.returncode:
     sys.exit(r.stderr[:2000])
   gcc = results(exe)
-  o = subprocess.run(['lake', 'env', 'lean', '-DmaxErrors=1000000', lpath], capture_output=True,
-                     text=True).stdout
-  rejected = {}
-  for m in re.finditer(r'^\S*\.lean:(\d+):\d+: error\S*: (.*)$', o, re.M):
-    if int(m[1]) in line_of:
-      rejected.setdefault(line_of[int(m[1])], m[2])
+  o, rejected = '', {}
+  for k, chunk in enumerate(chunks(range(len(fs)))):
+    # An error in a helper rejects the function too.
+    o_k, rejected_k = elaborate(os.path.join(out, f'fuzz{args.seed}_{k}.lean'),
+                                [(None, LEAN_HEAD)] + [(i, decls[i]) for i in chunk] +
+                                [(None, evals[i]) for i in chunk])
+    o += o_k
+    rejected |= rejected_k
   core = {int(m[1]): m[2].split() for m in re.finditer(r'"R (\d+)((?: [^ "]+)*)"', o)}
   if not core:
     sys.exit('no results from Lean; does `lake build` pass?\n' + o[:2000])
 
-  same = differ = 0
+  same = differ = missing = 0
   for i, f in enumerate(fs):
     if i in rejected or (f[5] in CORE_ONLY and i in core):
       continue
     if i not in core:
       print('NO RESULT', f[:4])
-      differ += 1
+      missing += 1
     elif core[i] != gcc[i]:
       differ += 1
       print('DIFF', f[6] + f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}',
             f[4], 'gcc', gcc[i], 'core', core[i])
     else:
       same += 1
-  print(f'seed {args.seed}: {same} same, {differ} differ, {len(rejected)} rejected, '
-        f'{sum(f[5] in CORE_ONLY and i in core for i, f in enumerate(fs))} not compared with GCC')
+  print(f'seed {args.seed}: {same} same, {differ} differ, {missing} without a result, '
+        f'{len(rejected)} rejected, {sum(f[5] in CORE_ONLY and i in core for i, f in enumerate(fs))} not compared with GCC')
   kinds = collections.Counter(f[5] for f in fs)
   kept = collections.Counter(f[5] for i, f in enumerate(fs) if i not in rejected)
   print('  compared by kind: ' + ', '.join(f'{k} {kept[k]}/{kinds[k]}' for k in sorted(kinds)))
@@ -727,8 +752,12 @@ def main():
   for reason, n in reasons.most_common(6):
     print(f'  {n:5} {reason}')
   if args.printed:
-    printed, refused, texts = printed_results(fs, [i for i in range(len(fs)) if i in core and i not in rejected],
-                                              decls, out, args.seed)
+    accepted = [i for i in range(len(fs)) if i in core and i not in rejected]
+    printed, refused, texts = printed_results(fs, accepted, decls, out, args.seed)
+    lost = sorted(set(accepted) - texts - set(refused))
+    for i in lost:
+      print('NO PRINTED RESULT', fs[i][:4])
+    missing += len(lost)
     wrong = 0
     for i in sorted(texts):
       differs = {cc: r.get(i) for cc, r in printed.items() if r.get(i) != core[i]}
@@ -738,14 +767,14 @@ def main():
         print('PRINTED DIFF', f[6] + f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}',
               f[4], 'core', core[i], *(x for cc, r in differs.items() for x in (cc, r)))
     print(f'  printed as C, compiled by {" and ".join(printed)}: {len(texts) - wrong} same, {wrong} differ, '
-          f'{len(refused)} rejected')
+          f'{len(refused)} rejected, {len(lost)} without a result')
     printed_kinds = collections.Counter(fs[i][5] for i in texts)
     print('  printed by kind: ' +
           ', '.join(f'{k} {printed_kinds[k]}/{kept[k]}' for k in sorted(kinds)))
     for reason, n in collections.Counter(re.sub(r'`[^`]*`', '_', e)[:100] for e in refused.values()).most_common(6):
       print(f'  {n:5} {reason}')
     differ += wrong
-  sys.exit(1 if differ else 0)
+  sys.exit(1 if differ or missing else 0)
 
 
 if __name__ == '__main__':
