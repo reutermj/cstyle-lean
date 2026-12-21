@@ -96,10 +96,10 @@ where
     let setFields ← (idx.zip fields).mapM fun (j, f) => `(if $i = $j then $v else $st.$f:ident)
     let struct ← if unboxed then
         `(/-- A struct's storage of $(Lean.quote (toString k)) words. -/
-          @[unboxed_struct] structure $name where $[$fields:ident : UInt64 := 0]* deriving DecidableEq)
+          @[unboxed_struct] structure $name where $[$fields:ident : UInt64 := 0]* deriving DecidableEq, Inhabited)
       else
         `(/-- A struct's storage of $(Lean.quote (toString k)) words. -/
-          structure $name where $[$fields:ident : UInt64 := 0]* deriving DecidableEq)
+          structure $name where $[$fields:ident : UInt64 := 0]* deriving DecidableEq, Inhabited)
     let instCmd ← `(instance : Words $name where
         size := $n
         zero := {}

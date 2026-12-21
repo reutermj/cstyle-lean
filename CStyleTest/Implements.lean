@@ -175,6 +175,106 @@ uint32_t free_of<nh_host *host>(int32_t fd) {
 
 example : (free_of one_core 0 0).1 = 1 := by decide
 
+/-! Structs with C's layout cross as copies of their bytes, however Lean holds them: a point in a
+`uint64_t`, registers with an array member in words, a page in a `ByteArray`, and a view, of whole
+members, as a structure of them. Each is passed by value and through a pointer, read and written,
+and returned. -/
+
+typedef struct { int32_t x; int32_t y; } nh_pt;
+typedef struct { uint32_t r[3]; bool dirty; } nh_regs;
+typedef struct { uint8_t data[300]; } nh_page;
+typedef struct { nh_pt at; uint64_t base; bool ro; } nh_view;
+
+-- The model of the platform these calls make: how many it has made.
+typedef struct { uint32_t calls; } nh_bus;
+
+extern nh_pt nh_drv_add<nh_bus *bus>(nh_pt a, nh_pt *b) {
+  bus->calls += 1;
+  b->x += a.x;
+  b->y += a.y;
+  nh_pt r = {.x = a.y, .y = a.x};
+  return r;
+}
+
+export nh_pt nh_add<nh_bus *bus>(nh_pt a, nh_pt *b) {
+  nh_pt r = nh_drv_add<bus>(a, b);
+  r.y += 1;
+  return r;
+}
+
+implements nh_pt nh_add(nh_pt a, nh_pt *b) {
+  nh_pt r = nh_drv_add(a, b);
+  r.y += 1;
+  return r;
+}
+
+extern nh_regs nh_drv_bump<nh_bus *bus>(nh_regs a, nh_regs *b) {
+  bus->calls += 1;
+  b->r[2] += a.r[0];
+  b->dirty = true;
+  a.r[1] += 1;
+  return a;
+}
+
+export nh_regs nh_bump<nh_bus *bus>(nh_regs a, nh_regs *b) {
+  nh_regs r = nh_drv_bump<bus>(a, b);
+  r.r[0] = 9;
+  return r;
+}
+
+implements nh_regs nh_bump(nh_regs a, nh_regs *b) {
+  nh_regs r = nh_drv_bump(a, b);
+  r.r[0] = 9;
+  return r;
+}
+
+extern nh_page nh_drv_fill<nh_bus *bus>(nh_page a, uint8_t v, nh_page *b) {
+  bus->calls += 1;
+  b->data[299] = a.data[0] + v;
+  a.data[150] = v;
+  return a;
+}
+
+export nh_page nh_fill<nh_bus *bus>(nh_page a, uint8_t v, nh_page *b) {
+  return nh_drv_fill<bus>(a, v, b);
+}
+
+implements nh_page nh_fill(nh_page a, uint8_t v, nh_page *b) {
+  return nh_drv_fill(a, v, b);
+}
+
+extern nh_view nh_drv_shift<nh_bus *bus>(nh_view a, nh_view *b) {
+  bus->calls += 1;
+  b->at.x += a.at.x;
+  b->base = a.base + 1;
+  a.ro = true;
+  return a;
+}
+
+export nh_view nh_shift<nh_bus *bus>(nh_view a, nh_view *b) {
+  nh_view r = nh_drv_shift<bus>(a, b);
+  r.base += 1;
+  return r;
+}
+
+implements nh_view nh_shift(nh_view a, nh_view *b) {
+  nh_view r = nh_drv_shift(a, b);
+  r.base += 1;
+  return r;
+}
+
+-- In Lean the structs are values of their Lean types, and the platform call is its model.
+example : nh_bus → nh_pt → nh_pt → nh_pt × nh_bus × nh_pt := nh_add.impl
+example : nh_bus → nh_view → nh_view → nh_view × nh_bus × nh_view := nh_shift.impl
+
+nh_pt pt(int32_t x, int32_t y) {
+  nh_pt p = {.x = x, .y = y};
+  return p;
+}
+
+example : let (r, bus, b) := nh_add.impl default (pt 1 2) (pt 10 20)
+    r = pt 2 2 ∧ bus.calls = 1 ∧ b = pt 11 22 := by decide
+
 /-! Errors -/
 
 uint32_t helper(void) {
@@ -231,10 +331,28 @@ export uint32_t nh_sum<nh_host *host>(uint32_t xs[], uint32_t n) {
 
 #guard nh_sum.cExport == "uint32_t nh_sum(uint32_t xs[], uint32_t n);"
 
-/-- error: `uint32_t xs[]` cannot cross between C and Lean: only scalars, handles and pointers to them can, a pointer only to be read and written through -/
+/-- error: `uint32_t xs[]` cannot cross between C and Lean: only scalars, handles, structs with C's layout and pointers to them can, a pointer only to be read and written through -/
 #guard_msgs in
 implements uint32_t nh_sum(uint32_t xs[], uint32_t n) {
   return xs[0] + n;
+}
+
+section
+open CStyle.Ext.Lean
+lean struct nh_log {
+  uint32_t lines[];
+};
+end
+
+-- A struct without C's layout does not cross.
+export uint32_t nh_log_size<nh_bus *bus>(struct nh_log log) {
+  return bus->calls + log.lines[0];
+}
+
+/-- error: `struct nh_log log` cannot cross between C and Lean: only scalars, handles, structs with C's layout and pointers to them can, a pointer only to be read and written through -/
+#guard_msgs in
+implements uint32_t nh_log_size(struct nh_log log) {
+  return 0;
 }
 
 -- A spec function, with model parameters, passes the model, as before.

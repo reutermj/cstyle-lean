@@ -682,10 +682,13 @@ module first, as for any Lean code called from C (a Lean program does so itself)
 hidden model parameters `default`: they exist for proofs only, and the real driver leaves them as
 they are. Calls are not synchronized, as C's static variables are not.
 
-Only what C and Lean represent alike crosses between them: scalars, handles, pointers to them that
-the function reads or writes through (`uint32_t *slot`, `nh_core **out`), and results of scalars
-and handles. Anything else is an error, for an export with an implementation and for an `extern`
-it calls. Not supported yet: an implementation or helper among functions calling each other
+Only what C and Lean both represent crosses between them: scalars, handles, structs with C's
+layout, pointers to them that the function reads or writes through (`uint32_t *slot`,
+`nh_core **out`, `nh_pt *b`), and results of scalars, handles and structs. A struct crosses as a
+copy of its bytes, which Lean reads back with padding cleared and members made canonical, whether
+Lean holds it as its bytes or as a structure of its members; a compiler that unboxes structs is
+not supported yet. Anything else is an error, for an export with an implementation and for an
+`extern` it calls. Not supported yet: an implementation or helper among functions calling each other
 through prototypes; a helper calling an export's implementation.
 
 For C that cannot link Lean's runtime, such as a kernel module, `c_source%` and `cstyle_api`'s

@@ -25,8 +25,9 @@ would call it; a call of `f` itself is `f.impl`.
 C calls the implementation through `f`, a C function generated with the export's prototype
 (`f.impl.cGlue`, collected by `c_glue%`). It keeps the static variables between calls, each in an
 `IO.Ref` the module initializes to the variable's initial value, and passes and writes back the
-arguments. Only what C and Lean represent alike crosses: scalars, handles (pointers to incomplete
-structs), and pointers to them for the function to write through.
+arguments. Only what C and Lean both represent crosses: scalars, handles (pointers to incomplete
+structs), structs with C's layout, as copies of their bytes, and pointers to them for the function
+to write through.
 -/
 
 public section
@@ -67,50 +68,78 @@ meta def paramName (p : Syntax) : Name := if p[3].getNumArgs == 0 then .anonymou
 
 /-! ### Crossing between C and Lean -/
 
-/-- A scalar type as C and as Lean's compiled code have it, and how Lean boxes it. -/
+/-- A type as C and as Lean's compiled code have it, and how Lean boxes it: a scalar, a handle, or
+a struct with C's layout. -/
 structure CScalar where
   /-- The C type, `int32_t`. -/
   c : String
   /-- The type Lean's compiled code uses for it, `uint32_t`. -/
   abi : String
+  /-- The function boxing it, none for an object. -/
   box : String
   unbox : String
+  /-- A struct with C's layout: its name and `sizeof`. -/
+  struct? : Option (Name × Nat) := none
 
 /-- The scalar the Lean type `t` is, if it is one. -/
 meta def scalarOf? (t : Expr) : MetaM (Option CScalar) := do
   let t ← Meta.whnfR t
-  let small (c abi : String) : CScalar := ⟨c, abi, "lean_box", "lean_unbox"⟩
+  let small (c abi : String) : CScalar := ⟨c, abi, "lean_box", "lean_unbox", none⟩
   return match t.constName? with
   | some ``UInt8 => small "uint8_t" "uint8_t"
   | some ``UInt16 => small "uint16_t" "uint16_t"
-  | some ``UInt32 => some ⟨"uint32_t", "uint32_t", "lean_box_uint32", "lean_unbox_uint32"⟩
-  | some ``UInt64 => some ⟨"uint64_t", "uint64_t", "lean_box_uint64", "lean_unbox_uint64"⟩
+  | some ``UInt32 => some ⟨"uint32_t", "uint32_t", "lean_box_uint32", "lean_unbox_uint32", none⟩
+  | some ``UInt64 => some ⟨"uint64_t", "uint64_t", "lean_box_uint64", "lean_unbox_uint64", none⟩
   | some ``Int8 => small "int8_t" "uint8_t"
   | some ``Int16 => small "int16_t" "uint16_t"
-  | some ``Int32 => some ⟨"int32_t", "uint32_t", "lean_box_uint32", "lean_unbox_uint32"⟩
-  | some ``Int64 => some ⟨"int64_t", "uint64_t", "lean_box_uint64", "lean_unbox_uint64"⟩
+  | some ``Int32 => some ⟨"int32_t", "uint32_t", "lean_box_uint32", "lean_unbox_uint32", none⟩
+  | some ``Int64 => some ⟨"int64_t", "uint64_t", "lean_box_uint64", "lean_unbox_uint64", none⟩
   | some ``Bool => small "bool" "uint8_t"
-  | some ``USize => some ⟨"size_t", "size_t", "lean_box_usize", "lean_unbox_usize"⟩
-  | some ``Float => some ⟨"double", "double", "lean_box_float", "lean_unbox_float"⟩
-  | some ``Float32 => some ⟨"float", "float", "lean_box_float32", "lean_unbox_float32"⟩
+  | some ``USize => some ⟨"size_t", "size_t", "lean_box_usize", "lean_unbox_usize", none⟩
+  | some ``Float => some ⟨"double", "double", "lean_box_float", "lean_unbox_float", none⟩
+  | some ``Float32 => some ⟨"float", "float", "lean_box_float32", "lean_unbox_float32", none⟩
   | _ => none
 
 /-- A handle, `T *` for an incomplete struct `T`, is its identity, a `uintptr_t`. -/
-meta def handleScalar : CScalar := ⟨"void *", "uint64_t", "lean_box_uint64", "lean_unbox_uint64"⟩
+meta def handleScalar : CScalar :=
+  ⟨"void *", "uint64_t", "lean_box_uint64", "lean_unbox_uint64", none⟩
 
 meta def crossesAsHandle (t : Expr) : MetaM Bool := do
   let cls := mkApp (mkConst ``CHandle) t
   return (← Meta.trySynthInstance cls) matches .some _
 
+/-- The struct with C's layout the Lean type `t` is, if it is one. It crosses as its raw storage
+(see `CStyle.Struct`): its bytes in a `uint8_t`..`uint64_t` up to 8 bytes, in a constructor object
+of words up to `8 * maxWords`, and in a `ByteArray` past that, whether Lean holds the struct as that
+storage or as a structure of its members. C copies the struct's bytes into and out of the storage;
+Lean converts it with the struct's `CCast`s, the one from storage clearing padding and making
+members canonical, so C's padding never reaches Lean. -/
+meta def structOf? (ref : Syntax) (t : Expr) : TermElabM (Option CScalar) := do
+  let env ← getEnv
+  let some n := (← Meta.whnfR t).constName? | return none
+  let some target := layoutTarget? env n | return none
+  let some l := getLayout? env target | return none
+  -- An unboxing compiler keeps words and structures of members as values, whose ABI this does
+  -- not follow.
+  if isAttribute env `unboxed_struct && (l.isTyped || 8 < l.size) then
+    throwErrorAt ref "`{l.cType}` cannot cross between C and Lean under a compiler that unboxes \
+      structs"
+  let abi := if l.size ≤ 8 then s!"uint{capacityOf l.size}_t" else "lean_object *"
+  let (box, unbox) := if l.size ≤ 2 then ("lean_box", "lean_unbox")
+    else if l.size ≤ 4 then ("lean_box_uint32", "lean_unbox_uint32")
+    else if l.size ≤ 8 then ("lean_box_uint64", "lean_unbox_uint64")
+    else ("", "")
+  return some ⟨l.cType, abi, box, unbox, some (target, l.size)⟩
+
 /-- How a C parameter crosses into Lean. -/
 inductive Crossing where
-  /-- `T x`, a scalar, or `T *x` for a handle `T *`: passed as it is. -/
+  /-- `T x`, a scalar or struct, or `T *x` for a handle `T *`: passed as it is. -/
   | value (s : CScalar)
   /-- `T *x`, written through when the function changes `*x`: Lean takes `*x` and returns its
   new value. A handle's is `T **x`. -/
   | through (s : CScalar)
 
-meta instance : Inhabited Crossing := ⟨.value ⟨"", "", "", ""⟩⟩
+meta instance : Inhabited Crossing := ⟨.value ⟨"", "", "", "", none⟩⟩
 
 meta def Crossing.scalar : Crossing → CScalar
   | .value s | .through s => s
@@ -126,20 +155,56 @@ meta def cParamList (ps : Array String) : String :=
 /-- C's declaration of `x`, a value of `s`. -/
 meta def CScalar.decl (s : CScalar) (x : String) : String := cVarDecl s.c x
 
-/-- `e`, a C value of `s`, as Lean's compiled code has it. -/
-meta def CScalar.toAbi (s : CScalar) (e : String) : String :=
-  if s.c.endsWith "*" then s!"({s.abi})(uintptr_t){e}" else s!"({s.abi}){e}"
+/-- Whether Lean's compiled code has a value of `s` as an object. -/
+meta def CScalar.isObject (s : CScalar) : Bool := s.box.isEmpty
 
-/-- `e`, a value of `s` as Lean's compiled code has it, as C's. -/
+/-- `e`, a value of `s` as Lean's compiled code has it, boxed. -/
+meta def CScalar.boxed (s : CScalar) (e : String) : String :=
+  if s.isObject then e else s!"{s.box}({e})"
+
+/-- `e`, a boxed value of `s`, as Lean's compiled code has it. -/
+meta def CScalar.unboxed (s : CScalar) (e : String) : String :=
+  if s.isObject then e else s!"{s.unbox}({e})"
+
+/-- Where the bytes of the object `e`, a struct's raw storage of `size` bytes, are. -/
+meta def storageBytes (size : Nat) (e : String) : String :=
+  if size ≤ 8 * maxWords then s!"lean_ctor_scalar_cptr({e})" else s!"lean_sarray_cptr({e})"
+
+/-- `e`, a C value of `s`, as Lean's compiled code has it: a struct's raw storage, new. -/
+meta def CScalar.toAbi (s : CScalar) (e : String) : String :=
+  match s.struct? with
+  | some (_, size) =>
+    let copy (dst : String) := s!"__builtin_memcpy({dst}, &cstyle_s, sizeof cstyle_s); "
+    let start := s!"(\{ {s.decl "cstyle_s"} = {e}; "
+    if size ≤ 8 then
+      start ++ s!"{s.abi} cstyle_w = 0; " ++ copy "&cstyle_w" ++ "cstyle_w; })"
+    else
+      -- Words past the struct's last byte are zero, as in storage Lean makes.
+      let alloc := if size ≤ 8 * maxWords then
+          let n := 8 * ((size + 7) / 8)
+          s!"lean_object *cstyle_o = lean_alloc_ctor(0, 0, {n}); \
+            __builtin_memset(lean_ctor_scalar_cptr(cstyle_o), 0, {n}); "
+        else s!"lean_object *cstyle_o = lean_alloc_sarray(1, {size}, {size}); "
+      start ++ alloc ++ copy (storageBytes size "cstyle_o") ++ "cstyle_o; })"
+  | none => if s.c.endsWith "*" then s!"({s.abi})(uintptr_t){e}" else s!"({s.abi}){e}"
+
+/-- `e`, a value of `s` as Lean's compiled code has it, as C's. A struct's storage is read, not
+consumed. -/
 meta def CScalar.ofAbi (s : CScalar) (e : String) : String :=
-  if s.c.endsWith "*" then s!"({s.c})(uintptr_t){e}" else s!"({s.c}){e}"
+  match s.struct? with
+  | some (_, size) =>
+    let copy (src : String) := s!"{s.decl "cstyle_s"}; \
+      __builtin_memcpy(&cstyle_s, {src}, sizeof cstyle_s); cstyle_s; })"
+    if size ≤ 8 then s!"(\{ {s.abi} cstyle_w = {e}; " ++ copy "&cstyle_w"
+    else s!"(\{ " ++ copy (storageBytes size e)
+  | none => if s.c.endsWith "*" then s!"({s.c})(uintptr_t){e}" else s!"({s.c}){e}"
 
 /-- How the parameter `p`, whose Lean type is `t`, crosses between C and Lean. -/
 meta def crossingOf (p : Syntax) (t : Expr) : TermElabM Crossing := do
   let stars := p[2].getNumArgs
   let fail {α} : TermElabM α := throwErrorAt p "`{cParamText p}` cannot cross between C and \
-    Lean: only scalars, handles and pointers to them can, a pointer only to be read and written \
-    through"
+    Lean: only scalars, handles, structs with C's layout and pointers to them can, a pointer only \
+    to be read and written through"
   if p[3].getNumArgs > 0 && p[3][1].getNumArgs > 0 then fail
   if let some s ← scalarOf? t then
     if stars == 0 then return .value s
@@ -147,6 +212,9 @@ meta def crossingOf (p : Syntax) (t : Expr) : TermElabM Crossing := do
   if ← crossesAsHandle t then
     if stars == 1 then return .value handleScalar
     if stars == 2 then return .through handleScalar
+  if let some s ← structOf? p t then
+    if stars == 0 then return .value s
+    if stars == 1 then return .through s
   fail
 
 /-- How a function's result crosses: `none` for `void`. -/
@@ -154,13 +222,38 @@ meta def resultOf (ref : Syntax) (t : Expr) : TermElabM (Option CScalar) := do
   if (← Meta.whnfR t).isConstOf ``Unit || (← Meta.whnfR t).isConstOf ``PUnit then return none
   if let some s ← scalarOf? t then return some s
   if ← crossesAsHandle t then return some handleScalar
-  throwErrorAt ref "the result cannot cross between C and Lean: only scalars and handles can"
+  if let some s ← structOf? ref t then return some s
+  throwErrorAt ref "the result cannot cross between C and Lean: only scalars, handles and structs \
+    with C's layout can"
 
 /-- The Lean type `t` as a term: a constant, as the types that cross are. -/
 meta def crossingType (ref : Syntax) (t : Expr) : TermElabM Term := do
   let t ← instantiateMVars t
   let some n := t.constName? | throwErrorAt ref "cannot name the Lean type `{t}`"
   return mkCIdentFrom ref n
+
+/-- The Lean type Lean's compiled code passes C a value of `s` as, whose Lean type is `t`: a
+struct's raw storage. -/
+meta def abiType (ref : Syntax) (s : Option CScalar) (t : Expr) : TermElabM Term := do
+  match s.bind (·.struct?) with
+  | some (_, size) =>
+    if size ≤ 8 then return mkCIdentFrom ref (.mkSimple s!"UInt{capacityOf size}")
+    if size ≤ 8 * maxWords then return mkCIdentFrom ref (.str `CStyle s!"Words{(size + 7) / 8}")
+    return mkCIdentFrom ref ``ByteArray
+  | none => crossingType ref t
+
+/-- `x`, a Lean value of `s`, as Lean's compiled code passes it to C: a struct as its raw
+storage. -/
+meta def toAbiTerm (ref : Syntax) (s : Option CScalar) (t : Expr) (x : Term) : TermElabM Term := do
+  if (s.bind (·.struct?)).isNone then return x
+  `((CCast.cast $x : $(← abiType ref s t)))
+
+/-- `x`, a value of `s` as Lean's compiled code has it from C, as a Lean value: a struct from its
+raw storage. -/
+meta def ofAbiTerm (ref : Syntax) (s : Option CScalar) (x : Term) : TermElabM Term := do
+  match s.bind (·.struct?) with
+  | some (n, _) => `((CCast.cast $x : $(mkCIdentFrom ref n)))
+  | none => return x
 
 /-- A Lean function `f`'s explicit parameters' types, and its result's type without the
 references it returns. `refs` lists which parameters it returns. -/
@@ -194,15 +287,20 @@ meta def refsOfName (f : Syntax) : CommandElabM (Array Nat) := liftTermElabM (re
 /-- The C statement expression calling the platform's `g`, whose parameters cross as `crossings`
 and result as `result`, with the arguments `#1`, `#2`, ... as Lean's compiled code has them, and
 giving back its result and, after it, what it wrote through each parameter in `outs`, a Lean
-tuple. -/
+tuple. `types` declares the structs that cross. -/
 meta def platformCallC (g : String) (crossings : Array Crossing) (result : Option CScalar)
-    (outs : Array Nat) : String := Id.run do
+    (outs : Array Nat) (types : String := "") : String := Id.run do
   let decls := crossings.map fun c => match c with
     | .value s => s.c
     | .through s => s.decl "*"
   let retC := result.map (·.c) |>.getD "void"
-  -- Declared here: Lean's C for the module has no header declaring it.
-  let mut src := s!"(\{ extern {retC} {g}{cParamList decls}; "
+  -- Declared here: Lean's C for the module has no header declaring it. Structs can be declared
+  -- only in the block, and each block's is a type of its own, so two blocks declaring `g` with
+  -- them would conflict: `g` is declared without its parameters and called through a pointer of
+  -- its type.
+  let (decl, callee) := if types.isEmpty then (s!"extern {retC} {g}{cParamList decls}; ", g)
+    else (s!"{types} extern void {g}(void); ", s!"(({retC} (*){cParamList decls}){g})")
+  let mut src := s!"(\{ {decl}"
   let mut args := #[]
   for (c, k) in crossings.zipIdx do
     match c with
@@ -210,12 +308,12 @@ meta def platformCallC (g : String) (crossings : Array Crossing) (result : Optio
     | .through s =>
       src := src ++ s!"{s.decl s!"cstyle_v{k}"} = {s.ofAbi s!"#{k + 1}"}; "
       args := args.push s!"&cstyle_v{k}"
-  let call := s!"{g}({", ".intercalate args.toList})"
+  let call := s!"{callee}({", ".intercalate args.toList})"
   match result with
   | some s => src := src ++ s!"{s.decl "cstyle_r"} = {call}; "
   | none => src := src ++ s!"{call}; "
   let boxedR := match result with
-    | some s => s!"{s.box}({s.toAbi "cstyle_r"})"
+    | some s => s.boxed (s.toAbi "cstyle_r")
     | none => "lean_box(0)"
   if outs.isEmpty then
     return src ++ (match result with
@@ -223,12 +321,18 @@ meta def platformCallC (g : String) (crossings : Array Crossing) (result : Optio
       | none => "lean_box(0)") ++ "; })"
   let vals := #[boxedR] ++ outs.map fun k =>
     let s := crossings[k]!.scalar
-    s!"{s.box}({s.toAbi s!"cstyle_v{k}"})"
+    s.boxed (s.toAbi s!"cstyle_v{k}")
   src := src ++ s!"lean_object *cstyle_t = {vals.back!}; "
   for v in vals.pop.reverse do
     src := src ++ s!"\{ lean_object *cstyle_p = lean_alloc_ctor(0, 2, 0); \
       lean_ctor_set(cstyle_p, 0, {v}); lean_ctor_set(cstyle_p, 1, cstyle_t); cstyle_t = cstyle_p; } "
   return src ++ "cstyle_t; })"
+
+/-- The C declarations of the structs that cross as `ss`, each after the types it needs. -/
+meta def structDecls (user : Name) (ss : Array CScalar) : TermElabM String := do
+  let (_, st) ← (ss.forM fun (s : CScalar) => do
+    if let some (n, _) := s.struct? then declareType user n).run {}
+  return " ".intercalate (st.decls.toList.map (·.2))
 
 /-- Declares `shim`, the real call of the `extern` `g` that an implementation makes: in Lean `g`
 itself, which proofs read; compiled, `shim.ffi`, C's call of `g`. -/
@@ -250,12 +354,15 @@ meta def platformCall (g : Ident) (shim : Ident) : CommandElabM Unit := do
   -- which the real call leaves as it is, and pointers passed by value.
   let outs := refs.filter fun i => i ≥ m && crossings[i - m]! matches .through _
   let cName := g.getId.eraseMacroScopes.toString (escape := false)
-  let inline := platformCallC cName crossings result (outs.map (· - m))
-  let cTys ← liftTermElabM <| (ps.extract m).mapM (crossingType g)
-  let outTys ← liftTermElabM <| outs.mapM fun i => crossingType g ps[i]!
-  let rTy ← liftTermElabM (crossingType g r)
+  let types ← liftTermElabM <| structDecls gName (crossings.map (·.scalar) ++ result.toArray)
+  let inline := platformCallC cName crossings result (outs.map (· - m)) types
+  let cRs := crossings.map (some ·.scalar)
+  let cTys ← liftTermElabM <| (ps.extract m).zipIdx.mapM fun (t, k) => abiType g cRs[k]! t
+  let outTys ← liftTermElabM <| outs.mapM fun i => abiType g cRs[i - m]! ps[i]!
+  let rTy ← liftTermElabM (abiType g result r)
   let ffiRet ← if outs.isEmpty then pure rTy else `($rTy × $(← liftMacroM (mkProd outTys)))
-  let ffiTy ← cTys.foldrM (fun t acc => `($t → $acc)) ffiRet
+  -- Borrowed: C only reads a struct's storage.
+  let ffiTy ← cTys.foldrM (fun t acc => `((@& $t) → $acc)) ffiRet
   let ffi := mkIdentFrom shim (shim.getId ++ `ffi)
   let impl := mkIdentFrom shim (shim.getId ++ `realImpl)
   let hs := (Array.range m).map fun k => mkIdentFrom g (.mkSimple s!"__h{k}")
@@ -268,13 +375,15 @@ meta def platformCall (g : Ident) (shim : Ident) : CommandElabM Unit := do
   for i in refs do
     if i < m then back := back.push hs[i]!
     else if outs.contains i then
-      back := back.push os[o]!
+      back := back.push (← liftTermElabM (ofAbiTerm g cRs[i - m]! os[o]!))
       o := o + 1
     else back := back.push xs[i - m]!
-  let call ← `($ffi $xs*)
-  let body ← if refs.isEmpty then pure call
-    else if outs.isEmpty then `(($call, $(← mkTuple back)))
-    else `(match $call:term with | ($rv, $os,*) => ($rv, $(← mkTuple back)))
+  let args ← liftTermElabM <| xs.zipIdx.mapM fun (x, k) => toAbiTerm g cRs[k]! ps[m + k]! x
+  let call ← `($ffi $args*)
+  let rv' ← liftTermElabM (ofAbiTerm g result rv)
+  let body ← if refs.isEmpty then liftTermElabM (ofAbiTerm g result call)
+    else if outs.isEmpty then `(($(← liftTermElabM (ofAbiTerm g result call)), $(← mkTuple back)))
+    else `(match $call:term with | ($rv, $os,*) => ($rv', $(← mkTuple back)))
   let gc := mkCIdentFrom g gName
   for cmd in #[
       -- `c` unhygienic: the backend's name.
@@ -341,7 +450,8 @@ meta def entryPoint (f : Ident) (fName : Name) (n : Nat) (cParams : Array Syntax
       let ref := mkIdentFrom f (x ++ `cRef)
       elabCommand (← `(command| private initialize $ref : IO.Ref (type_of% $xId) ← IO.mkRef $xId))
   let xs := (Array.range cParams.size).map fun k => mkIdentFrom f (.mkSimple s!"__x{k}")
-  let tys ← liftTermElabM <| (ps.extract first).mapM (crossingType f)
+  let cRs := crossings.map (some ·.scalar)
+  let tys ← liftTermElabM <| (ps.extract first).zipIdx.mapM fun (t, k) => abiType f cRs[k]! t
   let binders ← (xs.zip tys).mapM fun (x, t) => `(Lean.Parser.Term.bracketedBinderF| ($x : $t))
   let mut args : Array Term := #[]
   for _ in [0:n] do args := args.push (← `((default)))
@@ -350,23 +460,27 @@ meta def entryPoint (f : Ident) (fName : Name) (n : Nat) (cParams : Array Syntax
     -- One the implementation writes is taken out, so that it holds the only reference.
     args := args.push (← if refs.contains (n + i) then `((← ST.Ref.swap $ref default))
       else `((← ST.Ref.get $ref)))
-  args := args ++ xs.map (⟨·.raw⟩)
+  args := args ++ (← liftTermElabM <| xs.zipIdx.mapM fun (x, k) =>
+    ofAbiTerm f cRs[k]! x)
   let outs := refs.filter fun i => i ≥ first && crossings[i - first]! matches .through _
-  let rTy ← liftTermElabM (crossingType f r)
+  let rTy ← liftTermElabM (abiType f result r)
   let outTys := outs.map fun i => tys[i - first]!
   let retTy ← if outs.isEmpty then pure rTy else `($rTy × $(← liftMacroM (mkProd outTys)))
   let call ← `($implId $args*)
   let rv := mkIdentFrom f `__r
   let as := refs.map fun i => mkIdentFrom f (.mkSimple s!"__a{i}")
-  let body ← if refs.isEmpty then `(Lean.Parser.Term.doSeq| return $call) else do
+  let callAbi ← liftTermElabM (toAbiTerm f result r call)
+  let body ← if refs.isEmpty then `(Lean.Parser.Term.doSeq| return $callAbi) else do
     let mut items : Array (TSyntax `doElem) := #[]
     for (i, a) in refs.zip as do
       if i ≥ n && i < first then
         let ref := mkIdentFrom f (statics[i - n]! ++ `cRef)
         items := items.push (← `(doElem| ST.Ref.set $ref $a))
-    let back := outs.map fun i => as[refs.idxOf i]!
-    items := items.push (← if back.isEmpty then `(doElem| return $rv)
-      else `(doElem| return ($rv, $back,*)))
+    let back ← liftTermElabM <| outs.mapM fun i =>
+      toAbiTerm f cRs[i - first]! ps[i]! as[refs.idxOf i]!
+    let rv' ← liftTermElabM (toAbiTerm f result r rv)
+    items := items.push (← if back.isEmpty then `(doElem| return $rv')
+      else `(doElem| return ($rv', $back,*)))
     `(Lean.Parser.Term.doSeq| match $call:term with | ($rv, $as,*) => do $[$items:doElem]*)
   let sym := (implName ++ `cEntry).mangle "cstyle_"
   let entry := mkIdentFrom f (f.getId ++ `impl ++ `cEntry)
@@ -384,15 +498,18 @@ meta def entryPoint (f : Ident) (fName : Name) (n : Nat) (cParams : Array Syntax
   src := src ++ s!"  {cVarDecl abiRet "cstyle_r"} = {sym}({", ".intercalate cargs.toList});\n"
   if outs.isEmpty then
     src := src ++ match result with
-      | some s => s!"  return {s.ofAbi "cstyle_r"};\n"
+      | some s =>
+        if s.isObject then
+          s!"  {s.decl "cstyle_v"} = {s.ofAbi "cstyle_r"};\n  lean_dec(cstyle_r);\n  return cstyle_v;\n"
+        else s!"  return {s.ofAbi "cstyle_r"};\n"
       | none => "  lean_dec(cstyle_r);\n"
   else
     let parts := tupleParts "cstyle_r" (outs.size + 1)
     for (i, part) in outs.zip (parts.extract 1) do
       let s := crossings[i - first]!.scalar
-      src := src ++ s!"  *{names[i - first]!} = {s.ofAbi s!"{s.unbox}({part})"};\n"
+      src := src ++ s!"  *{names[i - first]!} = {s.ofAbi (s.unboxed part)};\n"
     if let some s := result then
-      src := src ++ s!"  {s.decl "cstyle_v"} = {s.ofAbi s!"{s.unbox}({parts[0]!})"};\n"
+      src := src ++ s!"  {s.decl "cstyle_v"} = {s.ofAbi (s.unboxed parts[0]!)};\n"
     src := src ++ "  lean_dec(cstyle_r);\n"
     if result.isSome then src := src ++ "  return cstyle_v;\n"
   return src ++ "}\n"
