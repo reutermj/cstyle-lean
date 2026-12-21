@@ -1828,9 +1828,11 @@ syntax (name := cReadOrder) "c_readorder%" ident num cexpr cexpr (term:max)? : t
     | some pt => pure (some pt)
     | none =>
       -- `NULL` for an array, whose storage is the caller's, is an empty heap array (`c_null%`).
-      match (unparenTerm e).isOfKind ``cNull, ← arrayParamElem? stx[1] (stx[2].isNatLit?.getD 0) with
-      | true, some α => pure (some (← heapArrTypeOf α))
-      | _, _ => pure expected?
+      if (unparenTerm e).isOfKind ``cNull then
+        match ← arrayParamElem? stx[1] k with
+        | some α => pure (some (← heapArrTypeOf α))
+        | none => pure expected?
+      else pure expected?
   let some pt := pt? | Lean.Elab.Term.elabTerm e expected?
   let pt ← instantiateMVars pt
   if (← Lean.Meta.whnfR pt).getAppFn.isMVar then return ← Lean.Elab.Term.elabTerm e expected?
