@@ -208,6 +208,7 @@ Each call passes the array and its length: `bump(a, 128ul, 128u, k)` for `uint32
 function taking an array is printed `static`, so only the printed C calls it, and the length it is
 passed is always the array's own. A function C code calls cannot take one: an implementation's
 parameters cannot be arrays, and `c_source% [f]` refuses an `f` with an array parameter.
+`NULL` passed for an array parameter, which the core makes an empty array, is refused.
 
 A string initializing an array, `char s[] = "abc";` or `uint8_t s[8] = "abc";`, is printed as a
 string literal, which C pads with zeros to the array's length as the core does; `char` is printed

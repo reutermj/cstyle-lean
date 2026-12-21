@@ -186,6 +186,15 @@ uint32_t low_bits(struct flags f) { add_one(&f.low); return f.low; }
 #guard_msgs in
 example := c_source% [low_bits]
 
+-- The core passes an empty array, which the printed C has no value for.
+uint32_t first_or(const uint32_t a[], uint32_t n) { return n ? a[0] : 7; }
+uint32_t first_of_none(void) { return first_or(NULL, 0); }
+/--
+error: cannot print `first_of_none` as C: `NULL`: `NULL` for an array parameter is not printed: pass an array
+-/
+#guard_msgs in
+example := c_source% [first_of_none]
+
 -- `raw[1]` lies under the padding after `s.tag`, which C leaves unspecified.
 struct small { uint8_t tag; uint16_t n; };
 union overlaid { struct small s; uint8_t raw[4]; };

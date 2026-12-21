@@ -907,6 +907,9 @@ meta partial def transArgs (s : Syntax) (f : Callee) (args : Array Syntax) : FnM
     let a := unparen a
     let t := p.t
     if let .array _ := p.kind then
+      -- The core's `NULL` here is an empty array, which C has no value for.
+      if a.isOfKind ``eVar && a[0].getId == `NULL then
+        refuse a "`NULL` for an array parameter is not printed: pass an array"
       let pl ← transPlace a
       let some n := pl.count | refuse a "not an array"
       unless pl.t == t do refuse a s!"not an array of `{t.c}`"
