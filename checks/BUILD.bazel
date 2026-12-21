@@ -20,8 +20,9 @@ lean_binary(
 )
 
 # The check's own tests: each fixture is C as the printer could print it, with the
-# `c_source_info%` the check reads, and the symbols the check must report, or what the compiler must
-# print failing to compile it. A check that no fixture makes fail would pass silently.
+# `c_source_info%` the check reads, and the symbols the check must report (`expect_on` for a target
+# that reports others), or what the compiler must print failing to compile it. A check that no
+# fixture makes fail would pass silently.
 FIXTURES = {
     # Calls a platform function and copies a struct, which compilers do with `memcpy`.
     "allowed": {
@@ -47,10 +48,27 @@ FIXTURES = {
             "freestanding",
         ],
     },
-    # Divides 128-bit integers, which compilers do with a call to their runtime library.
+    # Divides 128-bit integers, which compilers do with a call to their runtime library: a fault
+    # on every target, a hosted one too.
     "compiler_call": {
         "expect": ["__udivti3"],
-        "targets": ["freestanding"],
+        "targets": [
+            "hosted",
+            "freestanding",
+        ],
+    },
+    # Calls `bcmp` and `__stack_chk_fail`, which hosted compilers call and a hosted target
+    # provides, and a freestanding one does not.
+    "compiler_emitted": {
+        "expect": [],
+        "expect_on": {"freestanding": [
+            "__stack_chk_fail",
+            "bcmp",
+        ]},
+        "targets": [
+            "hosted",
+            "freestanding",
+        ],
     },
     # Uses `ssize_t`, which a hosted target has.
     "ssize": {
@@ -77,7 +95,7 @@ COMPILE_ERRORS = {
     cstyle_symbol_test(
         name = "{}_{}_test".format(fixture, target),
         src = "testdata/{}.c".format(fixture),
-        expect = spec["expect"],
+        expect = spec.get("expect_on", {}).get(target, spec["expect"]),
         info = "testdata/{}.json".format(fixture),
         target = target,
     )
