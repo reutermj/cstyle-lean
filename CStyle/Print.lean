@@ -1870,6 +1870,7 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
     PrintM (Array String × Array String) := do
   let env ← getEnv
   let types := (← get).types
+  let own := if header?.isSome then modulesOf env exports else #[]
   let (hconsts, hs) ← (do
     -- What the header declares, it alone does.
     for f in exports do
@@ -1879,7 +1880,7 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
     for t in types do declareType (.mkSimple "c_source%") t
     return hconsts : StateT HeaderState TermElabM _).run
       -- With a header, the file is an API's, and other APIs' types are theirs.
-      { own := if header?.isSome then modulesOf env exports else #[] }
+      { own }
   -- The header's constants are macros in the file too, which its names must not collide with.
   for (n, c, v) in hconsts do
     match (← get).consts.find? (·.2.1 == c) with
@@ -1934,8 +1935,8 @@ end Print
 namespace ApiRule
 /-- `c_source% M`: a C file of the implementations in the module `M` and the functions they call,
 which needs nothing of Lean. `c_source% M₁, M₂` prints those of several modules, such as all of an
-API's, some of which have none; with none at all, as an API's before its implementation, the file
-has no functions. `c_source% M "api.h"`
+API's, some of which have none. Modules without any, one or several, as an API's spec alone
+before its implementation, print a file without functions. `c_source% M "api.h"`
 includes the header `api.h`, which declares the exports and their types, instead of declaring
 them. `c_source% [f, g]`: the functions `f` and `g`.
 
