@@ -1199,7 +1199,7 @@ syntax (name := cIfTake) "c_iftake%" ident num term:max term:max term:max : term
 syntax (name := cIfRef) "c_ifref%" ident num term:max term:max : term
 
 /-- `c_arg% f k e`: `e` as argument `k` of `f`. A pointer where `f` takes the value is the object
-it points to (zero for `NULL`); a value where `f` takes a pointer is a new object holding it. -/
+it points to (zero for a pointer holding `NULL`; a literal `NULL` is an error); a value where `f` takes a pointer is a new object holding it. -/
 syntax (name := cArg) "c_arg%" ident num term:max : term
 /-- `c_valarg% f k e`: `c_arg% f k e` for a value `e` that nothing writes back, not an lvalue passed
 by address: an error if `f` writes through argument `k` and `e` is a number or a C struct, which
@@ -1794,6 +1794,9 @@ syntax (name := cReadOrder) "c_readorder%" ident num cexpr cexpr (term:max)? : t
 
 @[term_elab cArg] meta def elabCArg : Lean.Elab.Term.TermElab := fun stx expected? => do
   let e : Term := ⟨stx[3]⟩
+  -- Where `f` only reads through the pointer, as where it writes through it.
+  let k := stx[2].isNatLit?.getD 0
+  if ← isNullForValue stx[1] k e then throwError (← nullArgError stx[1] k)
   -- A function's own recursive calls see its type only as expected.
   let pt? ← match ← paramType? stx[1] (stx[2].isNatLit?.getD 0) with
     | some pt => pure (some pt)

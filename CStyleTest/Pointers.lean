@@ -487,6 +487,26 @@ cannot be `NULL` -/
 #guard_msgs in
 i32 null_for_struct(void) { return scale_tick(NULL); }
 
+-- Where the callee only reads through the parameter too, and a pointer holding `NULL` reads zero.
+i32 sum_v(const V *p) { return p->x + p->y; }
+
+/-- error: `peek` uses its parameter `p` only for what it points to, so the argument for it cannot
+be `NULL` -/
+#guard_msgs in
+u32 null_read(void) { return peek(NULL); }
+
+/-- error: `sum_v` uses its parameter `p` only for what it points to, so the argument for it cannot
+be `NULL` -/
+#guard_msgs in
+i32 null_read_struct(void) { u32 x = 1; return sum_v((NULL)) + (i32)peek(&x); }
+
+u32 null_held(void) {
+  u32 *p = NULL;
+  return peek(p) * 10 + peek((u32 *)NULL) + 1;
+}
+
+#guard null_held == 1
+
 void maybe_set(u32 *a, u32 *p) { *a = 2; if (p != NULL) *p = 1; }
 u32 maybe_mid(Mid *p) { if (!p) return 7; p->m = 1; return 1; }
 u32 maybe_tick(u32 *p) { ticks += 1; if (p) *p = 1; return ticks; }
