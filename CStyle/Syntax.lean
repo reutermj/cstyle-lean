@@ -1803,14 +1803,13 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
       catch _ => pure none
     saved.restore
     if let some ty := ty? then
-      -- C's numbers, a literal's `Nat`, and C structs; other types, such as fixed arrays, may be
-      -- held by reference.
+      -- C's numbers (`arithTy?`), `Bool`, a literal's `Nat`, and C structs; other types, such as
+      -- fixed arrays, may be held by reference.
       let env ← getEnv
       let value := match ty.getAppFn with
-        | .const n _ => [``UInt8, ``UInt16, ``UInt32, ``UInt64, ``Int8, ``Int16, ``Int32, ``Int64,
-            ``Float, ``Float32, ``Bool, ``Nat, ``Int].contains n || env.contains (n ++ `cLayout)
+        | .const n _ => [``Bool, ``Nat, ``Int].contains n || env.contains (n ++ `cLayout)
         | _ => false
-      if value then throwError (← refArgError f k)
+      if value || (← arithTy? ty).isSome then throwError (← refArgError f k)
   Lean.Elab.Term.elabTerm (← `(c_arg% $f $(⟨stx[2]⟩) $(⟨stx[3]⟩))) expected?
 
 @[term_elab cPtr] meta def elabCPtr : Lean.Elab.Term.TermElab := fun stx expected? => do

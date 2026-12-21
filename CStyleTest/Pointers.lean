@@ -336,6 +336,18 @@ pointer or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 u32 literal_beside_address(void) { u32 y = 0; add_to(&y, 5); return y; }
 
+void add_sizes(size_t *a, ssize_t *b) { *a += 1; *b += 1; }
+
+/-- error: `add_sizes` writes through its parameter `b`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+ssize_t ssize_beside_address(ssize_t x) { size_t y = 0; add_sizes(&y, x); return x; }
+
+/-- error: `add_sizes` writes through its parameter `a`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+size_t size_beside_address(size_t x) { ssize_t y = 0; add_sizes(x, &y); return x; }
+
 /-- error: `bump_tick` writes through its parameter `p`, so the argument for it must be an array, a
 pointer or an address, `&x`, for the write to go back to -/
 #guard_msgs in
