@@ -663,12 +663,14 @@ def printed_results(fs, accepted, decls, out, seed):
         [part for i in chunk for part in (
             (i, f'#eval IO.println ("<<<{i}\\n" ++ c_source% [{fs[i][1]}] ++ ">>>")\n'),
             (None, f'prove_printed {fs[i][1]}\n'),
+            (None, f'#eval show Lean.Elab.Command.CommandElabM Unit from do '
+                   f'IO.println s!"P {i} {{(← Lean.getEnv).contains `{fs[i][1]}.printed}}"\n'),
             (None, f'#eval IO.println ("S {i} " ++ " ".intercalate [{sem_calls(fs[i])}])\n'))])
     o += o_k
     rejected |= rejected_k
   texts = {int(m[1]): m[2] for m in re.finditer(r'<<<(\d+)\n(.*?)>>>', o, re.S)}
   sem = {int(m[1]): m[2].split() for m in re.finditer(r'^S (\d+)(.*)$', o, re.M)}
-  unproved = {int(m[1]) for m in re.finditer(r'`f(\d+)` printed as C is not proved', o)}
+  unproved = {int(m[1]) for m in re.finditer(r'^P (\d+) false$', o, re.M)}
   paths = []
   for i, text in texts.items():
     paths.append(os.path.join(out, f'printed{seed}_{i}.c'))

@@ -101,9 +101,21 @@ meta def unproved (f : Ident) (why : String) : CommandElabM Unit :=
 meta section
 register_option printed.trace : Bool := {
   defValue := false
-  descr := "`prove_printed` shows the goal its last step gets, instead of proving it"
+  descr := "`prove_printed` shows the goal its last step, `grind`, would get, instead of proving it"
 }
 end
+
+/-- Fails with the goals as text, for `printed.trace`: the failure's message is what outlives the
+attempt that `prove_printed` rolls back. -/
+syntax (name := showGoals) "csem_show_goals" : tactic
+
+/-- The start of `csem_show_goals`'s message. -/
+meta def traceHead : String := "the goal for grind:\n"
+
+@[tactic showGoals] meta def evalShowGoals : Tactic.Tactic := fun _ => do
+  let gs ← (← Tactic.getGoals).mapM fun g => return toString (← Meta.ppGoal g)
+  let text := if gs.isEmpty then "none: the rewriting proves it" else "\n".intercalate gs
+  throwError (traceHead ++ text)
 
 namespace ApiRule
 /-- `prove_printed f`: the theorem `f.printed`, that the C `c_source%` prints for `f` does what `f`
@@ -197,7 +209,7 @@ open PrintProof Ext.Api in
   let calls := mkIdentFrom f (.mkSimple (fresh "calls" statesNames))
   let fuel := mkIdentFrom f (.mkSimple (fresh "fuel" statesNames))
   let tac ← if printed.trace.get (← getOptions) then
-      `(tactic| (simp only [$unfold,*]; csem_run; csem_norm; trace_state; sorry))
+      `(tactic| (simp only [$unfold,*]; csem_run; csem_norm; csem_show_goals))
     else `(tactic| (simp only [$unfold,*]; csem_prove))
   let thm ← `(command|
     set_option maxRecDepth 100000 in
@@ -212,10 +224,15 @@ open PrintProof Ext.Api in
   let saved ← get
   -- Without the goals of every step, which would stay in memory with the file.
   withEnableInfoTree false (elabCommand thm)
-  let fresh := (← get).messages.toList.drop saved.messages.toList.length
-  if fresh.any (·.severity == .error) then
+  let new := (← get).messages.toList.drop saved.messages.toList.length
+  if new.any (·.severity == .error) then
     set saved
-    unproved f "the proof did not go through"
+    -- What `printed.trace` showed, the goal the last step gets, is kept.
+    for m in new do
+      let text ← m.data.toString
+      if text.startsWith traceHead then logInfoAt f text
+    unproved f (if printed.trace.get (← getOptions) then "printed.trace is set"
+      else "the proof did not go through")
 
 end CStyle
 

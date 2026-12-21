@@ -116,3 +116,26 @@ prove_printed in_range
 
 /-- info: `wide` printed as C is not proved, tested only: it calls a function or uses an array -/
 #guard_msgs in prove_printed wide
+
+-- A loop-free function whose proof does not go through yet: reported, and it leaves no theorem.
+-- If the proofs come to cover it, this needs another such function.
+int8_t not_closed(int8_t x, int8_t y) { return (x != y) ? ((y - 127) & ((uint16_t)y)) : 300; }
+
+/-- info: `not_closed` printed as C is not proved, tested only: the proof did not go through -/
+#guard_msgs in prove_printed not_closed
+
+/-- error: Unknown constant `not_closed.printed` -/
+#guard_msgs in #print axioms not_closed.printed
+
+/-! `printed.trace` shows the goal left for the last step instead of proving. -/
+
+uint32_t traced(uint32_t a, uint32_t b) { return a + b; }
+
+/--
+info: the goal for grind:
+none: the rewriting proves it
+---
+info: `traced` printed as C is not proved, tested only: printed.trace is set
+-/
+#guard_msgs in set_option printed.trace true in prove_printed traced
+

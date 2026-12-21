@@ -282,7 +282,7 @@ and leaves the static variables as it does:
 public import CStyle.PrintProof   -- not part of `CStyle`, which every C-style file loads
 
 open CStyle.Ext.Api
-prove_printed ring_take
+prove_printed ring_next   -- in CStyleTest/PrintedProofs.lean, of CStyleTest/Printed.lean's
 ```
 
 The proof runs the program on bit vectors, rewrites it and the implementation into the same
@@ -303,8 +303,13 @@ What a theorem assumes: the semantics is about the calls C callers make, one at 
 each pointer its own object (see above); its fuel bounds loops and calls, so a theorem says
 nothing of a run that does not end; and the types the program declares are the ones its text
 spells, which is part of the printing. Values stored, passed and returned are converted to the
-declared types, as C converts them, so a translation that declared a wrong type would fail the
+declared types, as C converts them, and an expression whose operand has another type than its
+operator, or that reads a variable as another type than its declaration's, is undefined: C would
+convert there, so a translation that declared a wrong type or left out a conversion fails the
 proof.
+
+`set_option printed.trace true in prove_printed f` shows, instead of proving, the goal left for
+the last step (`grind`), to see what a proof that does not go through is missing.
 
 The tests, which cover every function:
 
