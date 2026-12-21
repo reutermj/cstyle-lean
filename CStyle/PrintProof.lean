@@ -43,10 +43,12 @@ meta partial def S.loops : S → Bool
 does not cover. -/
 meta partial def E.outside : E → Bool
   | .load .. | .field .. | .zero _ | .init .. | .strnlen .. | .index _ _ (.var _) _ => true
-  | .index _ _ _ i | .neg _ i | .compl _ i | .not i | .cast _ _ i => E.outside i
+  | .var t _ => t.isAgg
+  | .index t _ _ i => t.isAgg || E.outside i
+  | .neg _ i | .compl _ i | .not i | .cast _ _ i => E.outside i
   | .bin _ _ a b | .cmp _ _ a b | .land a b | .lor a b => E.outside a || E.outside b
-  | .cond _ c a b => E.outside c || E.outside a || E.outside b
-  | .call _ _ args => args.any E.outside
+  | .cond t c a b => t.isAgg || E.outside c || E.outside a || E.outside b
+  | .call t _ args => t.isAgg || args.any E.outside
   | _ => false
 
 /-- Whether `s` uses anything the semantics does not cover: `E.outside`, a string, a member or
@@ -54,13 +56,14 @@ element written, a pointer to one or an array passed. -/
 meta partial def S.outside : S → Bool
   | .set .. | .declStr .. | .store _ _ (.var _) _ _ => true
   | .call d _ args =>
-    (d matches some (.place _)) || args.any fun
+    (d matches some (.place _)) || (d matches some (.decl (.agg ..) ..)) || args.any fun
       | .addr _ | .arr .. => true
       | .val e => E.outside e
       | .ref _ => false
-  | .decl _ _ _ e | .assign _ e | .ret (some e) => E.outside e
-  | .declArr _ _ _ _ es => es.any E.outside
-  | .store _ _ _ i e => E.outside i || E.outside e
+  | .decl t _ _ e => t.isAgg || E.outside e
+  | .assign _ e | .ret (some e) => E.outside e
+  | .declArr t _ _ _ es => t.isAgg || es.any E.outside
+  | .store t _ _ i e => t.isAgg || E.outside i || E.outside e
   | .seq a b => S.outside a || S.outside b
   | .ite c a b => E.outside c || S.outside a || S.outside b
   | .while c b | .doWhile b c => E.outside c || S.outside b
@@ -165,7 +168,7 @@ open PrintProof Ext.Api in
   let refuse (why : String) : CommandElabM Unit := do
     unproved f why
     throwAbortCommand
-  if S.outside fn.body then
+  if S.outside fn.body || fn.params.any (·.2.isAgg) || fn.ret.any (·.isAgg) then
     refuse "it uses a struct, a union, a bit field, a string or an array parameter"
   if S.loops fn.body then refuse "it has a loop"
   if S.callsOrArrays fn.body then refuse "it calls a function or uses an array"

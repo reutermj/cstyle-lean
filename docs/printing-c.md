@@ -265,9 +265,9 @@ one, and tested for all; the printing and the compiler are trusted.
 
 The small program has a semantics, `CStyle/CSem.lean`: what C, with `-fwrapv`, does with it, where
 anything C leaves undefined is `.ub`. It covers integers, `bool`, handles and fixed arrays of them;
-a program reaching a struct, a union, a bit field, a string or an array parameter runs to
-`.outside`, and the tests below compare those by the C alone. It runs, and `c_ast%` gives the program `c_source%` prints as
-a Lean value, so it can be run on any arguments:
+a program reaching a struct, a union, a bit field, a string or an array parameter, a struct used
+whole included, runs to `.outside`, and the tests below compare those by the C alone. It runs, and
+`c_ast%` gives the program `c_source%` prints as a Lean value, so it can be run on any arguments:
 
 ```lean
 #eval (c_ast% Net.Implementation).call 1000 "ring_take" [3]   -- fuel, function, arguments

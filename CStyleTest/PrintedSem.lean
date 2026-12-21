@@ -152,3 +152,18 @@ def one (ps : List (String × Ty)) (b : S) (g : Globals := {}) : Prog :=
     .seq (.call none "g" [.ref "a", .ref "a"]) (.ret (some (.var .i32 "a")))⟩,
   ⟨"g", "", [("*p", .i32), ("*q", .i32)], ["*p", "*q"], none, true, .skip⟩], {}⟩ 10 "f" [1]) ==
   .ub
+
+/-! A struct or union used as a whole value, which the semantics does not hold, is outside it:
+neither an integer nor undefined. -/
+
+typedef struct { int32_t x; int32_t y; } PP;
+static PP gp;
+static PP ps[2];
+
+PP sr(PP p) { return p; }
+int32_t sg(void) { PP q = gp; gp = q; return 1; }
+PP se(void) { return ps[0]; }
+
+#guard (c_ast% [sr]).call 10 "sr" [123456789012] == .outside
+#guard (c_ast% [sg]).call 10 "sg" [] == .outside
+#guard (c_ast% [se]).call 10 "se" [] == .outside

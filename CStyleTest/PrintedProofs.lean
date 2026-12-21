@@ -149,3 +149,21 @@ info: `traced` printed as C is not proved, tested only: printed.trace is set
 -/
 #guard_msgs in set_option printed.trace true in prove_printed traced
 
+
+/-! A struct used whole is refused as one, though no member of it is read. -/
+
+typedef struct { int32_t x; int32_t y; } PP;
+static PP gp;
+
+int32_t sp(PP p) { PP q = p; p = q; return 0; }
+int32_t sg(void) { PP q = gp; gp = q; return 1; }
+
+/--
+info: `sp` printed as C is not proved, tested only: it uses a struct, a union, a bit field, a string or an array parameter
+-/
+#guard_msgs in prove_printed sp
+
+/--
+info: `sg` printed as C is not proved, tested only: it uses a struct, a union, a bit field, a string or an array parameter
+-/
+#guard_msgs in prove_printed sg

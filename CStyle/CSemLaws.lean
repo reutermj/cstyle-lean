@@ -447,6 +447,10 @@ theorem E.neg_ok (h : arithOk t = true) : E.unary false t v = .ok (t.wrap (-v)) 
 theorem E.compl_ok (h : arithOk t = true) : E.unary true t v = .ok (t.wrap (-v - 1)) := by
   simp [E.unary, h]
 
+/-- A scalar's type passes `E.scalar`, which `decide` checks. -/
+theorem E.scalar_ok (h : t.isAgg = false) : E.scalar t = .ok () := by
+  simp [E.scalar, h]
+
 /-- A well-typed operand passes `E.check`: the types are constants, which `simp` compares. -/
 theorem E.check_true : E.check true = .ok () := rfl
 
@@ -833,7 +837,9 @@ macro_rules
     simp (config := { maxSteps := 2000000 }) (disch := decide) only [
       CVal.val_u8, CVal.val_u16, CVal.val_u32, CVal.val_u64, CVal.val_i8, CVal.val_i16,
       CVal.val_i32, CVal.val_i64, CVal.val_bool,
-      Fn.run, S.exec, E.eval, E.const_ok, E.check_true, E.ty, Store.getTyped, beq_self_eq_true,
+      Fn.run, S.exec, E.eval, E.const_ok, E.check_true, E.scalar_ok, Ty.isAgg, List.any_cons,
+      List.any_nil, Option.any_some,
+      Option.any_none, Bool.or_false, Bool.false_or, E.ty, Store.getTyped, beq_self_eq_true,
       Bool.and_true, Bool.true_and, Bool.or_true, Bool.true_or, E.evalList, Arg.eval, Store.get,
       Store.set, Store.push,
       Store.close,

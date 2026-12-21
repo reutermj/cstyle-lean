@@ -30,7 +30,8 @@ proof about one function can take any `Calls` whose functions do what their own 
 
 The semantics covers integers, `bool`, handles and fixed arrays of them. A program that uses a
 struct, a union, a bit field, a string or an array parameter runs to `.outside`: what it does there
-is not modeled.
+is not modeled. That includes a struct or union passed, returned, declared, copied or read whole,
+which is checked by its type before any value of it is looked up.
 
 Loops and calls take fuel, one unit an iteration or a call: a run that is `.fuel` did not end
 within it. The semantics is about calls made one at a time, with each pointer argument its own
@@ -187,6 +188,10 @@ operator computes in: C would convert it, and a program that leaves the conversi
 one C runs. -/
 def E.check (b : Bool) : Res Unit := if b then pure () else .ub
 
+/-- Goes on if `t` is a scalar's type; `.outside` for a struct or union's, a value the semantics
+does not hold. Checked before the value is looked up, which a struct's never is. -/
+def E.scalar (t : Ty) : Res Unit := if t.isAgg then .outside else pure ()
+
 /-- The constant `v` of type `t`. One outside the type would be a constant of another type in C. -/
 def E.const (t : Ty) (v : Int) : Res Int := if t.wrap v = v then pure v else .ub
 
@@ -200,10 +205,12 @@ mutual
 def E.eval (calls : Calls) (σ : Store) : E → Res Int
   | .lit t v _ | .named _ t v => E.const t v
   | .var t x => do
+    E.scalar t
     let (t', v) ← .ofOption (σ.getTyped x)
     E.check (t' == t)
     pure v
   | .index t a n i => do
+    E.scalar t
     let n ← n.eval
     let i ← E.eval calls σ i
     let (t', xs) ← .ofOption (σ.getArr a)
@@ -238,12 +245,14 @@ def E.eval (calls : Calls) (σ : Store) : E → Res Int
     if (← E.eval calls σ a) ≠ 0 then return 1
     return if (← E.eval calls σ b) = 0 then 0 else 1
   | .cond t c a b => do
+    E.scalar t
     E.check (a.ty == t && b.ty == t)
     if (← E.eval calls σ c) ≠ 0 then E.eval calls σ a else E.eval calls σ b
   | .cast t s a => do
     E.check (a.ty == s)
     return t.wrap (← E.eval calls σ a)
-  | .call _ f args => do
+  | .call t f args => do
+    E.scalar t
     let vs ← E.evalList calls σ args
     -- A call in an expression has no effect, and a result.
     match ← calls f vs σ.g with
@@ -326,15 +335,19 @@ def S.exec (calls : Calls) (fuel : Nat) : S → Store → Res (Flow × Store)
     match fl with
     | .normal => S.exec calls fuel b σ
     | fl => pure (fl, σ)
-  | .decl t _ x e, σ => do return (.normal, σ.push x t (← e.eval calls σ))
+  | .decl t _ x e, σ => do
+    E.scalar t
+    return (.normal, σ.push x t (← e.eval calls σ))
   | .declArr t _ x n es, σ => do
+    E.scalar t
     let vs ← E.evalList calls σ es
     if vs.length ≤ n then return (.normal, σ.pushArr x t (vs ++ List.replicate (n - vs.length) 0))
     else .ub
   | .assign x e, σ => do
     let v ← e.eval calls σ
     return (.normal, ← .ofOption (σ.set x v))
-  | .store _ a n i e, σ => do
+  | .store t a n i e, σ => do
+    E.scalar t
     let n ← n.eval
     let i ← i.eval calls σ
     let v ← e.eval calls σ
@@ -350,7 +363,9 @@ def S.exec (calls : Calls) (fuel : Nat) : S → Store → Res (Flow × Store)
     match d, r with
     | none, _ => return (.normal, σ)
     | some (.var x), some v => return (.normal, ← .ofOption (σ.set x v))
-    | some (.decl t _ x), some v => return (.normal, σ.push x t v)
+    | some (.decl t _ x), some v => do
+      E.scalar t
+      return (.normal, σ.push x t v)
     | some .ret, some v => return (.ret (some v), σ)
     | some (.place _), some _ => .outside
     | some _, none => .ub
@@ -403,6 +418,8 @@ end
 points to) and the static variables `g`: see `Calls`. -/
 def Fn.run (calls : Calls) (fuel : Nat) (f : Fn) (args : List Int) (g : Globals) :
     Res (Option Int × List Int × Globals) := do
+  -- A struct or union passed or returned whole is not a value the semantics holds.
+  if f.params.any (·.2.isAgg) || f.ret.any (·.isAgg) then .outside
   if args.length ≠ f.params.length then .ub
   let σ : Store := { g, vars := f.params.zipWith (fun (x, t) v => (x, t, t.wrap v)) args }
   let (fl, σ') ← S.exec calls fuel f.body σ
