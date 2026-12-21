@@ -1208,13 +1208,16 @@ meta partial def signature (d : Syntax) : FnM (Option (Ty × String) × Array Va
   let mut out := #[]
   let mut names : Std.HashSet String := d[6].getSepArgs.foldl (init := {}) fun ns p =>
     if p[3].getNumArgs > 0 then ns.insert p[3][0].getId.toString else ns
+  let paramNames := d[6].getSepArgs.filterMap fun p => (optional? p[3]).map (·.getId)
+  let body := renameShadowed paramNames d[8]
   for p in d[6].getSepArgs do
     if isVoidParam p then continue
     let stars := p[2].getNumArgs
     let x := (optional? p[3]).map (·.getId.toString) |>.getD ""
     let isConst := (optional? p[0]).isSome
-    -- `T *p` subscripted, `p[i]`, is an array in the core, as `T p[]` is.
-    let subscripted := stars == 1 && p[3].getNumArgs > 0 && subscripts p[3][0].getId d[8]
+    -- `T *p` subscripted, `p[i]`, is an array in the core, as `T p[]` is. The core tests the body
+    -- with inner variables named like a parameter renamed, so `p[0]` of a local `p` is not `p`'s.
+    let subscripted := stars == 1 && p[3].getNumArgs > 0 && subscripts p[3][0].getId body
     if subscripted || (p[3].getNumArgs > 0 && p[3][1].getNumArgs > 0) then
       if stars > 0 && !subscripted then refuse p "an array of pointers is not supported"
       let (t, _) ← valueTy p[1] 0
