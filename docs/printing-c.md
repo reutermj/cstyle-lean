@@ -185,8 +185,13 @@ bytes of a union outside the member a designated initializer gives. So:
 - A local holding a union, or an array of them, is declared with `{}`, which zeroes all of it,
   and its initializer is printed as a store per member of each element. That the stores keep the
   other bytes zero relies on GCC and Clang, as above.
-- A value holding a union is not given by its members anywhere else, except a static variable's,
-  whose other bytes C zeroes.
+- A value holding a union is not given by its members anywhere else, except a static variable's.
+  There ISO C zeroes the bytes outside the member given only for a variable with no initializer,
+  and Clang leaves them `undef`, even for `{}` when the first member is the shorter one (GCC zeroes
+  them). So each union in a static's initializer is given through a member that holds all its
+  bytes, with the values the core gives them: `{ .lo = 5 }` of a `union { uint8_t lo; uint32_t
+  w; }` is printed `{ .w = 5u }`. A static whose union has an array as its only such member is
+  refused, since its initializer cannot give an array member, and so is a function using it.
 - A union where one member's padding lies under another member's value is refused: a store of the
   first would leave unspecified what the second reads.
 
