@@ -49,6 +49,7 @@ build_test(
         ":HeaderConstNames",
         ":HeaderConstsClash",
         ":HeaderConstsLocal",
+        ":HeaderOwners",
         ":Headers",
         ":Heap",
         ":Implements",
@@ -1010,6 +1011,46 @@ lean_module(
     module = "CStyleTest.Queue",
     public_deps = [
         ":Ticket",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "HeaderOwners",
+    src = "HeaderOwners.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.HeaderOwners",
+    public_deps = [
+        ":HeaderOwners/A",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "HeaderOwners/A",
+    src = "HeaderOwners/A.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.HeaderOwners.A",
+    public_deps = [
+        ":HeaderOwners/Types",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "HeaderOwners/Types",
+    src = "HeaderOwners/Types.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.HeaderOwners.Types",
+    public_deps = [
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",
     ],

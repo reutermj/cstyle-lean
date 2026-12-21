@@ -14,9 +14,10 @@ type C cannot declare, such as a `lean struct`, is an error naming the function 
 
 `c_header% [f, g]` is the header of the exports `f` and `g`, in that order, from any module.
 
-A type declared in another module with exports, another API's, is that API's: the header includes
-the other API's header, named by its module (`Net.Socket` is `"Net/Socket.h"`), instead of
-declaring the type again.
+A type that the header of another API declares is that API's: the header includes the other API's
+header, named by its module (`Net.Socket` is `"Net/Socket.h"`), instead of declaring the type
+again. The other APIs are those whose spec modules the exports' modules import; a type of theirs
+their headers do not declare, such as a model, is declared here.
 
 The header also declares, as macros after the types, the constants (`const nh_status NH_OK = 0;`)
 whose type is one it declares, from the modules of its exports and of those types, by value: a
@@ -69,6 +70,9 @@ structure HeaderState where
   /-- The modules whose types are declared here, when types of other APIs are theirs: empty to
   declare every type. -/
   own : Array Name := #[]
+  /-- The other APIs whose headers this one may include, by spec module, with the types each of
+  those headers declares itself (see `apiOwners`), once a type needs them. -/
+  owners : Option (Array (Name × NameSet)) := none
   /-- The other APIs whose headers declare types used here, by module. -/
   apis : Array Name := #[]
   /-- The types those headers declare. -/
@@ -85,6 +89,34 @@ meta def hasExports (env : Environment) (m : Name) : Bool :=
 meta def apiHeaderPath (m : Name) : String :=
   "/".intercalate (m.components.map (·.toString (escape := false))) ++ ".h"
 
+/-- The exports of the module `m`, in the order it declares them. -/
+meta def moduleExports (ref : Syntax) (m : Name) : TermElabM (Array Name) := do
+  let env ← getEnv
+  let some idx := env.getModuleIdx? m | throwErrorAt ref "`{m}` is not an imported module"
+  let fs := env.header.moduleData[idx.toNat]!.constNames.filterMap fun
+    | .str f "cExport" => some f
+    | _ => none
+  let keyed := fs.map fun f => (((stringDecl? env (f ++ `cExportOrder)).bind String.toNat?).getD 0, f)
+  return (keyed.qsort fun (k, f) (k', f') => k < k' || (k == k' && f.lt f')).map (·.2)
+
+/-- The modules that the modules `ms` import, directly or not. -/
+meta def importsOf (env : Environment) (ms : Array Name) : NameSet := Id.run do
+  let direct (m : Name) : Array Name :=
+    if m == env.mainModule then env.header.imports.map (·.module)
+    else match env.getModuleIdx? m with
+      | some idx => env.header.moduleData[idx.toNat]!.imports.map (·.module)
+      | none => #[]
+  let mut seen : NameSet := {}
+  let mut todo := ms.flatMap direct
+  while !todo.isEmpty do
+    let m := todo.back!
+    todo := todo.pop
+    unless seen.contains m do
+      seen := seen.insert m
+      todo := todo ++ direct m
+  return seen
+
+mutual
 /-- Declares the type `n`, which `user` uses, after the types it uses. -/
 meta partial def declareType (user n : Name) : StateT HeaderState TermElabM Unit := do
   if n == ``ssize_t then
@@ -93,10 +125,19 @@ meta partial def declareType (user n : Name) : StateT HeaderState TermElabM Unit
   if (← get).seen.contains n then return
   modify fun s => { s with seen := s.seen.insert n }
   let env ← getEnv
+  -- Another API's only if its header declares it: not a type of its spec its prototypes do not
+  -- use, such as its model, and possibly one declared in a module without exports. A type of the
+  -- header's own modules is in no header they import.
   let own := (← get).own
-  if let some idx := env.getModuleIdxFor? n then
-    let m := env.header.moduleNames[idx.toNat]!
-    if !own.isEmpty && !own.contains m && hasExports env m then
+  let home := (env.getModuleIdxFor? n).map (env.header.moduleNames[·.toNat]!) |>.getD env.mainModule
+  if !own.isEmpty && !own.contains home then
+    let owners ← match (← get).owners with
+      | some os => pure os
+      | none => do
+        let os ← apiOwners own
+        modify fun s => { s with owners := some os }
+        pure os
+    if let some (m, _) := owners.find? (·.2.contains n) then
       modify fun s => { s with apis := if s.apis.contains m then s.apis else s.apis.push m,
                                foreign := s.foreign.insert n }
       return
@@ -112,6 +153,24 @@ meta partial def declareType (user n : Name) : StateT HeaderState TermElabM Unit
       return ← declareType user m
   throwError "`{user}` uses `{n}`, which has no C declaration for a header: a header can declare \
     structs with C's layout, enums, typedefs and incomplete structs"
+
+/-- The APIs whose headers a header of the modules `own` may include: the modules with exports
+that `own` imports, imported ones first, each with the types its header declares itself rather
+than including from another. A module whose header cannot be made declares none. -/
+meta partial def apiOwners (own : Array Name) : TermElabM (Array (Name × NameSet)) := do
+  let env ← getEnv
+  let imported := importsOf env own
+  let apis := env.header.moduleNames.filter fun m =>
+    imported.contains m && !own.contains m && hasExports env m
+  apis.filterMapM fun m => do
+    try
+      let fs ← moduleExports .missing m
+      let ((), st) ← (fs.forM fun f => do
+        for u in usesOf env (f ++ `cExportUses) do declareType f u).run { own := #[m] }
+      return some (m, st.seen.toList.foldl (init := {}) fun ts n =>
+        if st.foreign.contains n then ts else ts.insert n)
+    catch _ => return none
+end
 
 /-- The words C or its standard headers reserve, which the core lets a name be: keywords, and the
 types and macros of the headers a header or printed file includes, the kernel's among them. -/
@@ -238,16 +297,6 @@ meta def checkConstNames (consts : Array (Name × String × String)) (decls : Ar
       if ids.contains c then
         throwError "the constant `{x}` is the macro `{c}` in the header, which would rename `{c}` \
           in {what} `{n}`: rename one"
-
-/-- The exports of the module `m`, in the order it declares them. -/
-meta def moduleExports (ref : Syntax) (m : Name) : TermElabM (Array Name) := do
-  let env ← getEnv
-  let some idx := env.getModuleIdx? m | throwErrorAt ref "`{m}` is not an imported module"
-  let fs := env.header.moduleData[idx.toNat]!.constNames.filterMap fun
-    | .str f "cExport" => some f
-    | _ => none
-  let keyed := fs.map fun f => (((stringDecl? env (f ++ `cExportOrder)).bind String.toNat?).getD 0, f)
-  return (keyed.qsort fun (k, f) (k', f') => k < k' || (k == k' && f.lt f')).map (·.2)
 
 /-- The standard headers of the types a header or printed file uses, which a kernel module has
 under other names: `linux/types.h` declares `ssize_t` too. A freestanding compiler has
