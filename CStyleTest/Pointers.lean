@@ -537,3 +537,17 @@ u32 null_tested(void) {
 u32 null_tested_tick(void) { return maybe_tick(NULL); }
 
 #guard null_tested_tick 4 == (5, 5)
+
+/-! `NULL` for an array parameter is an empty array, as C passes none with a length of zero. -/
+
+void heap_fill(u32 *a, u32 n) { if (n) a[0] = 1; }
+u32 heap_sum(const u32 a[], u32 n) { u32 s = 0; for (u32 i = 0; i < n; i += 1) s += a[i]; return s; }
+u32 heap_fill_sum(u32 *a, u32 n) { if (n) a[0] = 1; return n ? a[0] : 5; }
+
+u32 null_for_array(void) {
+  heap_fill(NULL, 0);
+  u32 y = heap_fill_sum(NULL, 0);
+  return heap_sum(NULL, 0) + y * 10 + heap_fill_sum(NULL, 0);
+}
+
+#guard null_for_array == 5 * 10 + 5

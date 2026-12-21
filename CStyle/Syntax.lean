@@ -1385,6 +1385,24 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
     ty := b
   return none
 
+/-- The element type of `f`'s explicit parameter `k`, if it is an array: whatever storage the
+caller has, `σ` with `[CArray σ α]`, for an `α` that does not depend on the other parameters. -/
+meta def arrayParamElem? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Expr) := do
+  let some n ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo f catch _ => pure none)
+    | return none
+  let some info := (← getEnv).find? n | return none
+  Lean.Meta.forallTelescope info.type fun xs _ => do
+    let explicit ← xs.filterM fun x => return (← x.fvarId!.getBinderInfo).isExplicit
+    let some x := explicit[k]? | return none
+    let σ ← Lean.Meta.inferType x
+    unless σ.isFVar && xs.contains σ do return none
+    for i in xs do
+      let t ← Lean.Meta.inferType i
+      if t.isAppOfArity ``CArray 2 && t.appFn!.appArg! == σ then
+        let α := t.appArg!
+        unless α.hasAnyFVar (xs.contains <| .fvar ·) do return some α
+    return none
+
 /-- Whether a value of `ty` is one of C's numbers (`arithTy?`), `Bool`, a literal's `Nat`, or a C
 struct: one that C does not pass where a pointer is expected. Other types, such as fixed arrays,
 may be held by reference. -/
@@ -1808,7 +1826,11 @@ syntax (name := cReadOrder) "c_readorder%" ident num cexpr cexpr (term:max)? : t
   -- A function's own recursive calls see its type only as expected.
   let pt? ← match ← paramType? stx[1] k with
     | some pt => pure (some pt)
-    | none => pure expected?
+    | none =>
+      -- `NULL` for an array, whose storage is the caller's, is an empty heap array (`c_null%`).
+      match (unparenTerm e).isOfKind ``cNull, ← arrayParamElem? stx[1] (stx[2].isNatLit?.getD 0) with
+      | true, some α => pure (some (← heapArrTypeOf α))
+      | _, _ => pure expected?
   let some pt := pt? | Lean.Elab.Term.elabTerm e expected?
   let pt ← instantiateMVars pt
   if (← Lean.Meta.whnfR pt).getAppFn.isMVar then return ← Lean.Elab.Term.elabTerm e expected?
