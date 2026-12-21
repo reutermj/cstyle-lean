@@ -2372,13 +2372,24 @@ meta partial def readsAny (roots : Array Name) (e : Syntax) : Bool :=
 /-- Arguments passed by reference, each with the function it is passed to and its position. -/
 abbrev CallRefs := Array (Ident × Nat × Syntax)
 
+/-- Whether the argument `a` is a member, or an element of an array of pointers, which may be a
+pointer or an array the callee writes through. -/
+meta def isMemberArg (ctx : Ctx) (a : Syntax) : Bool :=
+  let a := unparen a
+  -- `s.v` is one identifier, the variable `s` and then its member `v`.
+  ((a.isOfKind ``eArrow || a.isOfKind ``eMember ||
+      (a.isOfKind ``eVar && !a[0].getId.isAtomic && !a[0].getId.hasMacroScopes)) &&
+    !(pathRoot? a).any ctx.views.contains) ||
+  (a.isOfKind ``eIndex && (pathRoot? a).any ctx.ptrArrays.contains)
+
 /-- The arguments passed by reference in the call `e` itself, and the static variables the function
 uses, at its own position. -/
 meta def ownRefs (ctx : Ctx) (e : Syntax) : CallRefs :=
   if !e.isOfKind ``eCall then #[] else
   e[2].getSepArgs.zipIdx.filterMap fun (a, k) =>
     let a := unparen a
-    if a.isOfKind ``eAddr || (a.isOfKind ``eVar && ctx.arrays.contains a[0].getId) then
+    if a.isOfKind ``eAddr || (a.isOfKind ``eVar && ctx.arrays.contains a[0].getId) ||
+        isMemberArg ctx a then
       some (⟨e[0]⟩, k, a)
     else none
 
@@ -2450,6 +2461,9 @@ meta def readCheck? (r : Syntax) (f : Ident) (k : Nat) (a : Syntax) (ptr := fals
     MacroM (Option (TSyntax `doElem)) := do
   let (some p, some q) := (argPath? r, argPath? a) | return none
   if ptr && !(a.isOfKind ``eAddr && q.2.size ≤ p.2.size) then return none
+  -- The member passed itself, a pointer or an array's address, which a write through it leaves.
+  if !a.isOfKind ``eAddr && p.2.size == q.2.size &&
+      (pathPointers r).size == (pathPointers a).size then return none
   -- Different members are apart unless they are of a union, which only its type tells.
   let union? := if pathsOverlap p q || ptr then none else (membersApartAt? p q).bind (pathPrefix? r ·)
   unless pathsOverlap p q || union?.isSome do return none
@@ -2487,13 +2501,7 @@ meta partial def hoistCallRefs? (ctx : Ctx) (e : Syntax) :
   let f : Ident := ⟨e[0]⟩
   let args := e[2].getSepArgs.map callArg
   let isRef (a : Syntax) := a.isOfKind ``eAddr || (a.isOfKind ``eVar && ctx.arrays.contains a[0].getId)
-  -- A member may be a pointer, which the callee may write through.
-  -- `s.v` is one identifier, the variable `s` and then its member `v`.
-  let isMember (a : Syntax) := (((unparen a).isOfKind ``eArrow || (unparen a).isOfKind ``eMember ||
-      ((unparen a).isOfKind ``eVar && !(unparen a)[0].getId.isAtomic &&
-        !(unparen a)[0].getId.hasMacroScopes)) &&
-    !(pathRoot? (unparen a)).any ctx.views.contains) ||
-    ((unparen a).isOfKind ``eIndex && (pathRoot? (unparen a)).any ctx.ptrArrays.contains)
+  let isMember := isMemberArg ctx
   -- An array parameter takes a string literal by reference too, with nothing to write back.
   unless args.any (fun a => isRef a || isMember a || a.isOfKind ``eStr) do return none
   if (← transAlloc? e).isSome then return none

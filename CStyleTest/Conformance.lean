@@ -1360,6 +1360,48 @@ int32_t compound_beside_call(void) {
   return y;
 }
 
+int32_t bump_first(int32_t v[]) {
+  v[0] = v[0] + 1;
+  return v[1];
+}
+
+-- An element of a member array, read beside a call that writes through the array, in an operand
+-- or in an index of the target of an assignment.
+/--
+error: `c.v[0]` is read beside the call of `bump_first`, which writes through `c.v`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+---
+error: `p->v[0]` is read beside the call of `bump_first`, which writes through `p->v`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+---
+error: `c.v[1]` is read beside the call of `bump_first`, which writes through `c.v`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+---
+error: `p->v[1]` is read beside the call of `bump_first`, which writes through `p->v`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+-/
+#guard_msgs in
+int32_t elements_beside_calls(struct counts *p) {
+  struct counts c = { .n = 1 };
+  int32_t r = c.v[0] + bump_first(c.v);
+  r = r + p->v[0] * bump_first(p->v);
+  int32_t xs[2] = { 0, 0 };
+  xs[c.v[1] & 1] = bump_first(c.v);
+  xs[p->v[1] & 1] = bump_first(p->v);
+  return r + xs[0];
+}
+
+int32_t first_of(int32_t v[]) {
+  return v[0];
+}
+
+-- The member array passed itself, or another member, is not what the call writes through it.
+int32_t members_beside_calls(void) {
+  struct counts c = { .n = 4 };
+  c.v[0] = 3;
+  c.v[1] = 5;
+  int32_t r = first_of(c.v) + bump_first(c.v);
+  return r * 10 + c.n + bump_first(c.v);
+}
+-- `first_of` is called first, as GCC and Clang call it, and reads 3.
+#guard members_beside_calls == (3 + 5) * 10 + 4 + 5
+
 -- C orders these: a call's arguments before the call, the call in an argument before the call
 -- it is passed to, the left of `&&` before the right, the condition of `?:` before its arms, and
 -- the right of `=` before the target is written. A call that only reads is never refused.
