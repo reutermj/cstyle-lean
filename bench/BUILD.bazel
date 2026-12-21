@@ -25,6 +25,7 @@ PRINTS = [
     "sha256",
     "shifts",
     "sort",
+    "strings",
     "struct_arraymember",
     "struct_bitfield",
     "struct_nested",

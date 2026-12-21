@@ -86,6 +86,8 @@ meta structure PrintState where
   layouts : Std.HashMap String Layout := {}
   /-- Their members' names, which no macro may share either. -/
   members : Std.HashSet String := {}
+  /-- The element types of the arrays `E.strnlen` reads, whose functions the file defines. -/
+  strnlens : Array Ty := #[]
 
 /-- The values a variable is known to have, by its C name: between the two. -/
 meta abbrev Facts := Std.HashMap String (Int × Int)
@@ -286,6 +288,7 @@ meta partial def rangeOf (facts : Facts) (e : E) : Int × Int :=
   | .lit _ v _ | .named _ _ v => (v, v)
   | .var t x => facts.getD x (tyRange t)
   | .index t .. | .call t .. | .load t _ | .zero t | .init t _ => tyRange t
+  | .strnlen _ _ n => (0, (rangeOf facts n).2)
   | .field t _ w sg =>
     if t == .bool then (0, 1) else if sg then (-2 ^ (w - 1), 2 ^ (w - 1) - 1) else (0, 2 ^ w - 1)
   | .neg t a => let (l, h) := rangeOf facts a; within t (-h, -l)
@@ -430,6 +433,7 @@ meta partial def readsShared (statics : Std.HashSet String) : E → Bool
   | .cond _ c a b => readsShared statics c || readsShared statics a || readsShared statics b
   | .load _ p | .field _ p .. => placeShared statics p
   | .init _ ms => ms.any (readsShared statics ·.2)
+  | .strnlen _ p n => placeShared statics p || readsShared statics n
 
 meta partial def placeShared (statics : Std.HashSet String) : CAst.Place → Bool
   | .var x => statics.contains x
@@ -748,6 +752,22 @@ meta def allocMessage : String :=
   "`malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is \
     freed when the last reference goes"
 
+/-- The function written in C that `g` names where it is called, if it names one. -/
+meta def sourceOf? (g : Name) : FnM (Option CSource) := do
+  let src := (← get).src
+  let st := sourceExt.getState (← getEnv)
+  let find (kind : String) (ns : Name) : Option CSource :=
+    let p (e : CSource) := e.name == ns ++ g && e.kind == kind
+    (st.2.find? p) <|> st.1.findSome? (·.find? p)
+  let rec scopes (n : Name) : List Name := match n with
+    | .str p _ => n :: scopes p
+    | _ => [.anonymous]
+  let nss := scopes src.ns ++ src.opens.filterMap fun
+    | .simple n _ => some n
+    | _ => none
+  -- An export with an implementation is that, as C would call it.
+  return nss.findSome? fun ns => find "implements" ns <|> find "function" ns
+
 mutual
 
 /-- `x` as a condition. -/
@@ -895,12 +915,39 @@ meta partial def transArgs (s : Syntax) (f : Callee) (args : Array Syntax) : FnM
     else refuse a "only a variable's address can be passed"
   return out.toList
 
+/-- `strlen(a)` or `strnlen(a, n)`, of the array `a`. The core reads no element past the array's
+end, which C's functions would, so the file has its own: `E.strnlen`. -/
+meta partial def transStrnlen (s : Syntax) : FnM Typed := do
+  let args := s[2].getSepArgs
+  unless args.size == (if s[0].getId == `strlen then 1 else 2) do
+    refuse s "the wrong number of arguments"
+  let a := unparen args[0]!
+  let pl ← transPlace a
+  let some n := pl.count | refuse a "not an array"
+  if pl.t == .bool || pl.t.isPtr || pl.t.isAgg then refuse a "not an array of integers"
+  unless pl.guards.isEmpty do
+    refuse a "an element's array is passed only with its index known to be in bounds: test it first"
+  unless pl.aligned do refuse a "a member of a packed struct may not be aligned for its type"
+  let len : E := match n with
+    | .const k => .lit .size k
+    | .var x => .var .size x
+  let bound ← if args.size == 1 then pure len else do
+    let b ← transValue args[1]! .size
+    pure (match b.const?, n with
+      | some v, .const k => .lit .size (min v k)
+      | _, _ => .cond .size (.cmp .lt .size b len) b len)
+  modifyThe PrintState fun st =>
+    if st.strnlens.contains pl.t then st else { st with strnlens := st.strnlens.push pl.t }
+  return ⟨.strnlen pl.t pl.p bound, .size⟩
+
 /-- The call `s`. One with effects becomes a statement before the expression, its result going to
 `dest`, or a new variable; this gives the result, `none` for `void` or where `dest` took it. -/
 meta partial def transCall (s : Syntax) (dest : Option (Ty → Option CAst.Dest) := none) :
     FnM (Option Typed) := do
   if [`malloc, `calloc, `realloc, `free].contains s[0].getId then
     refuse s allocMessage
+  if [`strlen, `strnlen].contains s[0].getId && (← sourceOf? s[0].getId).isNone then
+    return some (← transStrnlen s)
   let f ← calleeOf s s[0].getId
   let args := s[2].getSepArgs
   if f.pure then
@@ -1106,27 +1153,15 @@ meta partial def resolve (s : Syntax) : FnM Syntax := do
 /-- The function `g` names where it is called, translated if it is not an `extern`. -/
 meta partial def calleeOf (s : Syntax) (g : Name) : FnM Callee := do
   let src := (← get).src
-  let st := sourceExt.getState (← getEnv)
-  let find (kind : String) (ns : Name) : Option CSource :=
-    let p (e : CSource) := e.name == ns ++ g && e.kind == kind
-    (st.2.find? p) <|> st.1.findSome? (·.find? p)
-  let rec scopes (n : Name) : List Name := match n with
-    | .str p _ => n :: scopes p
-    | _ => [.anonymous]
-  let nss := scopes src.ns ++ src.opens.filterMap fun
-    | .simple n _ => some n
-    | _ => none
-  for ns in nss do
-    -- An export with an implementation is that, as C would call it.
-    if let some e := find "implements" ns <|> find "function" ns then
-      let key := (e.mod, e.name)
-      let st ← getThe PrintState
-      if let some c := st.callees[key]? then
-        -- A function still being translated, called by another, is printed after its caller.
-        if st.open_.contains key && key != (src.mod, src.name) && !st.forward.contains key then
-          modifyThe PrintState fun st => { st with forward := st.forward.push key }
-        return c
-      return ← transFn e
+  if let some e ← sourceOf? g then
+    let key := (e.mod, e.name)
+    let st ← getThe PrintState
+    if let some c := st.callees[key]? then
+      -- A function still being translated, called by another, is printed after its caller.
+      if st.open_.contains key && key != (src.mod, src.name) && !st.forward.contains key then
+        modifyThe PrintState fun st => { st with forward := st.forward.push key }
+      return c
+    return ← transFn e
   let some proto ← inScope src (recordOf? (mkIdent g) `cExtern) |
     refuse s "only functions written in C, implementations and `extern`s can be called"
   let .ok d := Parser.runParserCategory (← getEnv) `cdecl proto |
@@ -1593,6 +1628,7 @@ end
 meta def _root_.CStyle.CAst.E.ty : E → Ty
   | .lit t .. | .named _ t _ | .var t _ | .index t .. | .neg t _ | .compl t _ | .bin _ t .. | .cond t ..
   | .cast t .. | .call t .. | .load t _ | .field t .. | .zero t | .init t _ => t
+  | .strnlen .. => .size
   | .not _ | .cmp .. | .land .. | .lor .. => .bool
 
 /-- `e` with each scalar in it its constant, if it is a constant. -/
@@ -1683,6 +1719,11 @@ meta def checkNames : PrintM Unit := do
     if st.locals.contains v.c || st.fns.any (·.name == v.c) then
       throwRefusal { reason := s!"the static variable `{v.c}` shares its name with a variable or \
         function: rename one" }
+  for t in st.strnlens do
+    let c := CAst.strnlenName t
+    if st.locals.contains c || st.statics.fold (fun b _ v => b || v.c == c) false ||
+        st.fns.any (·.name == c) then
+      throwRefusal { reason := s!"`{c}` is the name of a function the printed C defines: rename it" }
 
 /-- The parts of a printed file: what precedes its static variables, and the rest. -/
 meta def printedParts (header? : Option String) (exports : Array Name) :
@@ -1723,7 +1764,7 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
   let protos := st.fns.filter fun f => if f.static then forward.contains f.name else header?.isNone
   unless protos.isEmpty do
     body := body.push (block (protos.map fun f => (if f.static then "static " else "") ++ f.sig ++ ";"))
-  return (head, body ++ st.fns.map (·.print))
+  return (head, body ++ st.strnlens.map (CAst.strnlenFn · |>.print) ++ st.fns.map (·.print))
 
 /-- The implementations of the module `m`, in the order it declares them. -/
 meta def implementationsOf (ref : Syntax) (m : Name) : TermElabM (Array CSource) := do

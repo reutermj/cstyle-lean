@@ -161,6 +161,12 @@ declares them.
 as C spells it `int8_t`, as the core has it. A function C code calls cannot take or return one,
 since C would pass its own `char`; a `static` function can, only the printed C calling it.
 
+`strlen(a)` and `strnlen(a, n)` count at most the elements of the array `a`, where C's functions
+would read on past its end to find a zero. They are printed as a call of a function the file
+defines for the array's element type, which reads no more elements than it is given, and so needs
+no libc: `strlen(s)` for an array parameter `char s[]` is `cstyle_strnlen_int8(s, s_len)`, and
+`strnlen(s, n)` for `char s[8]` is `cstyle_strnlen_int8(s, n < 8ul ? n : 8ul)`.
+
 A bit field's type in C is the compiler's choice: one narrower than `int` promotes to `int`, as in
 the core, and under GCC a wider one has a type of its own width, in which `+` and `<<` wrap there.
 So a bit field is read cast to the type the core gives it, `(int32_t)s.mode` or `(uint64_t)s.addr`.

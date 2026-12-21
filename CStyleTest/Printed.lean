@@ -474,10 +474,11 @@ implements uint32_t arrays(int32_t i, uint32_t v, uint32_t n) {
   return r + (uint32_t)span(vs, n % 4) + local[5];
 }
 
-/-! `char` in helpers, spelled `int8_t`. -/
+/-! `char` in helpers, spelled `int8_t`, and the lengths of strings in arrays, which read no
+element past the array's end: the core's `strlen` stops there. -/
 uint32_t count_char(char c, const char s[]) {
   uint32_t k = 0;
-  for (size_t i = 0; i < 8; i += 1) {
+  for (size_t i = 0; i < strlen(s); i += 1) {
     if (s[i] == c) k += 1;
   }
   return k;
@@ -499,8 +500,11 @@ implements uint64_t strings(uint32_t a, uint32_t b, uint32_t n) {
   l.text[1] = 'b';
   l.text[b % 7] = upper((char)a);
   next_char(&l.text[2]);
-  uint64_t r = (uint64_t)count_char(s[0], s) * 100000;
-  return r + (uint64_t)count_char('l', s) * 1000000 + (uint64_t)(uint8_t)l.text[n % 6];
+  uint16_t w[5] = { 1, 2, 3 };
+  w[n % 5] = (uint16_t)a;
+  uint64_t r = strlen(s) + strnlen(s, n) * 10 + strlen(l.text) * 100 + strnlen(l.text, 3) * 1000;
+  r += strlen(w) * 10000 + (uint64_t)count_char(s[0], s) * 100000;
+  return r + (uint64_t)count_char('l', s) * 1000000 + (uint64_t)(uint8_t)l.text[0];
 }
 
 /-! Bit fields: read as the type they promote to, written wrapping to their width, in a packed

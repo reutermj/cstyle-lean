@@ -293,8 +293,13 @@ def arrays(i, t):
   """A function passing arrays of `t`s and of structs to helpers that take `T a[]`, which the printer
   passes as a pointer and a length: a local array, a member array and a helper's own array parameter
   passed on, indexed in the helpers with values of a random type that may be out of bounds or
-  negative: (helpers, params, body)."""
+  negative; for bytes, also their `strlen` and `strnlen`, which stop at the array's end, also in a
+  `for`'s condition: (helpers, params, body). A `t` of `char` makes the helpers take `char`s, which
+  only a function C code does not call may."""
   it = random.choice(list(INTS))
+  # The function C code calls takes the `char`s as what they are in the core.
+  pt = 'int8_t' if t == 'char' else t
+  bytes_ = t in ('char', 'int8_t', 'uint8_t')
   helpers = (f'struct P{i} {{ {t} m; {t} n; }};\n'
              f'struct Q{i} {{ {t} k[3]; uint8_t tag; }};\n'
              f'void f{i}_put({t} a[], {it} x, {t} v) {{ a[x] += v; a[x + 1] ^= a[x]; }}\n'
@@ -302,6 +307,10 @@ def arrays(i, t):
              f'{t} f{i}_at(const struct P{i} ps[], {it} x) {{ return ps[x].m - ps[x].n; }}\n'
              f'{t} f{i}_sum(const {t} a[], uint32_t n) {{ {t} s = 0; '
              f'for (uint32_t i = 0; i < n; i += 1) {{ s = s * 3 + a[i]; }} return s; }}\n')
+  if bytes_:
+    helpers += (f'uint32_t f{i}_count(const {t} a[], {t} c) {{ uint32_t k = 0; '
+                f'for (size_t j = 0; j < strlen(a); j += 1) {{ if (a[j] == c) k += 1; }} return k; }}\n'
+                f'size_t f{i}_len(const {t} a[], {it} k) {{ return strlen(a) * 16 + strnlen(a, k); }}\n')
   params = ['px', 'py', 'pz']
   idx = ['0', '2', '5', 'x', 'y']
   def v():
@@ -320,10 +329,15 @@ def arrays(i, t):
   body += ' '.join(pick(stmts)() for _ in range(random.choice([3, 4, 5, 6])))
   body += (f' {t} s1 = f{i}_sum(a, {pick(["3", "4", "6"])}); '
            f'{t} s2 = f{i}_sum(q.k, {pick(["2", "3", "5"])}); ')
-  outs = ['s1', 's2', 'q.tag'] + [f'a[{n}]' for n in range(4)] + [f'q.k[{n}]' for n in range(3)] + \
+  outs = ['s1', 's2']
+  if bytes_:
+    body += (f'uint32_t c1 = f{i}_count(a, {v()}); size_t l1 = f{i}_len(q.k, {pick(idx)}); '
+             f'size_t l2 = strlen(a) + strnlen(q.k, {pick(idx)}) * 8; ')
+    outs += ['c1', 'l1', 'l2']
+  outs += ['q.tag'] + [f'a[{n}]' for n in range(4)] + [f'q.k[{n}]' for n in range(3)] + \
       [f'ps[{n}].{m}' for n in range(2) for m in 'mn']
   body += 'return ' + ' + '.join(f'(uint64_t){o} * {2 * n + 3}ull' for n, o in enumerate(outs)) + ';'
-  return helpers, [(t, p) for p in params], body
+  return helpers, [(pt, p) for p in params], body
 
 
 # Pieces of string literals and the bytes each stores. A `\x` escape is followed by a character
@@ -510,7 +524,7 @@ def function(i):
     helpers, params, body = structs(i, random.choice(CALL_TYPES))
   elif kind == 'arrays':
     rt = 'uint64_t'
-    helpers, params, body = arrays(i, random.choice(CALL_TYPES))
+    helpers, params, body = arrays(i, random.choice(CALL_TYPES + ['char']))
   elif kind == 'strings':
     rt = 'uint64_t'
     helpers, params, body = strings(i)
@@ -618,7 +632,9 @@ def main():
   os.makedirs(out, exist_ok=True)
   fs = [function(i) for i in range(args.count)]
 
-  c = ('#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
+  # `strnlen` is POSIX's.
+  c = ('#define _POSIX_C_SOURCE 200809L\n'
+       '#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
        '#include <string.h>\n' + BITS_STRUCT)
   lean = 'module\npublic import CStyle\nmeta import CStyle\nset_option linter.all false\n' + BITS_STRUCT
   line_of = {}

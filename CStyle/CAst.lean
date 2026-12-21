@@ -146,6 +146,11 @@ inductive E where
   | zero (t : Ty)
   /-- The struct `t` with the members `ms` given, in that order, and every other one zero. -/
   | init (t : Ty) (ms : List (String × E))
+  /-- The number of elements before the first zero among the first `n` of the array at `p`, of
+  elements of type `t`, or `n` if none is zero: a `size_t`. Undefined unless the array has at least
+  `n` elements. A call of `strnlenFn t`, which the file defines: a freestanding target has no
+  `strnlen`. -/
+  | strnlen (t : Ty) (p : Place) (n : E)
 
 end
 
@@ -235,7 +240,7 @@ def Cmp.eval (op : Cmp) (a b : Int) : Bool :=
 /-- The value of an expression without variables or calls, unless it is undefined. -/
 def E.const? : E → Option Int
   | .lit _ v _ | .named _ _ v => some v
-  | .var .. | .index .. | .call .. | .load .. | .field .. | .zero _ | .init .. => none
+  | .var .. | .index .. | .call .. | .load .. | .field .. | .zero _ | .init .. | .strnlen .. => none
   | .neg t a => do return t.wrap (-(← a.const?))
   | .compl t a => do return t.wrap (-(← a.const?) - 1)
   | .not a => do return if (← a.const?) == 0 then 1 else 0
@@ -290,6 +295,9 @@ def litText (t : Ty) (v : Int) (hex : Bool) : String × Nat :=
   | .agg c _ => (s!"({c}){t.zeroInit}", 1000)
   | .u8 | .u16 | .i8 | .i16 => (s!"({t.c}){v}", 100)
 
+/-- The name of the function `strnlenFn t` defines. -/
+def strnlenName (t : Ty) : String := "cstyle_strnlen_" ++ (t.c.dropEnd 2).toString
+
 mutual
 
 /-- An expression's text and its precedence. -/
@@ -324,6 +332,7 @@ def E.text : E → String × Nat
   | .field t p .. => if t == .bool then (Place.text p, 1000) else (s!"({t.c}){Place.text p}", 100)
   | .zero t => litText t 0 false
   | .init t ms => (s!"({t.c})\{ {E.memberInits ms} }", 1000)
+  | .strnlen t p n => (s!"{strnlenName t}({Place.text p}, {E.stored n})", 1000)
 
 /-- The text of a place. -/
 def Place.text : Place → String
@@ -498,6 +507,19 @@ def S.caseLines (n : Nat) : List (List E × S) → List String
       S.caseLines n rest
 
 end
+
+/-- `E.strnlen t`'s function: the number of elements before the first zero among the first `n` of
+`s`, which reads no more of them. -/
+def strnlenFn (t : Ty) : Fn :=
+  let i := E.var .size "i"
+  -- An element narrower than `int` is compared as one, as C promotes it.
+  let (w, elem) := if t.bits < 32 then (Ty.i32, E.cast .i32 t (.index t "s" (.var "n") i))
+    else (t, .index t "s" (.var "n") i)
+  { name := strnlenName t, sig := s!"size_t {strnlenName t}(const {t.c} *s, size_t n)", static := true
+    body := .seq (.decl "size_t" "i" (.lit .size 0)) <|
+      .seq (.while (.land (.cmp .lt .size i (.var .size "n")) (.cmp .ne w elem (.lit w 0)))
+        (.assign "i" (.bin .add .size i (.lit .size 1))))
+      (.ret (some i)) }
 
 def Fn.print (f : Fn) : String :=
   let sig := (if f.static then "static " else "") ++ f.sig
