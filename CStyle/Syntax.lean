@@ -3218,8 +3218,9 @@ meta partial def renameShadowed (params : Array Name) (body : Syntax) : Syntax :
 where
   go (s : Syntax) : StateM RenameState Syntax := do
     match s.getKind with
-    | ``sBlock | ``sFor =>
-      -- A block's declarations, and a `for`'s variable, are its own.
+    | ``sBlock | ``sFor | ``sSwitch =>
+      -- A block's declarations, a `for`'s variable and a `switch`'s, which is one block, are
+      -- their own.
       let saved := (← get).map
       let s ← s.setArgs <$> s.getArgs.mapM go
       modify fun st => { st with map := saved }
@@ -3782,8 +3783,9 @@ where
     | _ => none
   go (s : Syntax) : StateT (Std.HashMap Name PtrDecl) (Except (Syntax × String)) Unit := do
     match s.getKind with
-    | ``sBlock | ``sFor =>
-      -- A block's declarations, and a `for`'s variable, are its own.
+    | ``sBlock | ``sFor | ``sSwitch =>
+      -- A block's declarations, a `for`'s variable and a `switch`'s, which is one block, are
+      -- their own.
       let saved ← get
       s.getArgs.forM go
       set saved

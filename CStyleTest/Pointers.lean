@@ -172,3 +172,23 @@ i32 arrow_member(Mid m) {
 void arrow_member_write(Outer *p) {
   p->mid->m = 1;
 }
+
+-- A local declared in a `switch` is gone after it: `p` is the parameter again.
+i32 switch_shadow(V *p, i32 k) {
+  switch (k) {
+    case 0:
+      i32 p = 1;
+      k = p;
+      break;
+    default:
+      break;
+  }
+  return p->x + k;
+}
+
+i32 switch_shadow_demo(void) {
+  V v = (V){ .x = 5, .y = 0 };
+  return switch_shadow(&v, 0) * 10 + switch_shadow(&v, 1);
+}
+
+#guard switch_shadow_demo == 6 * 10 + 6
