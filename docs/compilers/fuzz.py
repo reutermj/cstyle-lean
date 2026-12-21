@@ -15,7 +15,8 @@ inputs. A function the core rejects is counted, not compared: rejecting is allow
 answer is not.
 
 With --printed, also prints each function the core accepts as C (`c_source%`), compiles that with
-GCC and UBSan, and compares its results too. A function the printer rejects is counted.
+GCC and UBSan and, when `clang` is on PATH, with Clang at -O1, and compares the results of each with
+the core's. A function the printer rejects is counted.
 
 Functions of the kind `structs` use structs, arrays of them, pointers to them, members passed by
 `&`, and unions and arrays of them read through another member than the one written, with indexes
@@ -36,6 +37,7 @@ import collections
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -613,17 +615,27 @@ def printed_results(fs, accepted, lean, out, seed):
   open(main_c, 'w').write(
       '#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <string.h>\n' +
       protos + c_main([f if i in texts else None for i, f in enumerate(fs)]))
-  exe = os.path.join(out, f'printed{seed}')
   # `-funsigned-char`, as in the kernel and on ARM64 Linux: the printed C must not rely on `char`
-  # being signed, as the core's is.
-  r = subprocess.run(['gcc', '-std=gnu11', '-Wall', '-Wextra', '-Wno-unused', '-Wno-type-limits',
-                      '-Wno-div-by-zero', '-O1', '-fwrapv', '-funsigned-char', '-fsanitize=undefined',
-                      '-fno-sanitize-recover', main_c, *paths, '-o', exe], capture_output=True, text=True)
-  if r.returncode:
-    sys.exit(r.stderr[:4000])
-  for w in sorted({m[0] for m in re.finditer(r'\[-W[a-z-]+\]', r.stderr)}):
-    print('  GCC warns about the printed C:', w)
-  return results(exe), rejected, set(texts)
+  # being signed, as the core's is. GCC builds it with UBSan, to stop at what C leaves undefined;
+  # Clang builds it as it would ship, since its optimizer reads C differently: it left a static
+  # union initialized through a short member undefined past it, where GCC zeroes it.
+  builds = {'gcc': ['-Wall', '-Wextra', '-Wno-unused', '-Wno-type-limits', '-Wno-div-by-zero',
+                    '-fsanitize=undefined', '-fno-sanitize-recover']}
+  if shutil.which('clang'):
+    builds['clang'] = ['-Wall', '-Wextra', '-Wno-unused', '-Wno-unused-parameter', '-Wno-type-limits']
+  else:
+    print('  clang not found: the printed C is compiled with GCC only')
+  got = {}
+  for cc, flags in builds.items():
+    exe = os.path.join(out, f'printed{seed}_{cc}')
+    r = subprocess.run([cc, '-std=gnu11', '-O1', '-fwrapv', '-funsigned-char', *flags, main_c, *paths,
+                        '-o', exe], capture_output=True, text=True)
+    if r.returncode:
+      sys.exit(r.stderr[:4000])
+    for w in sorted({m[0] for m in re.finditer(r'\[-W[a-z-]+\]', r.stderr)}):
+      print(f'  {cc} warns about the printed C:', w)
+    got[cc] = results(exe)
+  return got, rejected, set(texts)
 
 
 def main():
@@ -711,12 +723,14 @@ def main():
                                               decls, out, args.seed)
     wrong = 0
     for i in sorted(texts):
-      if printed.get(i) != core[i]:
+      differs = {cc: r.get(i) for cc, r in printed.items() if r.get(i) != core[i]}
+      if differs:
         wrong += 1
         f = fs[i]
         print('PRINTED DIFF', f[6] + f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}',
-              f[4], 'core', core[i], 'printed', printed.get(i))
-    print(f'  printed as C: {len(texts) - wrong} same, {wrong} differ, {len(refused)} rejected')
+              f[4], 'core', core[i], *(x for cc, r in differs.items() for x in (cc, r)))
+    print(f'  printed as C, compiled by {" and ".join(printed)}: {len(texts) - wrong} same, {wrong} differ, '
+          f'{len(refused)} rejected')
     printed_kinds = collections.Counter(fs[i][5] for i in texts)
     print('  printed by kind: ' +
           ', '.join(f'{k} {printed_kinds[k]}/{kept[k]}' for k in sorted(kinds)))

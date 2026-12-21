@@ -259,8 +259,9 @@ paths from the same source, the C printed here and the code Lean compiles:
   their static variables evolve together. It compares results and what is written through pointers.
   Platform calls answer at random, alike on both sides, and their order and arguments are compared
   too. The printed C is built with UBSan, so an operation C leaves undefined stops the test.
-- `docs/compilers/fuzz.py SEED COUNT --printed` compares random functions three ways: as written,
-  compiled by GCC; as the core computes them; and as printed, compiled by GCC.
+- `docs/compilers/fuzz.py SEED COUNT --printed` compares random functions four ways: as written,
+  compiled by GCC; as the core computes them; and as printed, compiled by GCC with UBSan and by
+  Clang at `-O1` (skipped when `clang` is not on PATH).
 
 The two paths disagree where Lean's compiler merges or drops platform calls that only read their
 model: the printed C makes every call the source has.
