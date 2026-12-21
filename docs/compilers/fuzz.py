@@ -24,7 +24,9 @@ array and an array parameter to helpers taking `T a[]` and `const struct P a[]`,
 the same way. C leaves those undefined, so these two kinds are compared only between the core and
 the printed C, not with GCC. Functions of the kind `strings` initialize local and static arrays of
 `char`, `int8_t` and `uint8_t` from string literals with escapes, some without room for the zero,
-and write and read them in bounds.
+and write and read them in bounds. The printed C is compiled with `-funsigned-char`, as the kernel
+and ARM64 Linux have `char`, and `arrays` of `char` declare struct members and a local of a
+typedef of `char`.
 
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
@@ -300,7 +302,10 @@ def arrays(i, t):
   # The function C code calls takes the `char`s as what they are in the core.
   pt = 'int8_t' if t == 'char' else t
   bytes_ = t in ('char', 'int8_t', 'uint8_t')
-  helpers = (f'struct P{i} {{ {t} m; {t} n; }};\n'
+  # A typedef of `char` too, which is printed `int8_t` as `char` is.
+  nt = f'C{i}' if t == 'char' else t
+  helpers = ((f'typedef char C{i};\n' if t == 'char' else '') +
+             f'struct P{i} {{ {t} m; {nt} n; }};\n'
              f'struct Q{i} {{ {t} k[3]; uint8_t tag; }};\n'
              f'void f{i}_put({t} a[], {it} x, {t} v) {{ a[x] += v; a[x + 1] ^= a[x]; }}\n'
              f'void f{i}_fwd({t} a[], {it} x, {t} v) {{ f{i}_put(a, x, v); f{i}_put(a, x - 1, v); }}\n'
@@ -327,7 +332,7 @@ def arrays(i, t):
           f'struct Q{i} q = {{ .tag = 3 }}; '
           f'struct P{i} ps[2] = {{ {{ px, py }}, {{ .n = pz }} }}; ')
   body += ' '.join(pick(stmts)() for _ in range(random.choice([3, 4, 5, 6])))
-  body += (f' {t} s1 = f{i}_sum(a, {pick(["3", "4", "6"])}); '
+  body += (f' {nt} s1 = f{i}_sum(a, {pick(["3", "4", "6"])}); '
            f'{t} s2 = f{i}_sum(q.k, {pick(["2", "3", "5"])}); ')
   outs = ['s1', 's2']
   if bytes_:
@@ -609,8 +614,10 @@ def printed_results(fs, accepted, lean, out, seed):
       '#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <string.h>\n' +
       protos + c_main([f if i in texts else None for i, f in enumerate(fs)]))
   exe = os.path.join(out, f'printed{seed}')
+  # `-funsigned-char`, as in the kernel and on ARM64 Linux: the printed C must not rely on `char`
+  # being signed, as the core's is.
   r = subprocess.run(['gcc', '-std=gnu11', '-Wall', '-Wextra', '-Wno-unused', '-Wno-type-limits',
-                      '-Wno-div-by-zero', '-O1', '-fwrapv', '-fsanitize=undefined',
+                      '-Wno-div-by-zero', '-O1', '-fwrapv', '-funsigned-char', '-fsanitize=undefined',
                       '-fno-sanitize-recover', main_c, *paths, '-o', exe], capture_output=True, text=True)
   if r.returncode:
     sys.exit(r.stderr[:4000])
