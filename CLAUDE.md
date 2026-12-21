@@ -11,7 +11,7 @@ C syntax for Lean 4 (`CStyle/`), with proofs that structs with C's layout behave
 - `./bazel run //:gazelle` after changing imports. Hand-written targets in BUILD files are kept.
 - `lake build` is for Lake users of the library. Run it when changing `lakefile.lean` (a new test
   module goes in its `CStyleTest` roots); CI will run it on every change once the project has CI.
-  `bench/compile_time.py` and `docs/compilers/fuzz.py` also need it first.
+  `docs/compilers/fuzz.py` needs it first; `bench/compile_time.py` runs it itself.
 
 ## Commits
 
