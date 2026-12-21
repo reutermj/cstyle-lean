@@ -341,14 +341,14 @@ def str_lit():
 
 def strings(i):
   """A function on arrays of `char`, `int8_t` or `uint8_t` initialized from string literals: a local
-  one of the string's length, of more, padded with zeros, or of exactly its bytes, without the
-  zero, and a static one, which it only reads. It writes and reads them in bounds, as C defines:
-  (helpers, params, body)."""
+  one and a static one, which it only reads, each of the string's length, of more, padded with
+  zeros, or of exactly its bytes, without the zero. It writes and reads them in bounds, as C
+  defines: (helpers, params, body)."""
   pick = random.choice
   et = pick(['char', 'int8_t', 'uint8_t'])
   lit, k = str_lit()
   glit, gk = str_lit()
-  gn = gk + 1 + pick([0, 0, 2])
+  gn = pick([gk + 1, gk + 3, max(gk, 1)])
   n, decl = pick([(k + 1, f'{et} s[] = {lit};'), (k + 1 + pick([1, 4]), None),
                   (max(k, 1), None)])
   decl = decl or f'{et} s[{n}] = {lit};'
