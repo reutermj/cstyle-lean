@@ -2378,7 +2378,8 @@ theorem read_of_unionCopy {c : CValue α} (hc : c.Framed) (W : Nat) (z R : ρ) (
     c.read (copyBits z 0 R 0 W ((W + 63) / 64)) m = c.read R m := by
   have := read_of_bits hc (copyBits z 0 R 0 W ((W + 63) / 64)) R 0 m W (Nat.le_of_ble_eq_true hm)
     (by rw [capacity_copyBits]; exact hz) (by omega) fun j hj => by
-      rw [copyBits_bit z 0 R 0 W _ j (by omega) (by omega) (by omega) (by omega), if_pos ⟨Nat.zero_le _, by omega⟩, Nat.sub_zero]
+      rw [copyBits_bit z 0 R 0 W _ j (by omega) (by omega) (by omega) (by omega),
+        if_pos ⟨Nat.zero_le _, by omega⟩, Nat.sub_zero]
   rwa [Nat.zero_add] at this
 
 /-- Element `i` of an array, as read, with the element's width as a literal. -/
