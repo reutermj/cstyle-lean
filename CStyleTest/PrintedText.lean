@@ -455,9 +455,12 @@ uint32_t polled(uint32_t n)
 #eval IO.print (c_source% [both, stepped, polled])
 
 uint32_t next_count(void) { count += 1; return count; }
-uint32_t mixed(uint32_t x) { return next_count() + owner[3]; }
+uint32_t peek_count(void) { return count; }
+-- The core calls `peek_count`, which reads `count`, before `next_count` writes it. The elaborator
+-- refuses to read `count` itself beside the call, but not a call that reads it.
+uint32_t mixed(uint32_t x) { return peek_count() + next_count(); }
 /--
-error: cannot print `mixed` as C: `next_count ( ) + owner [ 3 ]`: it calls a function that writes something, and also reads a static variable, an array the call is passed, through a pointer or through another call, which the call may change: make it two statements
+error: cannot print `mixed` as C: `peek_count ( ) + next_count ( )`: it calls a function that writes something, and beside it another function, which may read what the first writes: make it two statements
 -/
 #guard_msgs in
 example := c_source% [mixed]

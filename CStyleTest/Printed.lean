@@ -276,6 +276,17 @@ implements uint32_t order(dev *d, uint32_t x) {
   return r ^ plat_read(slot);
 }
 
+/-! Reads beside a call that writes something else, which is made before the statement: the
+elaborator refuses to read beside a call what it writes. -/
+export uint32_t beside<model *m>(uint32_t i, uint32_t *p, uint32_t *q) { return i; }
+implements uint32_t beside(uint32_t i, uint32_t *p, uint32_t *q) {
+  uint32_t r = jump(i & 3) + table[i & 7] + flags[i % 300];
+  uint32_t got = 0;
+  r += *p + (put(i & 7, *q, &got) ? got : 1) + flags[i & 255];
+  *q += r;
+  return r + sum();
+}
+
 export status claim<model *m>(dev *d, uint32_t *slot, dev **prev) { return 0; }
 implements status claim(dev *d, uint32_t *slot, dev **prev) {
   if (d == NULL) return FULL;

@@ -440,25 +440,21 @@ meta def transGlobal (s : Syntax) (x : Name) : FnM Typed := do
 
 mutual
 
-/-- Whether `e` reads something a call could change. -/
-meta partial def readsShared (statics : Std.HashSet String) : E → Bool
-  | .lit .. | .named .. | .zero _ => false
-  | .var _ x => statics.contains x || x.startsWith "*"
-  | .index _ a _ i => statics.contains a || readsShared statics i
+/-- Whether `e` calls a function. -/
+meta partial def hasCall : E → Bool
+  | .lit .. | .named .. | .zero _ | .var .. => false
   | .call .. => true
-  | .neg _ a | .compl _ a | .not a | .cast _ _ a => readsShared statics a
-  | .bin _ _ a b | .cmp _ _ a b | .land a b | .lor a b =>
-    readsShared statics a || readsShared statics b
-  | .cond _ c a b => readsShared statics c || readsShared statics a || readsShared statics b
-  | .load _ p | .field _ p .. => placeShared statics p
-  | .init _ ms => ms.any (readsShared statics ·.2)
-  | .strnlen _ p n => placeShared statics p || readsShared statics n
+  | .index _ _ _ a | .neg _ a | .compl _ a | .not a | .cast _ _ a => hasCall a
+  | .bin _ _ a b | .cmp _ _ a b | .land a b | .lor a b => hasCall a || hasCall b
+  | .cond _ c a b => hasCall c || hasCall a || hasCall b
+  | .load _ p | .field _ p .. => placeHasCall p
+  | .init _ ms => ms.any (hasCall ·.2)
+  | .strnlen _ p n => placeHasCall p || hasCall n
 
-meta partial def placeShared (statics : Std.HashSet String) : CAst.Place → Bool
-  | .var x => statics.contains x
-  | .deref _ => true
-  | .member p _ => placeShared statics p
-  | .index p _ i => placeShared statics p || readsShared statics i
+meta partial def placeHasCall : CAst.Place → Bool
+  | .var _ | .deref _ => false
+  | .member p _ => placeHasCall p
+  | .index p _ i => placeHasCall p || hasCall i
 
 end
 
@@ -520,18 +516,14 @@ meta def hoisting (x : FnM α) : FnM (Array S × α) := do
   modify fun s => { s with pre := old }
   return (pre, r)
 
-/-- Checks that making the calls `pre` before evaluating `e` changes nothing `e` reads. -/
+/-- Checks that making the calls `pre` before evaluating `es` changes nothing `es` reads. The
+elaborator refuses to read beside a call what the call writes, through its arguments or as a static
+variable (see docs/printing-c.md). It allows a call beside it of a function that reads a static
+variable the call writes, which the core makes in turn. -/
 meta def checkOrder (s : Syntax) (pre : Array S) (es : List E) : FnM Unit := do
-  if pre.isEmpty then return
-  -- An array passed to a call may be written by it, as a static variable may.
-  let passed := pre.toList.flatMap fun
-    | .call _ _ args => args.filterMap fun | .arr p _ => some p.root | _ => none
-    | _ => []
-  let statics := (← staticNames).insertMany passed
-  if es.any (readsShared statics) then
-    refuse s "it calls a function that writes something, and also reads a static variable, an \
-      array the call is passed, through a pointer or through another call, which the call may \
-      change: make it two statements"
+  if !pre.isEmpty && es.any hasCall then
+    refuse s "it calls a function that writes something, and beside it another function, which \
+      may read what the first writes: make it two statements"
 
 /-- Translates `s` as an inner C scope: its declarations, and what is learned of them, end with
 it. -/
@@ -1248,8 +1240,10 @@ meta partial def transAssignS (s : Syntax) : FnM (Array S) := do
     | none =>
       let rhs := unparen s[2]
       -- A call stores its result itself, unless the place may be out of bounds, since the call is
-      -- made either way, or has an index the call could change: C leaves open whether
-      -- `a[j] = f(&j);` reads `j` before the call or after.
+      -- made either way, or has an index that is not a constant: C leaves open whether the index is
+      -- computed before the call or after, and the core computes it after. The elaborator refuses
+      -- an index that reads what the call writes, as in `a[j] = f(&j);`, but a temporary keeps the
+      -- printed C from depending on that.
       if rhs.isOfKind ``eCall && pl.guards.isEmpty && pl.p.indexes.all (·.const?.isSome) then
         let r ← transCall rhs (some fun t' => if t' == pl.t then some pl.dest else none)
         return (pl, r.map (convTo · pl.t))

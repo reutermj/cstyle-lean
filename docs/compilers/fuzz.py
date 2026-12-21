@@ -296,6 +296,8 @@ def structs(i, t):
       lambda: f'ua[{pick(idx)}].lo = (uint8_t){e()};',
       lambda: f'ua[{pick(idx)}].w {pick(["=", "+="])} {e()};',
       lambda: f'{{ {t} g = f{i}_get(&{pick(["s", "a[1]", "q.p"])}); s.n ^= g; }}',
+      # Objects and the static array read beside a call.
+      lambda: f'{{ {t} g = f{i}_get(&{pick(["s", "a[1]", "q.p"])}) + {e()}; s.n ^= g; }}',
       lambda: f'if ({e()} > {e()}) {{ {pick(objs)}.m = {e()}; }}',
   ]
   init = pick([f'struct P{i} s = {{ px, py }};', f'struct P{i} s = {{ .n = pz }};',
@@ -355,6 +357,8 @@ def arrays(i, t):
       lambda: f'{{ {t} g = f{i}_at(ps, {pick(idx)}); a[1] ^= g; }}',
       lambda: f'{pick(["a", "q.k"])}[{pick(idx)}] = {v()};',
       lambda: f'ps[{pick(idx)}].m += {v()};',
+      # The array a call is passed, read beside it.
+      lambda: f'a[{pick(idx)}] += f{i}_sum({pick(["a", "q.k"])}, 3) + a[{pick(idx)}];',
   ]
   body = (f'{it} x = ({it})px; {it} y = ({it})pz; {t} a[4] = {{ px, py }}; '
           f'struct Q{i} q = {{ .tag = 3 }}; '

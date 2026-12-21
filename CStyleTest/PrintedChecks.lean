@@ -13,6 +13,7 @@ set_option linter.unusedVariables false
 typedef struct dev dev;
 struct pt { uint32_t x; uint32_t y; };
 union un { uint32_t a; uint16_t b; };
+struct pk { uint32_t x; uint32_t k[3]; };
 static uint32_t s;
 uint32_t bump(void) { s += 1; return s; }
 uint32_t inc(uint32_t *p) { *p += 1; return *p; }
@@ -283,10 +284,22 @@ error: `a[0]` is read beside the call of `clear`, which writes through `a`: C le
 uint32_t read_passed_array(void) { uint32_t a[2] = {1, 2}; return a[0] + clear(a); }
 
 /--
+error: `q.k[1]` is read beside the call of `clear`, which writes through `q.k`
+-/
+#guard_msgs (substring := true) in
+uint32_t read_member_array(struct pk q) { return q.k[1] * 10 + clear(q.k); }
+
+/--
 error: `u.a` is read beside the call of `inc16`, which writes through `&u.b`, in the same union: C leaves open which comes first. Make the call, or the read, in a statement of its own
 -/
 #guard_msgs (substring := true) in
 uint32_t read_union(void) { union un u = {0}; return u.a + inc16(&u.b); }
+
+/--
+error: `q->k[1]` is read beside the call of `clear`, which writes through `q->k`
+-/
+#guard_msgs (substring := true) in
+uint32_t read_member_array_index(struct pk *q) { uint32_t a[4] = {0}; a[q->k[1] & 3] = clear(q->k); return a[0]; }
 
 /--
 error: `j` is read beside the call of `inc`, which writes through `&j`: C leaves open which comes first. Make the call, or the read, in a statement of its own

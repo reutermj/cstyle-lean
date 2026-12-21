@@ -254,12 +254,16 @@ rejects:
 | Names: unknown types, a member of a scalar or an array (Lean's dot notation), an assignment to a `const` or to what is not an object | `nosuch_t x;`, `x.toUInt64`, `(x + 1) = 2;` |
 | Arguments: how many, and their types: where an array is taken, one of another element type, or a `const` one where the parameter is not; where a pointer is taken, no pointer, or the address of another type or of an array | `take(a)` for a `uint16_t a[2]` |
 | A call that writes something in an arm of `?:` | `c ? bump() : 0` |
+| A read beside a call of what the call writes: through `&x`, a pointer or an array it is passed, a member's array included, in another member of a union, or as a static variable; also in an index of where the call's result is stored | `s + bump()`, `a[j] = inc(&j);` |
 | Pointer arguments that overlap, where the function writes through one | `add_to(&x, &x)` |
 
-The last two matter to the printed C itself. It makes a call that writes something before the
-statement it is in, which must not be where the call may not be made.
-And it passes pointers where the core copies the values in and out, which differs where pointer
-arguments overlap.
+The last three matter to the printed C itself. It makes a call that writes something before the
+statement it is in, where the core makes it in turn, left to right: so the call must not be where it
+may not be made, and nothing else the statement reads may be what the call writes. And it passes
+pointers where the core copies the values in and out, which differs where pointer arguments
+overlap. One case is left to the printer, which refuses it: a call beside it of a function that
+reads what it writes, as in `peek() + bump()`, where `peek` reads the static variable that `bump`
+writes and the core calls `peek` first.
 
 ## What C callers must do
 
