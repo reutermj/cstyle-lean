@@ -52,6 +52,18 @@ union Bits16 {
   uint16_t b : 12;
 };
 
+-- Only a bit field: the union's bits end within its one byte.
+union Only {
+  uint8_t b : 4;
+};
+
+-- Its lemmas read the members through the union's copy.
+struct HoldsBits {
+  uint8_t tag;
+  union Bits u;
+  uint8_t tail;
+};
+
 static uint32_t pun() {
   union Value v = {0};
   v.f = 1.0f;
@@ -91,6 +103,18 @@ static uint16_t bits16() {
   return u.b;
 }
 
+static uint8_t only() {
+  union Only u = {};
+  u.b = 0x1f;
+  return u.b;
+}
+
+static uint32_t holds_bits() {
+  struct HoldsBits h = { .tag = 1, .tail = 2 };
+  h.u.b = 0xabc;
+  return h.u.b + (uint32_t)h.u.c + (uint32_t)h.tag + (uint32_t)h.tail;
+}
+
 static double word() {
   Word w = { .d = 2.5 };
   return w.d;
@@ -103,6 +127,8 @@ static double word() {
 #guard word == 2.5
 #guard bits_low == 0xbc
 #guard bits16 == 0x312
+#guard only == 0xf
+#guard holds_bits == 0xabc + 0xbc + 1 + 2
 
 /-! A member reads back what was written; a union nested in a struct is a member like any other. -/
 
