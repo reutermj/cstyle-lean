@@ -1369,15 +1369,44 @@ meta def heapArrElem? (ty : Expr) : Lean.Elab.Term.TermElabM (Option Expr) := do
   | .some _ => return some (← instantiateMVars α)
   | _ => return none
 
-/-- Whether `t`, a translated argument, is `NULL` (`c_null%`). -/
-meta def isNullTerm (t : Syntax) : Bool :=
-  (unparenTerm t).isOfKind ``cNull
+/-- The type of `f`'s explicit parameter `k`, if it does not depend on the others. -/
+meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Expr) := do
+  let some n ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo f catch _ => pure none)
+    | return none
+  let some info := (← getEnv).find? n | return none
+  let mut ty := info.type
+  let mut j := 0
+  repeat
+    let .forallE _ d b bi := ty | return none
+    if bi.isExplicit then
+      if j == k then return if d.hasLooseBVars then none else some d
+      j := j + 1
+    ty := b
+  return none
+
+/-- Whether a value of `ty` is one of C's numbers (`arithTy?`), `Bool`, a literal's `Nat`, or a C
+struct: one that C does not pass where a pointer is expected. Other types, such as fixed arrays,
+may be held by reference. -/
+meta def isCValueTy (ty : Expr) : Lean.Elab.Term.TermElabM Bool := do
+  let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
+  let env ← getEnv
+  let value := match ty.getAppFn with
+    | .const n _ => [``Bool, ``Nat, ``Int].contains n || env.contains (n ++ `cLayout)
+    | _ => false
+  return value || (← arithTy? ty).isSome
+
+/-- Whether `t`, translated argument `k` of `f`, is `NULL` (`c_null%`) where `f` takes the value
+the pointer points to, a number or a C struct, as a parameter used only through `*p` or `p->x`
+does: there is no object to pass. A parameter of a pointer type holds `NULL`. -/
+meta def isNullForValue (f : Syntax) (k : Nat) (t : Syntax) : Lean.Elab.Term.TermElabM Bool := do
+  unless (unparenTerm t).isOfKind ``cNull do return false
+  let some pt ← paramType? f k | return false
+  isCValueTy pt
 
 /-- Whether `a`, an argument of a `c_call%`, may be a reference: an address, or of a pointer or
 array type, other than `NULL`. An argument that does not elaborate may be one too. -/
 meta def isRefArg (a : Syntax) : Lean.Elab.Term.TermElabM Bool := do
   if a.isOfKind ``cAddr then return true
-  if isNullTerm a then return false
   -- A value stored to the parameter takes its type from it: the value's own type is inside.
   let a := if a.isOfKind ``cStore then a[1] else a
   let saved ← saveState
@@ -1412,13 +1441,17 @@ meta def paramText (f : Syntax) : Lean.Elab.Term.TermElabM (Nat → String) := d
     | some x => s!"its parameter `{x}`"
     | none => s!"its argument {k + 1 - n - statics.size}"
 
-/-- The error for argument `k` of a call of `f`, `a`, which `f` writes through, where it is not a
-reference, so the write cannot go back, or is `NULL`, which C does not write through. -/
-meta def refArgError (f : Syntax) (k : Nat) (a : Syntax) : Lean.Elab.Term.TermElabM String := do
-  let writes := s!"`{f.getId.eraseMacroScopes}` writes through {(← paramText f) k}"
-  if isNullTerm a then return s!"{writes}, so the argument for it cannot be `NULL`"
-  return s!"{writes}, so the argument for it must be an array, a pointer or an address, `&x`, \
-    for the write to go back to"
+/-- The error for argument `k` of a call of `f`, which `f` writes through, where it is not a
+reference, so the write cannot go back. -/
+meta def refArgError (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM String := do
+  return s!"`{f.getId.eraseMacroScopes}` writes through {(← paramText f) k}, so the argument for \
+    it must be an array, a pointer or an address, `&x`, for the write to go back to"
+
+/-- The error for `NULL` as argument `k` of `f`, where `f` takes the value it points to
+(`isNullForValue`). -/
+meta def nullArgError (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM String := do
+  return s!"`{f.getId.eraseMacroScopes}` uses {(← paramText f) k} only for what it points to, so \
+    the argument for it cannot be `NULL`"
 
 /-- Why the call of `f`, which takes the parameters `refs` by reference, cannot be in an expression
 where it is, `place` (see `c_call%`), with the arguments `args`. -/
@@ -1441,18 +1474,25 @@ meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) (args : A
     let bad ← refs.findM? fun k => do
       if isStatic k then return false
       let some a := args[k]? | return false
-      return !(← isRefArg a)
-    if let some k := bad then return ← refArgError f k args[k]!
+      return (← isNullForValue f k a) || !(← isRefArg a)
+    if let some k := bad then
+      return ← if ← isNullForValue f k args[k]! then nullArgError f k else refArgError f k
     return s!"{writes}, so a call of it can only be a statement, an assignment's value, an \
       initializer or a `return`, or in an `if` or `while` condition, for the writes to go back"
 
 @[term_elab cCall] meta def elabCCall : Lean.Elab.Term.TermElab := fun stx expected? => do
   let refs ← refsOf stx[2]
-  if !refs.isEmpty then
+  -- A call passing `NULL` for every pointer `f` writes through, where the parameter holds it, has
+  -- nothing to write back, wherever it is.
+  let nothingBack ← refs.allM fun k => do
+    let some a := stx[3].getArgs[k]? | return false
+    return (unparenTerm a).isOfKind ``cNull && !(← isNullForValue stx[2] k a)
+  if !nothingBack then
     throwOnceAt stx[2] (← refCallError stx[2] refs (stx[1].isStrLit?.getD "") stx[3].getArgs)
   let f : Ident := ⟨stx[2]⟩
   let args ← stx[3].getArgs.mapIdxM fun k a => `(c_arg% $f $(Syntax.mkNumLit (toString k)) $(⟨a⟩))
-  Lean.Elab.Term.elabTerm (← if args.isEmpty then pure (f : Term) else `($f $args*)) expected?
+  let call ← if args.isEmpty then pure (f : Term) else `($f $args*)
+  Lean.Elab.Term.elabTerm (← if refs.isEmpty then pure call else `(c_res% $f $call)) expected?
 
 /-- The heap arrays of wider scalars kept in a `ByteArray`: the element type, the array's name, the
 element's width, the `ByteArray` read and write it uses, and how its value is that read's. -/
@@ -1752,21 +1792,6 @@ syntax (name := cReadOrder) "c_readorder%" ident num cexpr cexpr (term:max)? : t
   | none, some x => Lean.Elab.Term.elabTerm x expected?
   | none, none => throwErrorAt stx[1] "argument {k + 1} of `{stx[1]}` is not a pointer"
 
-/-- The type of `f`'s explicit parameter `k`, if it does not depend on the others. -/
-meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Expr) := do
-  let some n ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo f catch _ => pure none)
-    | return none
-  let some info := (← getEnv).find? n | return none
-  let mut ty := info.type
-  let mut j := 0
-  repeat
-    let .forallE _ d b bi := ty | return none
-    if bi.isExplicit then
-      if j == k then return if d.hasLooseBVars then none else some d
-      j := j + 1
-    ty := b
-  return none
-
 @[term_elab cArg] meta def elabCArg : Lean.Elab.Term.TermElab := fun stx expected? => do
   let e : Term := ⟨stx[3]⟩
   -- A function's own recursive calls see its type only as expected.
@@ -1796,22 +1821,11 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
   try Lean.Elab.Term.ensureHasType expected? v
   catch ex => throw (if (← instantiateMVars v).hasSyntheticSorry then ex else err)
 
-/-- Whether a value of `ty` is one of C's numbers (`arithTy?`), `Bool`, a literal's `Nat`, or a C
-struct: one that C does not pass where a pointer is expected. Other types, such as fixed arrays,
-may be held by reference. -/
-meta def isCValueTy (ty : Expr) : Lean.Elab.Term.TermElabM Bool := do
-  let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
-  let env ← getEnv
-  let value := match ty.getAppFn with
-    | .const n _ => [``Bool, ``Nat, ``Int].contains n || env.contains (n ++ `cLayout)
-    | _ => false
-  return value || (← arithTy? ty).isSome
-
 @[term_elab cValArg] meta def elabCValArg : Lean.Elab.Term.TermElab := fun stx expected? => do
   let f : Ident := ⟨stx[1]⟩
   let k := stx[2].isNatLit?.getD 0
   if (← refsOf f).contains k then
-    if isNullTerm stx[3] then throwError (← refArgError f k stx[3])
+    if ← isNullForValue f k stx[3] then throwError (← nullArgError f k)
     -- Elaborated alone, a pointer or an array is of its own type.
     let saved ← saveState
     let ty? ← try
@@ -1821,7 +1835,7 @@ meta def isCValueTy (ty : Expr) : Lean.Elab.Term.TermElabM Bool := do
       catch _ => pure none
     saved.restore
     if let some ty := ty? then
-      if ← isCValueTy ty then throwError (← refArgError f k stx[3])
+      if ← isCValueTy ty then throwError (← refArgError f k)
   Lean.Elab.Term.elabTerm (← `(c_arg% $f $(⟨stx[2]⟩) $(⟨stx[3]⟩))) expected?
 
 @[term_elab cMemberArg] meta def elabCMemberArg : Lean.Elab.Term.TermElab := fun stx expected? => do
@@ -1829,7 +1843,7 @@ meta def isCValueTy (ty : Expr) : Lean.Elab.Term.TermElabM Bool := do
   let ty ← Lean.Meta.whnfR (← instantiateMVars (← Lean.Meta.inferType v))
   if ty.getAppFn.isMVar then Lean.Elab.Term.tryPostpone
   if (← refsOf stx[1]).contains (stx[2].isNatLit?.getD 0) && (← isCValueTy ty) then
-    throwError (← refArgError stx[1] (stx[2].isNatLit?.getD 0) stx[3])
+    throwError (← refArgError stx[1] (stx[2].isNatLit?.getD 0))
   return v
 
 @[term_elab cPtr] meta def elabCPtr : Lean.Elab.Term.TermElab := fun stx expected? => do

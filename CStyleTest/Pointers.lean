@@ -468,21 +468,38 @@ u32 member_array(Shape s) {
 
 #guard member_array default == 1 * 10 + 2
 
-/-! `NULL` where the callee writes through the pointer is an error, alone or beside an address:
-C's write through it is undefined. -/
+/-! `NULL` where the callee uses the parameter only for what it points to is an error: there is no
+object to pass. A parameter the callee compares with `NULL` is a pointer, which holds it, and a call
+passing `NULL` for every pointer it writes through has nothing to write back. -/
 
-/-- error: `add_to` writes through its parameter `b`, so the argument for it cannot be `NULL` -/
+/-- error: `add_to` uses its parameter `b` only for what it points to, so the argument for it cannot
+be `NULL` -/
 #guard_msgs in
 u32 null_beside_address(void) { u32 y = 0; add_to(&y, NULL); return y; }
 
-/-- error: `inc` writes through its parameter `b`, so the argument for it cannot be `NULL` -/
+/-- error: `inc` uses its parameter `b` only for what it points to, so the argument for it cannot be
+`NULL` -/
 #guard_msgs in
 u32 null_alone(void) { inc((NULL)); return 0; }
 
-/-- error: `fill_both` writes through its parameter `a`, so the argument for it cannot be `NULL` -/
-#guard_msgs in
-u32 null_for_array(void) { u32 y = 0; fill_both(NULL, &y); return y; }
-
-/-- error: `scale_tick` writes through its parameter `p`, so the argument for it cannot be `NULL` -/
+/-- error: `scale_tick` uses its parameter `p` only for what it points to, so the argument for it
+cannot be `NULL` -/
 #guard_msgs in
 i32 null_for_struct(void) { return scale_tick(NULL); }
+
+void maybe_set(u32 *a, u32 *p) { *a = 2; if (p != NULL) *p = 1; }
+u32 maybe_mid(Mid *p) { if (!p) return 7; p->m = 1; return 1; }
+u32 maybe_tick(u32 *p) { ticks += 1; if (p) *p = 1; return ticks; }
+
+u32 null_tested(void) {
+  u32 y = 0;
+  maybe_set(&y, NULL);
+  maybe_mid(NULL);
+  return y * 10 + maybe_mid(NULL) + (maybe_mid(NULL) == 7 ? 100 : 0);
+}
+
+#guard null_tested == 2 * 10 + 7 + 100
+
+u32 null_tested_tick(void) { return maybe_tick(NULL); }
+
+#guard null_tested_tick 4 == (5, 5)
