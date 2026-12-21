@@ -84,6 +84,11 @@ in the same way it relies on `-fwrapv`. With `union word { uint8_t low; uint32_t
 differential test of `CStyleTest/Printed.lean` checks it (`shapes`, `punned`), and so does
 `fuzz.py --printed`.
 
+A string initializes an array of `int8_t` or `uint8_t` in the printed C, which is valid C only for
+an array of a character type. ISO C allows `int8_t` and `uint8_t` to be other integer types; the
+printed C relies on their being `signed char` and `unsigned char`, as they are with GCC, Clang and
+the kernel (`s8`, `u8`).
+
 ## Targets
 
 The same file builds for three targets. Libc is allowed where there is one and never assumed: what

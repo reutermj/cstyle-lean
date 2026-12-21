@@ -1344,6 +1344,7 @@ meta partial def stringInit? (decl : Syntax) (t : Ty) : FnM (Option (Nat × List
     refuse decl "a string initializes only an array of `int8_t` or `uint8_t`"
   let bs ← match strLitBytes i[0] with
     | .ok bs => pure bs
+    -- Unreachable: `c_str%` has already rejected the source.
     | .error msg => refuse i msg
   let n ← arrayLen decl (bs.length + 1)
   -- The core keeps the first `n` bytes, where C refuses the initializer.
