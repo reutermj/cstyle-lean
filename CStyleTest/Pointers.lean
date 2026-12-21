@@ -105,3 +105,70 @@ theorem nested_in_m (o : Outer) (xs : Array Mid) :
 
 theorem scale_x (v : V) (k : i32) : (scale v k).2.x = v.x * k := by
   simp [scale]
+
+/-! `*`, `->` and `.` on what C allows them on only. A pointer parameter used only through `p->x`
+takes the value, and a static variable is taken through a pointer, so the core cannot tell `*x`
+from `x`, or `p.x` from `p->x`, by their types. -/
+
+/-- error: `x` is not a pointer: it cannot be dereferenced -/
+#guard_msgs in
+u32 deref_scalar(u32 x) {
+  return *x;
+}
+
+/-- error: `n` is not a pointer: it cannot be dereferenced -/
+#guard_msgs in
+u32 deref_local(void) {
+  u32 n = 2;
+  return *n;
+}
+
+static u32 ticks;
+
+/-- error: `ticks` is not a pointer: it cannot be dereferenced -/
+#guard_msgs in
+u32 deref_static(void) {
+  return *ticks;
+}
+
+/-- error: `a` is an array: its first element is `a[0]` -/
+#guard_msgs in
+u32 deref_array(u32 a[]) {
+  return *a;
+}
+
+/-- error: `v` is not a pointer: its member is `v.x` -/
+#guard_msgs in
+i32 arrow_value(V v) {
+  return v->x;
+}
+
+/-- error: `p` is a pointer: the member it points to is `p->x` -/
+#guard_msgs in
+i32 dot_pointer(V *p) {
+  return p.x;
+}
+
+/-- error: `p` is a pointer: the member it points to is `p->x` -/
+#guard_msgs in
+void dot_pointer_write(V *p) {
+  p.x = 3;
+}
+
+/-- error: `*p` is a pointer: the member it points to is `(*p)->x` -/
+#guard_msgs in
+i32 dot_out_param(V **p) {
+  return (*p).x;
+}
+
+/-- error: a member or element that is not a pointer cannot be dereferenced -/
+#guard_msgs in
+i32 arrow_member(Mid m) {
+  return m.in->m;
+}
+
+/-- error: a member or element that is not a pointer cannot be dereferenced -/
+#guard_msgs in
+void arrow_member_write(Outer *p) {
+  p->mid->m = 1;
+}

@@ -2107,12 +2107,13 @@ meta partial def transPath (e : TSyntax `cexpr) :
   | ``eMember =>
     let (base, steps) ← transPath ⟨raw[0]⟩
     return (base, steps ++ (← members raw[2]))
+  -- `^` has the position of its expression, for errors about it.
   | ``eArrow =>
     let (base, steps) ← transPath ⟨raw[0]⟩
-    return (base, steps ++ #[← `(cpathStep| ^)] ++ (← members raw[2]))
+    return (base, steps ++ #[← withRef raw `(cpathStep| ^)] ++ (← members raw[2]))
   | ``eDeref =>
     let (base, steps) ← transPath ⟨raw[1]⟩
-    return (base, steps.push (← `(cpathStep| ^)))
+    return (base, steps.push (← withRef raw `(cpathStep| ^)))
   | ``eParen => transPath ⟨raw[1]⟩
   | ``eIndex =>
     let (base, steps) ← transPath ⟨raw[0]⟩
@@ -3715,6 +3716,86 @@ meta partial def cTokens (s : Syntax) : List String :=
   else if s.isIdent then [s.getId.eraseMacroScopes.toString (escape := false)]
   else s.getArgs.toList.flatMap cTokens
 
+/-- A variable as `pointerUseError?` knows it: the number of `*`s in its type, and whether it is an
+array. -/
+abbrev PtrDecl := Nat × Bool
+
+/-- The number of `*`s in the type of `e`, if `e` is a variable or reached from one through `*`
+and subscripts. An array counts as one more. -/
+meta partial def ptrDepth? (vars : Std.HashMap Name PtrDecl) (e : Syntax) : Option Nat :=
+  let e := unparen e
+  match e.getKind with
+  | ``eVar => (vars.get? e[0].getId).map fun (n, isArray) => if isArray then n + 1 else n
+  | ``eDeref => (ptrDepth? vars e[1]).map (· - 1)
+  | ``eIndex => (ptrDepth? vars e[0]).map (· - 1)
+  | _ => none
+
+/-- The first use in the function `d` of `*`, `->` or `.` that C rejects for the type of what it
+is used on: `*x` or `x->m` where `x` is not a pointer, `x.m` where it is one. The core would read
+`*x` as `x` and `x.m` as `x->m`: a pointer parameter used only through it takes the value (see
+`transFun`), and a static variable is taken through a pointer (see `withStatics`), so the types
+there cannot tell. `statics` are the module's static variables. -/
+meta partial def pointerUseError? (d : Syntax) (statics : Array (Name × PtrDecl)) :
+    Option (Syntax × String) :=
+  let params := d[6].getSepArgs.filterMap fun p =>
+    (optional? p[3]).map fun x => (x.getId, (p[2].getNumArgs, p[3][1].getNumArgs != 0))
+  let vars := (statics ++ params).foldl (fun m (x, v) => m.insert x v) {}
+  match (go d[8]).run' vars with
+  | .error e => some e
+  | .ok () => none
+where
+  text (s : Syntax) : String := String.join (cTokens s)
+  /-- `s` as the operand of `.` or `->`. -/
+  operand (s : Syntax) : String := if s.isOfKind ``eVar then text s else s!"({text s})"
+  check (vars : Std.HashMap Name PtrDecl) (s : Syntax) : Option String :=
+    let isArray (b : Syntax) := b.isOfKind ``eVar && (vars.get? b[0].getId).any (·.2)
+    match s.getKind with
+    | ``eDeref =>
+      let b := unparen s[1]
+      if isArray b then some s!"`{text b}` is an array: its first element is `{text b}[0]`"
+      else if ptrDepth? vars b == some 0 then
+        some s!"`{text b}` is not a pointer: it cannot be dereferenced"
+      else none
+    | ``eArrow =>
+      let (b, m) := (unparen s[0], text s[2])
+      if isArray b then
+        some s!"`{text b}` is an array: the member of its first element is `{text b}[0].{m}`"
+      else match ptrDepth? vars b with
+        | some 0 => some s!"`{text b}` is not a pointer: its member is `{operand b}.{m}`"
+        | some (_ + 2) =>
+          some s!"`{text b}` points to a pointer: the member is `(*{operand b})->{m}`"
+        | _ => none
+    | ``eMember =>
+      let b := unparen s[0]
+      if !isArray b && (ptrDepth? vars b).any (· > 0) then
+        some s!"`{text b}` is a pointer: the member it points to is `{operand b}->{text s[2]}`"
+      else none
+    -- `p.x.y` is one identifier.
+    | ``eVar =>
+      match s[0].getId.components with
+      | root :: fields@(_ :: _) =>
+        if (vars.get? root).any fun (n, isArray) => n > 0 && !isArray then
+          let rest := ".".intercalate (fields.map (·.toString (escape := false)))
+          some s!"`{root}` is a pointer: the member it points to is `{root}->{rest}`"
+        else none
+      | _ => none
+    | _ => none
+  go (s : Syntax) : StateT (Std.HashMap Name PtrDecl) (Except (Syntax × String)) Unit := do
+    match s.getKind with
+    | ``sBlock | ``sFor =>
+      -- A block's declarations, and a `for`'s variable, are its own.
+      let saved ← get
+      s.getArgs.forM go
+      set saved
+    | ``cdeclarator =>
+      go s[2]
+      go s[3]
+      modify (·.insert s[1].getId (s[0].getNumArgs, s[2].getNumArgs != 0))
+    | _ =>
+      -- The operands first, so that the innermost mistake is the one reported.
+      s.getArgs.forM go
+      if let some msg := check (← get) s then throw (s, msg)
+
 /-- A parameter as C writes it, `const nh_core **out`. -/
 meta def cParamText (p : Syntax) : String :=
   let quals := if (optional? p[0]).isSome then "const " else ""
@@ -4450,6 +4531,9 @@ meta def staticsDefn (d : Syntax) : Lean.Elab.Command.CommandElabM (Syntax × Ar
       throw ex
   let cmds ← cmds.flatMapM fun c => do
     unless c.isOfKind ``cDefn do return #[c]
+    let statics := (staticsExt.getState (← getEnv)).map fun v =>
+      (v.name, ((if v.isPointer then 1 else 0), v.isArray))
+    if let some (s, msg) := pointerUseError? c[1] statics then throwErrorAt s msg
     if (← Lean.Elab.Command.liftTermElabM (modelParamsOf c[1][4])) == 0 then
       recordSource "function" f c[1]
     let (d, statics) ← staticsDefn c[1]

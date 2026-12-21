@@ -2059,12 +2059,13 @@ where
 inductive Step where
   | field (name : Ident)
   | index (i : Term)
-  /-- `*`: through a pointer; nothing for a reference, which is already the value. -/
-  | deref
+  /-- `*`: through a pointer; nothing for a reference, which is already the value. `ref` is the
+  expression it comes from, for errors. -/
+  | deref (ref : Syntax)
 
 meta def parseStep (s : Syntax) : Step :=
   let s := if s.getNumArgs == 1 then s[0] else s
-  if s.isToken "^" || s[0].isToken "^" then .deref
+  if s.isToken "^" || s[0].isToken "^" then .deref s
   else if s[0].isToken "." then .field ⟨s[1]⟩ else .index ⟨s[1]⟩
 
 /-- A path into a struct with C's layout: where it ends, and what is there. -/
@@ -2420,17 +2421,25 @@ meta def isCArrayParam (e : Expr) : TermElabM Bool := do
 meta def bitFieldRead (m : Member) (e : Expr) : Expr :=
   if m.isBitField then .mdata (KVMap.empty.insert bitFieldKey (.ofNat m.bits)) e else e
 
-/-- `base` with the steps applied, as a C rvalue. -/
-meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr := do
+/-- Fails on `*` of what is reached through a member or element and is not a pointer. Only the
+variable a path starts from can be a reference, already the value (see `Step.deref`). -/
+meta def checkDerefRoot (ref : Syntax) (root : Bool) : TermElabM Unit := do
+  unless root do throwErrorAt ref "a member or element that is not a pointer cannot be dereferenced"
+
+/-- `base` with the steps applied, as a C rvalue. `root` says whether `base` is the variable the
+path starts from. -/
+meta partial def elabPathRead (base : Expr) (steps : List Step) (root := true) :
+    TermElabM Expr := do
   if steps.isEmpty then return base
   let s ← exprToSyntax base
-  if steps matches .deref :: _ | .index _ :: _ then checkNotHandle base
+  if steps matches .deref _ :: _ | .index _ :: _ then checkNotHandle base
   match steps with
-  | .deref :: rest =>
+  | .deref ref :: rest =>
     -- A reference is already the value; a pointer's object is read, zero for `NULL`.
     if ← isPointer base then
-      return ← elabPathRead (← elabTerm (← `(CPtr.get $s)) none) rest
-    return ← elabPathRead base rest
+      return ← elabPathRead (← elabTerm (← `(CPtr.get $s)) none) rest false
+    checkDerefRoot ref root
+    return ← elabPathRead base rest false
   | .index _ :: _ =>
     if ← isPointer base then
       throwError "a pointer to one object cannot be subscripted; allocate an array with `calloc`"
@@ -2444,44 +2453,47 @@ meta partial def elabPathRead (base : Expr) (steps : List Step) : TermElabM Expr
         if rest.isEmpty then
           if let some m := layout.members.find? (·.name == f.getId.eraseMacroScopes.toString) then
             return bitFieldRead m e
-        return ← elabPathRead e rest
+        return ← elabPathRead e rest false
     let (some place, rest) ← walk (← getEnv) layout steps
       | throwError "a struct can only be followed by `.member`"
     let e ← elabTerm (← readPlace s place) none
     if rest.isEmpty then return bitFieldRead place.member e
-    return ← elabPathRead e rest
+    return ← elabPathRead e rest false
   match steps with
-  | .field f :: rest => elabPathRead (← elabTerm (← `($s |>.$f:ident)) none) rest
+  | .field f :: rest => elabPathRead (← elabTerm (← `($s |>.$f:ident)) none) rest false
   | .index i :: rest =>
     if let some arr ← fixedArrayOf? base then
       if let some u ← usizeIndex? i then
         if let some (u, pf) ← boundProof? (mkIdent (arr ++ `getUP)) s u then
-          return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `getUP)) $s $u $pf)) none) rest
-        return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `getU)) $s $u)) none) rest
-      return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `get)) $s $i)) none) rest
+          let e ← elabTerm (← `($(mkIdent (arr ++ `getUP)) $s $u $pf)) none
+          return ← elabPathRead e rest false
+        return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `getU)) $s $u)) none) rest false
+      return ← elabPathRead (← elabTerm (← `($(mkIdent (arr ++ `get)) $s $i)) none) rest false
     if ← isCArrayParam base then
       if let some u ← usizeIndex? i then
-        return ← elabPathRead (← elabTerm (← `(CArray.getU $s $u)) none) rest
-      return ← elabPathRead (← elabTerm (← `(CArray.get $s $i)) none) rest
-    elabPathRead (← elabTerm (← `($s[$i]!)) none) rest
-  | .deref :: rest => elabPathRead base rest
+        return ← elabPathRead (← elabTerm (← `(CArray.getU $s $u)) none) rest false
+      return ← elabPathRead (← elabTerm (← `(CArray.get $s $i)) none) rest false
+    elabPathRead (← elabTerm (← `($s[$i]!)) none) rest false
+  | .deref _ :: rest => elabPathRead base rest
   | [] => return base
 
 /-- `base` with the part the steps name replaced by `g` of it. -/
-meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : TermElabM Expr := do
+meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) (root := true) :
+    TermElabM Expr := do
   let ty ← instantiateMVars (← inferType base)
   let s ← exprToSyntax base
   if steps.isEmpty then
     -- `g` knowing the type it returns: a value stored through a pointer, `*p = A`, converts to
     -- it as one stored to a variable does.
     return (mkApp (← elabTermEnsuringType g (← mkArrow ty ty)) base).headBeta
-  if steps matches .deref :: _ | .index _ :: _ then checkNotHandle base
-  if let .deref :: rest := steps then
+  if steps matches .deref _ :: _ | .index _ :: _ then checkNotHandle base
+  if let .deref ref :: rest := steps then
     -- A write through a pointer updates its object, and does nothing to `NULL`.
     if let some α := ← pointee? base then
-      let h ← withLocalDeclD `x α fun x => do mkLambdaFVars #[x] (← elabPathUpdate x rest g)
+      let h ← withLocalDeclD `x α fun x => do mkLambdaFVars #[x] (← elabPathUpdate x rest g false)
       return ← elabTermEnsuringType (← `(CPtr.modify $s $(← exprToSyntax h))) ty
-    return ← elabPathUpdate base rest g
+    checkDerefRoot ref root
+    return ← elabPathUpdate base rest g false
   -- A struct with C's layout: a member through `modify_f`, an element of an array member through
   -- `modifyElem_f`, both of which keep the struct's invariant. An element write is in place; a
   -- path into a nested struct reads it, updates it and writes it back.
@@ -2509,7 +2521,7 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
       | _ => throwError "a struct can only be followed by `.member`"
     let partTy ← inferType (← elabTerm part none)
     let h ← withLocalDeclD `x partTy fun x => do
-      mkLambdaFVars #[x] (← elabPathUpdate x rest g)
+      mkLambdaFVars #[x] (← elabPathUpdate x rest g false)
     return ← elabTermEnsuringType (← mk (← exprToSyntax h)) ty
   -- A `lean struct` or Lean array: update the part in place through `modify`.
   let (step, rest) ← match steps with
@@ -2521,10 +2533,10 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
       if let some arr ← fixedArrayOf? base then `($(mkIdent (arr ++ `get)) $s $i)
       else if ← isCArrayParam base then `(CArray.get $s $i)
       else `($s[$i]!)
-    | .deref => return ← elabPathUpdate base rest g
+    | .deref _ => return ← elabPathUpdate base rest g
   let partTy ← inferType (← elabTerm part none)
   let h ← withLocalDeclD `x partTy fun x => do
-    mkLambdaFVars #[x] (← elabPathUpdate x rest g)
+    mkLambdaFVars #[x] (← elabPathUpdate x rest g false)
   let h ← exprToSyntax h
   let modified ← match step with
     | .field f => `($s |>.$(modifyName f):ident $h)
@@ -2540,7 +2552,7 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) : T
           | some u => `(CArray.modifyU $s $u $h)
           | none => `(CArray.modify $s $i $h)
         else `($s |>.modify $i $h)
-    | .deref => pure h
+    | .deref _ => pure h
   elabTermEnsuringType modified ty
 
 /-- The variable a path starts from. `p.x.y` is one identifier: if `p` is a local variable, its

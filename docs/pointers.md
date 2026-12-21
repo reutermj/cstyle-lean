@@ -94,6 +94,9 @@ double demo(void) {
 | `p == NULL`, `p != NULL` | whether there is an object |
 | `free(p)` | an error: memory is freed when its last reference goes |
 
+`*`, `->` and `.` follow C's types: `*x` and `x->m` where `x` is not a pointer, and `p.m` where `p`
+is one, are errors, as in C.
+
 Returning zeros from `malloc` is a valid way to give C's semantics: in C, reading memory before
 writing it is undefined. The writes after the `malloc` in `push` happen in place, because `n` is
 the only reference. The type in `sizeof` must be the pointer's (`Node *n = malloc(sizeof(Point))`
