@@ -137,6 +137,18 @@ u32 deref_array(u32 a[]) {
   return *a;
 }
 
+/-- error: `p` points to a pointer: the member is `(*p)->x` -/
+#guard_msgs in
+i32 arrow_out_param(V **p) {
+  return p->x;
+}
+
+/-- error: `a` is an array: the member of its first element is `a[0].x` -/
+#guard_msgs in
+i32 arrow_array(V a[]) {
+  return a->x;
+}
+
 /-- error: `v` is not a pointer: its member is `v.x` -/
 #guard_msgs in
 i32 arrow_value(V v) {
