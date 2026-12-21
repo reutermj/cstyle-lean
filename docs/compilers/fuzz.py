@@ -23,13 +23,13 @@ the core's. A function the printer rejects is counted.
 Functions of the kind `structs` use structs, arrays of them, pointers to them, members passed by
 `&`, and unions and arrays of them read through another member than the one written, with indexes
 that may be out of bounds or negative. Functions of the kind `arrays` pass a local array, a member
-array and an array parameter to helpers taking `T a[]` and `const struct P a[]`, which index them
-the same way. C leaves those undefined, so these two kinds are compared only between the core and
-the printed C, not with GCC. Functions of the kind `strings` initialize local and static arrays of
-`char`, `int8_t` and `uint8_t` from string literals with escapes, some without room for the zero,
-and write and read them in bounds. The printed C is compiled with `-funsigned-char`, as the kernel
-and ARM64 Linux have `char`, and `arrays` of `char` declare struct members and a local of a
-typedef of `char`.
+array and an array parameter to helpers taking `T a[]` and `const struct P a[]`, or the same as
+`T *a` subscripted, which index them the same way. C leaves those undefined, so these two kinds are
+compared only between the core and the printed C, not with GCC. Functions of the kind `strings`
+initialize local and static arrays of `char`, `int8_t` and `uint8_t` from string literals with
+escapes, some without room for the zero, and write and read them in bounds. The printed C is
+compiled with `-funsigned-char`, as the kernel and ARM64 Linux have `char`, and `arrays` of `char`
+declare struct members and a local of a typedef of `char`.
 
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
@@ -307,25 +307,29 @@ def structs(i, t):
 
 
 def arrays(i, t):
-  """A function passing arrays of `t`s and of structs to helpers that take `T a[]`, which the printer
-  passes as a pointer and a length: a local array, a member array and a helper's own array parameter
-  passed on, indexed in the helpers with values of a random type that may be out of bounds or
-  negative; for bytes, also their `strlen` and `strnlen`, which stop at the array's end, also in a
-  `for`'s condition: (helpers, params, body). A `t` of `char` makes the helpers take `char`s, which
-  only a function C code does not call may."""
+  """A function passing arrays of `t`s and of structs to helpers that take `T a[]` or a `T *a` they
+  subscript, which the printer passes as a pointer and a length: a local array, a member array and a
+  helper's own array parameter passed on, indexed in the helpers with values of a random type that
+  may be out of bounds or negative; for bytes, also their `strlen` and `strnlen`, which stop at the
+  array's end, also in a `for`'s condition: (helpers, params, body). A `t` of `char` makes the
+  helpers take `char`s, which only a function C code does not call may."""
   it = random.choice(list(INTS))
   # The function C code calls takes the `char`s as what they are in the core.
   pt = 'int8_t' if t == 'char' else t
   bytes_ = t in ('char', 'int8_t', 'uint8_t')
   # A typedef of `char` too, which is printed `int8_t` as `char` is.
   nt = f'C{i}' if t == 'char' else t
+  # An array parameter is spelled `T a[]` or `T *a`, which the core takes as an array when the
+  # helper subscripts it. `f_fwd` only passes its own on, so it is `T a[]`.
+  def arr(ty, x):
+    return random.choice([f'{ty} {x}[]', f'{ty} *{x}'])
   helpers = ((f'typedef char C{i};\n' if t == 'char' else '') +
              f'struct P{i} {{ {t} m; {nt} n; }};\n'
              f'struct Q{i} {{ {t} k[3]; uint8_t tag; }};\n'
-             f'void f{i}_put({t} a[], {it} x, {t} v) {{ a[x] += v; a[x + 1] ^= a[x]; }}\n'
+             f'void f{i}_put({arr(t, "a")}, {it} x, {t} v) {{ a[x] += v; a[x + 1] ^= a[x]; }}\n'
              f'void f{i}_fwd({t} a[], {it} x, {t} v) {{ f{i}_put(a, x, v); f{i}_put(a, x - 1, v); }}\n'
-             f'{t} f{i}_at(const struct P{i} ps[], {it} x) {{ return ps[x].m - ps[x].n; }}\n'
-             f'{t} f{i}_sum(const {t} a[], uint32_t n) {{ {t} s = 0; '
+             f'{t} f{i}_at({arr(f"const struct P{i}", "ps")}, {it} x) {{ return ps[x].m - ps[x].n; }}\n'
+             f'{t} f{i}_sum({arr(f"const {t}", "a")}, uint32_t n) {{ {t} s = 0; '
              f'for (uint32_t i = 0; i < n; i += 1) {{ s = s * 3 + a[i]; }} return s; }}\n')
   if bytes_:
     helpers += (f'uint32_t f{i}_count(const {t} a[], {t} c) {{ uint32_t k = 0; '

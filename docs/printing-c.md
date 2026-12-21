@@ -196,9 +196,9 @@ bytes of a union outside the member a designated initializer gives. So:
   first would leave unspecified what the second reads.
 
 An array parameter, `T a[]` or a `T *a` the function subscripts (which the core takes as an array),
-has the array's length in the core, which C does not pass. It is printed
-as a pointer to the first element and a `size_t` parameter after it, `a_len` (`a_len_1` if that name
-is taken), and each index is tested against that:
+has the array's length in the core, which C does not pass. It is printed as a pointer to the first
+element and a `size_t` parameter after it, `a_len` (`a_len_1` if that name is taken), and each index
+is tested against that:
 
 ```c
 static void bump(uint32_t *a, size_t a_len, uint32_t len, uint32_t k)
