@@ -2429,6 +2429,21 @@ variable a path starts from can be a reference, already the value (see `Step.der
 meta def checkDerefRoot (ref : Syntax) (root : Bool) : TermElabM Unit := do
   unless root do throwErrorAt ref "a member or element that is not a pointer cannot be dereferenced"
 
+/-- Fails on `.f` of `base`, which has no C layout, where `base` is an array, a pointer or a scalar:
+Lean's dot notation would otherwise give `x.toUInt64` of a scalar or `a.size` of an array a meaning
+C has no such thing as. A `lean struct` or `lean union` has its members looked up by Lean. -/
+meta def checkHasMembers (base : Expr) (f : Ident) : TermElabM Unit := do
+  let ty ← instantiateMVars (← inferType base)
+  let m := f.getId.eraseMacroScopes
+  if (← fixedArrayOf? base).isSome || (← isCArrayParam base) || (← whnfR ty).isAppOf ``Array then
+    throwErrorAt f "an array has no members: `{m}` is not one"
+  if ← isPointer base then
+    throwErrorAt f "a pointer has no members: the member it points to is reached with `->`"
+  if (← arithTy? ty).isSome then
+    throwErrorAt f "`{ty}` is not a struct or union: it has no member `{m}`"
+  if (← whnfR ty).isConstOf ``Bool then
+    throwErrorAt f "`bool` is not a struct or union: it has no member `{m}`"
+
 /-- `base` with the steps applied, as a C rvalue. `root` says whether `base` is the variable the
 path starts from. -/
 meta partial def elabPathRead (base : Expr) (steps : List Step) (root := true) :
@@ -2463,7 +2478,9 @@ meta partial def elabPathRead (base : Expr) (steps : List Step) (root := true) :
     if rest.isEmpty then return bitFieldRead place.member e
     return ← elabPathRead e rest false
   match steps with
-  | .field f :: rest => elabPathRead (← elabTerm (← `($s |>.$f:ident)) none) rest false
+  | .field f :: rest =>
+    checkHasMembers base f
+    elabPathRead (← elabTerm (← `($s |>.$f:ident)) none) rest false
   | .index i :: rest =>
     if let some arr ← fixedArrayOf? base then
       if let some u ← usizeIndex? i then
@@ -2534,7 +2551,7 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) (ro
     | step :: rest => pure (step, rest)
     | [] => throwError "empty path"
   let part ← match step with
-    | .field f => `($s |>.$f:ident)
+    | .field f => checkHasMembers base f; `($s |>.$f:ident)
     | .index i =>
       if let some arr ← fixedArrayOf? base then `($(mkIdent (arr ++ `get)) $s $i)
       else if ← isCArrayParam base then `(CArray.get $s $i)

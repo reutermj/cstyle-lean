@@ -35,6 +35,24 @@ uint32_t first(struct Bag b) {
   return b.items[0];
 }
 
+lean struct Node {
+  uint32_t v;
+  struct Node *next;
+};
+
+-- Lean's dot notation does not reach through a `lean struct`'s members either.
+/-- error: an array has no members: `size` is not one -/
+#guard_msgs in
+uint32_t count(struct Bag b) {
+  return b.items.size.toUInt32;
+}
+
+/-- error: a pointer has no members: the member it points to is reached with `->` -/
+#guard_msgs in
+uint32_t next_value(struct Node n) {
+  return n.next.v;
+}
+
 #guard c!(add(2, 3)) = 5
 #guard first { items := #[7, 2] } = 7
 #guard (counter_t.mk 4).n = 4

@@ -1051,6 +1051,51 @@ int32_t struct_values(void) {
 -- `q` is a copy; a struct passed by value is the callee's own; `.y` not given is zero.
 #guard struct_values == 1 + 9 + 0 + 8
 
+-- Only a struct or union has members: not Lean's dot notation on a scalar or an array.
+/-- error: `int32_t` is not a struct or union: it has no member `toInt64` -/
+#guard_msgs in
+int64_t member_of_scalar(int32_t x) {
+  return x.toInt64;
+}
+
+/-- error: `int32_t` is not a struct or union: it has no member `toInt64` -/
+#guard_msgs in
+int64_t member_of_member(struct point p) {
+  return p.x.toInt64;
+}
+
+/-- error: `bool` is not a struct or union: it has no member `toUInt32` -/
+#guard_msgs in
+uint32_t member_of_bool(bool b) {
+  return b.toUInt32;
+}
+
+/-- error: an array has no members: `size` is not one -/
+#guard_msgs in
+uint32_t member_of_array_param(uint32_t a[]) {
+  return a.size.toUInt32;
+}
+
+/-- error: an array has no members: `size` is not one -/
+#guard_msgs in
+uint32_t member_of_array(void) {
+  uint32_t a[2] = { 1, 2 };
+  return a.size.toUInt32;
+}
+
+/-- error: an array has no members: `x` is not one -/
+#guard_msgs in
+int32_t member_of_struct_array(void) {
+  struct point a[2];
+  return a.x;
+}
+
+/-- error: `int32_t` is not a struct or union: it has no member `toInt64` -/
+#guard_msgs in
+void member_of_scalar_write(int32_t x) {
+  x.toInt64 = 3;
+}
+
 void set_first(uint32_t a[]) {
   a[0] = 7;
 }
