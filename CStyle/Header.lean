@@ -18,8 +18,9 @@ A type that the header of another API declares is that API's: the header include
 header, named by its module (`Net.Socket` is `"Net/Socket.h"`), instead of declaring the type
 again. The other APIs are those whose spec modules the exports' modules import. A type of another
 module that their headers do not declare, such as a model or a type of a module without exports,
-is declared here inside `#ifndef CSTYLE_TYPE_<name>`, as every header declaring it does, so that
-a file including several of them declares it once.
+is declared here inside `#ifndef CSTYLE_TYPE_<name>` (`CSTYLE_TAG_<tag>` for a type C names only
+by its tag), named after its C name, as every header declaring it does, so that a file including
+several of them declares it once.
 
 The header also declares, as macros after the types, the constants (`const nh_status NH_OK = 0;`)
 whose type is one it declares, from the modules of its exports and of those types, by value: a
@@ -118,11 +119,16 @@ meta def importsOf (env : Environment) (ms : Array Name) : NameSet := Id.run do
       todo := todo ++ direct m
   return seen
 
-/-- The declaration `decl` of the type `n`, made only once in a file however often it appears: in
-`#ifndef CSTYLE_TYPE_n`. -/
-meta def typeGuarded (n : Name) (decl : String) : String :=
-  let guard := "CSTYLE_TYPE_" ++ String.map (fun c => if c.isAlphanum then c else '_')
-    (n.toString (escape := false))
+/-- The declaration `decl` of the type `n`, made only once in a file however often it appears:
+inside `#ifndef`, with a guard named after what C names the type, which is unique in a C program.
+A tag, `struct n`, and an ordinary identifier, a typedef name, are separate in C, so they have
+separate guards: `CSTYLE_TAG_n` for a type C names only by its tag, `CSTYLE_TYPE_n` otherwise. -/
+meta def typeGuarded (env : Environment) (n : Name) (decl : String) : String :=
+  let c := match privateToUserName n with
+    | .str _ s => s
+    | m => m.toString (escape := false)
+  let spellings := ((stringDecl? env (n ++ `cSpelling)).getD "typedef").splitOn ","
+  let guard := (if spellings.contains "typedef" then "CSTYLE_TYPE_" else "CSTYLE_TAG_") ++ c
   s!"#ifndef {guard}\n#define {guard}\n{decl}\n#endif"
 
 mutual
@@ -156,7 +162,7 @@ meta partial def declareType (user n : Name) : StateT HeaderState TermElabM Unit
     -- A type of another module that no included header declares, such as a model or a type of a
     -- module without exports, may be declared by other headers too, which one file can include
     -- together: each declaration is guarded, by the type's name, so that the first one counts.
-    let decl := if !own.isEmpty && !own.contains home then typeGuarded n decl else decl
+    let decl := if !own.isEmpty && !own.contains home then typeGuarded env n decl else decl
     modify fun s => { s with decls := s.decls.push (n, decl),
                              layouts := s.layouts || (getLayout? env n).isSome }
     return

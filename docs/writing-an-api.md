@@ -377,7 +377,8 @@ API's: the header includes the other API's header instead of declaring it again,
 the other API's `cstyle_api`, so that the include graph, the import graph and the Bazel graph
 agree. A type of another module that no such header declares, such as another API's model or a
 type of a module without exports, is declared in every header that uses it, inside
-`#ifndef CSTYLE_TYPE_<name>`, so that a file including several of them declares it once.
+`#ifndef CSTYLE_TYPE_<name>`, named after its C name (`CSTYLE_TAG_<tag>` for a struct, union or
+enum C names only by its tag), so that a file including several of them declares it once.
 
 The C file holds the implementations (`implements`) and everything they reach: the functions they
 call, as `static` wherever they are declared, a spec helper among them, the static variables, and
