@@ -14,7 +14,10 @@ C would give it another type.
 
 Each variable, parameter, array and result has the type the program declares, and a value stored
 to it, passed to it or returned is converted to that type, as C converts it: a translation that
-declared the wrong type would change the result here as in the printed C. The types are those the
+declared the wrong type would change the result here as in the printed C. Expressions are checked
+the same way: an operand whose type is not its operator's, an arm not of its `?:`'s type, or a
+variable read as another type than its declaration's is `.ub`, since C would convert there and a
+program that leaves the conversion out is not the one C runs. The types are those the
 program's printed text spells (`Ty.c`, or the spelling a declaration carries); that the two agree
 is part of what the printing is trusted for.
 
@@ -76,9 +79,9 @@ def Res.ofOption : Option α → Res α
 @[simp] theorem Res.ofOption_none : Res.ofOption (none : Option α) = .ub := rfl
 
 /-- The value of the first variable `x` in `l`. -/
-def valOf (x : String) : List (String × Ty × Int) → Option Int
+def valOf (x : String) : List (String × Ty × Int) → Option (Ty × Int)
   | [] => none
-  | (y, _, v) :: r => if y = x then some v else valOf x r
+  | (y, t, v) :: r => if y = x then some (t, v) else valOf x r
 
 /-- `l` with the first variable `x` holding `v`, converted to its type, unless it has none. -/
 def setVal (x : String) (v : Int) : List (String × Ty × Int) → Option (List (String × Ty × Int))
@@ -116,7 +119,10 @@ structure Store where
 
 namespace Store
 
-def get (σ : Store) (x : String) : Option Int := (valOf x σ.vars).or (valOf x σ.g.vars)
+/-- A variable's declared type and value. -/
+def getTyped (σ : Store) (x : String) : Option (Ty × Int) := (valOf x σ.vars).or (valOf x σ.g.vars)
+
+def get (σ : Store) (x : String) : Option Int := (σ.getTyped x).map (·.2)
 
 /-- An array's element type and elements. -/
 def getArr (σ : Store) (a : String) : Option (Ty × List Int) :=
@@ -169,6 +175,18 @@ def E.arith (op : Op) (t : Ty) (x y : Int) : Res Int :=
 def E.unary (compl : Bool) (t : Ty) (v : Int) : Res Int :=
   if arithOk t then pure (t.wrap (if compl then -v - 1 else -v)) else .ub
 
+/-- The type an expression has: the one it is annotated with, `bool` for a truth value. -/
+def E.ty : E → Ty
+  | .lit t .. | .named _ t _ | .var t _ | .index t .. | .neg t _ | .compl t _ | .bin _ t .. => t
+  | .cond t .. | .cast t .. | .call t .. | .load t _ | .field t .. | .zero t | .init t _ => t
+  | .strnlen .. => .size
+  | .not _ | .cmp .. | .land .. | .lor .. => .bool
+
+/-- Goes on if `b`; undefined otherwise. `E.eval` checks with it that each operand has the type its
+operator computes in: C would convert it, and a program that leaves the conversion out is not the
+one C runs. -/
+def E.check (b : Bool) : Res Unit := if b then pure () else .ub
+
 /-- The constant `v` of type `t`. One outside the type would be a constant of another type in C. -/
 def E.const (t : Ty) (v : Int) : Res Int := if t.wrap v = v then pure v else .ub
 
@@ -181,32 +199,50 @@ mutual
 
 def E.eval (calls : Calls) (σ : Store) : E → Res Int
   | .lit t v _ | .named _ t v => E.const t v
-  | .var _ x => .ofOption (σ.get x)
-  | .index _ a n i => do
+  | .var t x => do
+    let (t', v) ← .ofOption (σ.getTyped x)
+    E.check (t' == t)
+    pure v
+  | .index t a n i => do
     let n ← n.eval
     let i ← E.eval calls σ i
-    let (_, xs) ← .ofOption (σ.getArr a)
+    let (t', xs) ← .ofOption (σ.getArr a)
+    E.check (t' == t)
     if inBounds i n xs then pure xs[i.toNat]! else .ub
-  | .neg t a => do E.unary false t (← E.eval calls σ a)
-  | .compl t a => do E.unary true t (← E.eval calls σ a)
-  | .not a => do return if (← E.eval calls σ a) = 0 then 1 else 0
+  | .neg t a => do
+    E.check (a.ty == t)
+    E.unary false t (← E.eval calls σ a)
+  | .compl t a => do
+    E.check (a.ty == t)
+    E.unary true t (← E.eval calls σ a)
+  | .not a => do
+    E.check (a.ty == .bool)
+    return if (← E.eval calls σ a) = 0 then 1 else 0
   | .bin op t a b => do
+    -- A shift's count has a type of its own.
+    E.check (a.ty == t && (op matches .shl | .shr || b.ty == t))
     let x ← E.eval calls σ a
     let y ← E.eval calls σ b
     E.arith op t x y
-  | .cmp op _ a b => do
+  | .cmp op t a b => do
+    E.check (a.ty == t && b.ty == t)
     let x ← E.eval calls σ a
     let y ← E.eval calls σ b
     return if op.eval x y then 1 else 0
   | .land a b => do
+    E.check (a.ty == .bool && b.ty == .bool)
     if (← E.eval calls σ a) = 0 then return 0
     return if (← E.eval calls σ b) = 0 then 0 else 1
   | .lor a b => do
+    E.check (a.ty == .bool && b.ty == .bool)
     if (← E.eval calls σ a) ≠ 0 then return 1
     return if (← E.eval calls σ b) = 0 then 0 else 1
-  | .cond _ c a b => do
+  | .cond t c a b => do
+    E.check (a.ty == t && b.ty == t)
     if (← E.eval calls σ c) ≠ 0 then E.eval calls σ a else E.eval calls σ b
-  | .cast t _ a => do return t.wrap (← E.eval calls σ a)
+  | .cast t s a => do
+    E.check (a.ty == s)
+    return t.wrap (← E.eval calls σ a)
   | .call _ f args => do
     let vs ← E.evalList calls σ args
     -- A call in an expression has no effect, and a result.

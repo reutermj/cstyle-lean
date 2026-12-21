@@ -1680,13 +1680,6 @@ end
 
 /-! ### Files -/
 
-/-- The type of a scalar expression. -/
-meta def _root_.CStyle.CAst.E.ty : E → Ty
-  | .lit t .. | .named _ t _ | .var t _ | .index t .. | .neg t _ | .compl t _ | .bin _ t .. | .cond t ..
-  | .cast t .. | .call t .. | .load t _ | .field t .. | .zero t | .init t _ => t
-  | .strnlen .. => .size
-  | .not _ | .cmp .. | .land .. | .lor .. => .bool
-
 /-- `e` with each scalar in it its constant, if it is a constant. -/
 meta partial def foldConst (e : E) : Option E :=
   match e with

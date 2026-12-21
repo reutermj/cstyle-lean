@@ -135,7 +135,16 @@ def one (ps : List (String × Ty)) (b : S) (g : Globals := {}) : Prog :=
   .ok (some 1, [], {})
 -- A value stored to a variable, and one returned, are converted to the declared type.
 #guard (one [("a", .i32)] (.seq (.decl .u8 "uint8_t" "x" (.var .i32 "a"))
-  (.ret (some (.var .i32 "x"))))).call 10 "f" [300] == .ok (some 44, [], {})
+  (.ret (some (.var .u8 "x"))))).call 10 "f" [300] == .ok (some 44, [], {})
+-- An operand whose type is not its operator's, which C would convert first: `a / 2u` divides
+-- `(uint32_t)a`, which the program must say.
+#guard (one [("a", .i32)] (.ret (some (.bin .div .u32 (.var .i32 "a") (.lit .u32 2))))).call 10
+  "f" [-1] == .ub
+#guard (Prog.call ⟨[⟨"f", "", [("a", .i32)], [], some .u32, false,
+    .ret (some (.bin .div .u32 (.cast .u32 .i32 (.var .i32 "a")) (.lit .u32 2)))⟩], {}⟩ 10 "f"
+  [-1]) == .ok (some 2147483647, [], {})
+-- A variable read as another type than it is declared with.
+#guard (one [("a", .u8)] (.ret (some (.var .i32 "a")))).call 10 "f" [1] == .ub
 #guard (one [("a", .i64)] (.ret (some (.var .i64 "a")))).call 10 "f" [-1] == .ok (some (-1), [], {})
 #guard (one [("a", .u8)] (.ret (some (.var .u8 "a")))).call 10 "f" [-1] == .ok (some 255, [], {})
 -- Two pointers to one variable.
