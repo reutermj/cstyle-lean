@@ -209,6 +209,15 @@ theorem set_three_eq (b : Bins) :
   simp [set_three]
 
 #guard c!((uint8_t)-1) == 255
+-- Parentheses around the literal change nothing.
+#guard c!((uint8_t)(-100)) == 156
+#guard c!((int8_t)((-200))) == 56
+
+uint8_t neg_cast(uint8_t a) {
+  a += ((uint8_t)(-100));
+  return a;
+}
+#guard neg_cast 100 == 0
 
 -- Every member type reads back what was written, so every struct gets extensionality and nests.
 struct Sample {

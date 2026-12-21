@@ -2210,11 +2210,13 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     -- `(T){ .x = 1 }` also parses as a cast of `{ .x = 1 }`: a compound literal either way.
     if operand.isOfKind ``eBraceInit then
       return ← designatedInit (← transType ⟨raw[1]⟩) operand[1].getSepArgs
-    -- A literal has no type of its own until it is used, so casting it just gives it the type.
-    let literal := operand.isOfKind ``eNum || operand.isOfKind ``eSci || operand.isOfKind ``eChar ||
-      (operand.isOfKind ``eNeg && (operand[1].isOfKind ``eNum || operand[1].isOfKind ``eSci))
+    -- A literal has no type of its own until it is used, so casting it just gives it the type,
+    -- with or without parentheses: `(uint8_t)(-100)` is `(uint8_t)-100`.
+    let lit := unparen operand
+    let literal := lit.isOfKind ``eNum || lit.isOfKind ``eSci || lit.isOfKind ``eChar ||
+      (lit.isOfKind ``eNeg && (lit[1].isOfKind ``eNum || lit[1].isOfKind ``eSci))
     if literal && (raw[1].isOfKind ``tyWords || (scalarName? ⟨raw[1]⟩).isSome) then
-      return ← `(($(← transExpr ⟨operand⟩) : $(← transType ⟨raw[1]⟩)))
+      return ← `(($(← transExpr ⟨lit⟩) : $(← transType ⟨raw[1]⟩)))
     let cast ← `((CCast.cast $(← transExpr ⟨raw[3]⟩) : $(← transType ⟨raw[1]⟩)))
     -- `(x) - y` parses as a cast of `-y` to `x`, which is right only if `x` names a type.
     let t := raw[1]
