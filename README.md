@@ -421,13 +421,15 @@ passed and returned as C passes a pointer. Once a struct is incomplete it stays 
 ## Writing an API
 
 A C library keeps state its callers never see: which cores are claimed, which files are open.
-cstyle-lean supports one way of writing such an API in four parts: the API and its spec in one
-declaration, over a model of that state ([model parameters](#model-parameters)); properties, C
-functions saying what the API promises ([properties](#properties)); the proof helpers that prove
-them; and a fast implementation proved equivalent to the spec ([refinement](#refinement)).
+cstyle-lean supports one way of writing such an API: the API and its spec in one declaration, over
+a model of that state ([model parameters](#model-parameters)), in the module named like the API
+(`Net/Claim.lean`); and, in modules nested under it (`Net/Claim/…`), properties, C functions saying
+what the API promises ([properties](#properties)), the proof helpers that prove them, and a fast
+implementation proved equivalent to the spec ([refinement](#refinement)).
 [docs/writing-an-api.md](docs/writing-an-api.md) describes the pattern and what a reviewer has to
-read in it, with a worked example in [CStyleTest/ClaimApi/](CStyleTest/ClaimApi). It is one
-supported pattern, not a requirement: nothing else in cstyle-lean depends on it.
+read in it, with a worked example in [CStyleTest/Claim.lean](CStyleTest/Claim.lean) and
+[CStyleTest/Claim/](CStyleTest/Claim). It is one supported pattern, not a requirement: nothing
+else in cstyle-lean depends on it.
 
 The pattern is an extension of C, which a file opens after its imports:
 
@@ -567,9 +569,9 @@ Lean `while` loop, defined by its fixed point, which the kernel cannot unfold, s
 `Loop.forIn_eq_of_monadTail`, taking each `if` the kernel decides, and then has the kernel decide
 the rest. A witness that returns `false` is an error.
 
-[CStyleTest/ClaimApi/Properties.lean](CStyleTest/ClaimApi/Properties.lean) proves
+[CStyleTest/Claim/Properties.lean](CStyleTest/Claim/Properties.lean) proves
 `prop_claims_are_exclusive` and its witness, with the lemmas in
-[Proofs.lean](CStyleTest/ClaimApi/Proofs.lean) next to it.
+[Proofs.lean](CStyleTest/Claim/Proofs.lean) next to it.
 
 ## Static variables
 
@@ -692,8 +694,8 @@ not supported yet. Anything else is an error, for an export with an implementati
 `extern` it calls. Not supported yet: an implementation or helper among functions calling each other
 through prototypes; a helper calling an export's implementation.
 
-For C that cannot link Lean's runtime, such as a kernel module, `c_source%` and `cstyle_api`'s
-`c_targets` print an implementation as ordinary C instead: see
+For C that cannot link Lean's runtime, such as a kernel module, `c_source%` prints an
+implementation as ordinary C instead, which is the C library `cstyle_api` builds: see
 [docs/printing-c.md](docs/printing-c.md), and [examples/kernel_module](examples/kernel_module) for
 a module built with DKMS.
 
@@ -764,10 +766,10 @@ implementation.
 unless every declaration of those modules depends on Lean's standard axioms alone (no `sorry`, no
 `native_decide`), every `prop_…` and `witness_…` function is proved by `#property` or `#witness`,
 and, once a module has an implementation, every `export` is proved refined by `refines`: what a
-reviewer of an API skips, because the build checks it. The Bazel macro `cstyle_api` generates an API's header, its implementation's C
-functions and, for each target asked for, the implementation printed as C, and runs the checks;
-see [docs/writing-an-api.md](docs/writing-an-api.md#checks) and
-the example in [CStyleTest/TicketApi/](CStyleTest/TicketApi).
+reviewer of an API skips, because the build checks it. The Bazel macro `cstyle_api` builds an
+API's C library, its header and its implementation printed as C, and runs the checks; see
+[docs/writing-an-api.md](docs/writing-an-api.md#checks) and the example in
+[CStyleTest/Ticket.lean](CStyleTest/Ticket.lean) and [CStyleTest/Ticket/](CStyleTest/Ticket).
 
 ## How it differs from C
 

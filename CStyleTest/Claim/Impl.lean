@@ -1,10 +1,10 @@
 module
 
 public import CStyle
-public import CStyleTest.ClaimApi.Spec
+public import CStyleTest.Claim
 
-/-! Part 4 of the worked example in docs/writing-an-api.md: a fast implementation, proved
-equivalent to the spec in `CStyleTest.ClaimApi.Refinement`. Cores are never released, so the
+/-! The worked example's fast implementation (docs/writing-an-api.md), proved equivalent to the
+spec in `CStyleTest.Claim.Refinement`. Cores are never released, so the
 claimed cores of a device are always its first few, and a count replaces the spec's loop. -/
 
 open CStyle.Ext.Api

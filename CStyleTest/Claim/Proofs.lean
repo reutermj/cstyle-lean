@@ -1,11 +1,11 @@
 module
 
 public import CStyle
-public import CStyleTest.ClaimApi.Spec
+public import CStyleTest.Claim
 import Std.Tactic.Do
 
-/-! Part 3 of the worked example in docs/writing-an-api.md: proof helpers, lemmas about the spec
-that the properties' proofs use. They may be as technical as they need: nobody reviewing the API
+/-! The worked example's proof helpers (docs/writing-an-api.md): lemmas about the spec that the
+properties' proofs use. They may be as technical as they need: nobody reviewing the API
 reads them, and the build checks them. -/
 
 open Std.Do

@@ -1,10 +1,10 @@
 module
 
 public import CStyle
-public import CStyleTest.TicketApi.Spec
+public import CStyleTest.Ticket
 
-/-! Part 2 of the ticket dispenser: what the API promises. Part 3, proof helpers, is the proofs
-below: they need no lemmas of their own. -/
+/-! The ticket dispenser's properties: what the API promises. The proofs below need no lemmas of
+their own. -/
 
 open CStyle.Ext.Api
 

@@ -7,8 +7,8 @@ never need Lean: `src/` holds ordinary C, checked in.
 
 | File in `src/` | Written by | What it is |
 |---|---|---|
-| `claim_api.h` | Lean (`c_header%`) | The API's types, its status codes and `nh_claim_core`'s prototype |
-| `claim_api_c.c` | Lean (`c_source%`) | The implementation, printed as C |
+| `CStyleTest/Claim.h` | Lean (`c_header%`) | The API's types, its status codes and `nh_claim_core`'s prototype, at the path of its spec module, `CStyleTest.Claim` |
+| `claim_api.c` | Lean (`c_source%`) | The implementation, printed as C |
 | `nh_claim.h` | hand | What other modules call |
 | `nh_claim_mod.c` | hand | A lock around `nh_claim_core`, exported as `nh_claim_core_locked` |
 | `Kbuild`, `Makefile`, `dkms.conf` | hand | The build |
@@ -32,13 +32,14 @@ It builds with `W=1` and no warnings against Linux 6.1 and 6.12. Kbuild compiles
 
 ## What is proved, and what is trusted
 
-The spec and its properties (`CStyleTest/ClaimApi/`) are what a reviewer reads. `refines` proves
+The spec and its properties (`CStyleTest/Claim.lean` and `CStyleTest/Claim/Properties.lean`)
+are what a reviewer reads. `refines` proves
 that the implementation, a Lean function, does what the spec says for any sequence of calls. From
 there to the module, these are trusted, and tested rather than proved (see
 [docs/printing-c.md](../../docs/printing-c.md)):
 
-- the translation of the implementation to C and its printing, which `claim_api_c_difftest` in
-  `CStyleTest/ClaimApi` tests against the code Lean compiles;
+- the translation of the implementation to C and its printing, which `claim_api_difftest` in
+  `CStyleTest` tests against the code Lean compiles;
 - the C compiler;
 - the hand-written files, which are short so that they can be read.
 
@@ -55,12 +56,14 @@ Nothing else in the module may call `nh_claim_core` itself.
 
 ## Keeping it current
 
-The two files Lean writes are the kernel target of the worked example's `cstyle_api`
-(`c_targets = ["kernel"]`, in [CStyleTest/ClaimApi/BUILD.bazel](../../CStyleTest/ClaimApi/BUILD.bazel)),
-`claim_api_c_kernel`. `./bazel test //examples/kernel_module:all` regenerates them and fails if
-the copies in `src/` differ. To update them:
+The two files Lean writes are those of the worked example's `cstyle_api`, `claim_api`, in
+[CStyleTest/BUILD.bazel](../../CStyleTest/BUILD.bazel): the same files a C program using its
+`cc_library` builds. `Kbuild` puts `src/` on the include path, where the header is at the path C
+includes it by. `./bazel test //examples/kernel_module:all` regenerates them and fails if the
+copies in `src/` differ. To update them:
 
 ```sh
-./bazel build //CStyleTest/ClaimApi:claim_api_c_kernel
-cp bazel-bin/CStyleTest/ClaimApi/claim_api_c_kernel/* examples/kernel_module/src/
+./bazel build //CStyleTest:claim_api_files
+cp bazel-bin/CStyleTest/claim_api.c examples/kernel_module/src/
+cp bazel-bin/CStyleTest/claim_api_files_include/CStyleTest/Claim.h examples/kernel_module/src/CStyleTest/
 ```

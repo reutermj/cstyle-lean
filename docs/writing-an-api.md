@@ -1,4 +1,4 @@
-# Writing an API in four parts
+# Writing an API
 
 This is one way to build a C API with cstyle-lean, one the library supports directly: an API that
 is specified, proved and implemented fast. It is not the only way to use cstyle-lean. Code that
@@ -16,8 +16,30 @@ The spec says how one call behaves: it is operational, and it runs. The properti
 guaranteed: they are declarative. Everything a reviewer reads, parts 1 and 2, is plain C, and
 what the API promises is as little as callers need, so the implementation stays free to optimize.
 
-The worked example is in [CStyleTest/ClaimApi/](../CStyleTest/ClaimApi): a host with devices,
-each with cores, and `nh_claim_core`, which hands out a free core.
+The worked example is [CStyleTest/Claim.lean](../CStyleTest/Claim.lean) and the modules in
+[CStyleTest/Claim/](../CStyleTest/Claim): a host with devices, each with cores, and
+`nh_claim_core`, which hands out a free core.
+
+## Layout
+
+The spec is the API's own module, named like it, and the other parts nest under it, as Lean names
+submodules:
+
+```
+net/Claim.lean              Net.Claim: the API and its spec (exports, their types, constants)
+net/Claim/Properties.lean   Net.Claim.Properties
+net/Claim/Proofs.lean       Net.Claim.Proofs
+net/Claim/Impl.lean         Net.Claim.Impl
+net/Claim/Refinement.lean   Net.Claim.Refinement
+```
+
+The names under `Claim/` and how deep they go are free: what each module is comes from what it
+declares, not from its name. The spec is the module named like the API; a module with `implements`
+is an implementation, one with `refines` a refinement, one with `#property` properties, and the
+rest are proof helpers. A module may be more than one of these: the ticket dispenser in
+[CStyleTest/Ticket/](../CStyleTest/Ticket) proves its refinement in its implementation's module.
+`#check_api` checks all of them ([checks](#checks)), and the C an API builds comes from them all
+([Bazel](#bazel)).
 
 The pattern's syntax is an extension of C, `CStyle.Ext.Api`, which each file of the API opens
 after its imports:
@@ -93,7 +115,7 @@ on that numbering, so properties never cast a handle to `uintptr_t`. Using a han
 been released is a caller's mistake: leave it unspecified, a precondition, rather than giving it
 a defined result that every implementation then has to check for.
 
-Example: [CStyleTest/ClaimApi/Spec.lean](../CStyleTest/ClaimApi/Spec.lean).
+Example: [CStyleTest/Claim.lean](../CStyleTest/Claim.lean).
 
 ## 2. Properties
 
@@ -148,7 +170,7 @@ every input" one, because specs are deterministic: call the spec and check its r
 that needs an existential with no value to compute it from gets its own form when a real API
 needs one.
 
-Example: [CStyleTest/ClaimApi/Properties.lean](../CStyleTest/ClaimApi/Properties.lean), with a
+Example: [CStyleTest/Claim/Properties.lean](../CStyleTest/Claim/Properties.lean), with a
 second property, that a successful claim hands out a core that is not `NULL`.
 
 ## 3. Proof helpers
@@ -162,7 +184,7 @@ technical as they need: nobody reviewing the API has to read them. Two requireme
 The example's helpers describe what a successful claim does (`nh_claim_core_ok`, proved with
 `mvcgen` and a loop invariant), everything a claim can do (`nh_claim_core_cases`, which the
 refinement proof uses), and that cores have distinct handles, none of them `NULL`: see
-[CStyleTest/ClaimApi/Proofs.lean](../CStyleTest/ClaimApi/Proofs.lean).
+[CStyleTest/Claim/Proofs.lean](../CStyleTest/Claim/Proofs.lean).
 
 ## 4. Fast implementation
 
@@ -216,20 +238,19 @@ bool inv(void) {
 }
 ```
 
-The refinement goes in a module of its own, which imports the implementation with `import all` to
-read its static variables:
+The refinement can go in a module of its own, which imports the implementation with `import all`
+to read its static variables:
 
 ```lean
-import all CStyleTest.ClaimApi.Implementation
+import all CStyleTest.Claim.Impl
 
 refines initially two_devices with abs, inv by ...
 refines nh_claim_core with abs, inv by ...
 ```
 
-So the implementation builds, and prints as C, without waiting for the proofs: someone changing it
-can build and benchmark the C at once, and the proofs, which `#check_api` requires, gate the
-merge. `abs` and `inv` stay in the implementation's module, where the static variables are; a
-refinement in the implementation's module works too.
+So changing a proof does not rebuild the implementation, and the implementation's module builds
+without waiting for the proofs. `abs` and `inv` stay in the implementation's module, where the
+static variables are; a refinement in the implementation's module works too.
 
 [`refines`](../README.md#refinement) generates the refinement theorems, and the tactic after `by`
 proves them:
@@ -258,8 +279,8 @@ one fails the proof instead of weakening it, and nobody reviews them. Give the i
 the proof needs (here, that the model's arrays hold every device and core). Lemmas about the spec,
 such as one listing what a claim can do, serve the refinement proof as they serve the properties'.
 
-Example: [CStyleTest/ClaimApi/Implementation.lean](../CStyleTest/ClaimApi/Implementation.lean),
-proved in [CStyleTest/ClaimApi/Refinement.lean](../CStyleTest/ClaimApi/Refinement.lean).
+Example: [CStyleTest/Claim/Impl.lean](../CStyleTest/Claim/Impl.lean), proved in
+[CStyleTest/Claim/Refinement.lean](../CStyleTest/Claim/Refinement.lean).
 [CStyleTest/RefinesClaim.lean](../CStyleTest/RefinesClaim.lean) has a second implementation of the
 same spec, over a bitmask per device, which finds the first free core with a few bit operations.
 
@@ -291,17 +312,19 @@ Bazel rules below run it.
 
 ## Checks
 
-`#check_api` fails unless the modules it names pass the checks a reviewer relies on:
+`#check_api`, given all the modules of an API, fails unless they pass the checks a reviewer relies
+on:
 
 ```lean
-import all Net.Spec
-import all Net.Properties
-import all Net.Refinement
-import all Net.Implementation
+import all Net.Claim
+import all Net.Claim.Properties
+import all Net.Claim.Proofs
+import all Net.Claim.Impl
+import all Net.Claim.Refinement
 
 open CStyle.Ext.Api
 
-#check_api Net.Spec, Net.Properties, Net.Refinement, Net.Implementation
+#check_api Net.Claim, Net.Claim.Properties, Net.Claim.Proofs, Net.Claim.Impl, Net.Claim.Refinement
 ```
 
 - every declaration depends on Lean's standard axioms alone (`propext`, `Classical.choice`,
@@ -318,39 +341,56 @@ as any other: the build fails when a check does.
 
 ## Bazel
 
-`cstyle_api` in [defs.bzl](../defs.bzl) builds an API in this pattern and runs its checks:
+`cstyle_api` in [defs.bzl](../defs.bzl) builds an API's C library and runs its checks:
 
 ```starlark
 load("@cstyle_lean//:defs.bzl", "cstyle_api")
 
 cstyle_api(
-    name = "net_api",
-    spec = ":Spec",
-    spec_module = "Net.Spec",
-    modules = {
-        ":Properties": "Net.Properties",
-        ":Proofs": "Net.Proofs",
-        ":Refinement": "Net.Refinement",
-    },
-    implementation = ":Implementation",
-    implementation_module = "Net.Implementation",
-    c_targets = ["hosted", "freestanding", "kernel"],
+    name = "claim_api",
+    spec = "Claim.lean",
 )
 ```
 
+Its `srcs` are by default the spec and every `.lean` file under `Claim/`, at any depth: all the
+API's modules, whatever their names. They are the `lean_module` targets Gazelle generates, one per
+file, named by path (`Claim`, `Claim/Proofs`). For those to be targets of the package holding the
+spec, `Claim/` has no BUILD file of its own, and a BUILD file at or above the package has the
+directive `# gazelle:lean_package_tree`. The spec's target is `Claim`, so the C library has a name
+of its own.
+
 | Target | What it is |
 |---|---|
-| `net_api` | The `cc_library` of `net_api.h`, the exports' prototypes and the types they use, for C callers; `net_api_header_test` compiles it as C. |
-| `net_api_impl` | The `cc_library` of the implementation's C functions, compiled against `net_api.h`, so C checks that they match the prototypes callers see. A program calling them links the implementation's Lean module too, and initializes it. |
-| `net_api_c`, `net_api_c_freestanding`, `net_api_c_kernel` | With `c_targets`, the implementation printed as C that needs nothing of Lean, for a program with libc, one without, and a kernel module ([printing C](printing-c.md)), with the hosted and freestanding targets' tests and `net_api_c_difftest`. Printing builds the implementation's module, not the refinement proofs in `Net.Refinement`. |
-| `net_api_check` | A Lean module running `#check_api` on all the modules; `net_api_check_test` builds it, so `bazel test //...` fails when a check does. |
+| `claim_api` | The `cc_library` of the API's header and its implementation printed as C, for C callers: it needs nothing of Lean ([printing C](printing-c.md)). It is built for the C environment of the target platform: hosted by default, freestanding on a platform saying so. |
+| `claim_api_header_test` | Compiles the header as C. |
+| `claim_api_symbol_test` | Checks that the printed C needs nothing the platform's C environment lacks. |
+| `claim_api_ilp32_test` | Checks that the printed C refuses to build for a 32-bit target ([printing C](printing-c.md#targets)). |
+| `claim_api_difftest` | Makes the same random calls of the printed C and of the code Lean compiles. |
+| `claim_api_check_test` | Builds a Lean module running `#check_api` on all the modules, so `bazel test //...` fails when a check does. |
 
-Leave out `implementation` for an API with parts 1 to 3 only: there is no `net_api_impl` or
-printed C, and exports need no refinement. The rules are a convenience: each part builds as any
-Lean module without them, and `cstyle_c_api`, `cstyle_c_impl`, `cstyle_c_source` and `#check_api`
-work on their own.
+The header is included by the path of the spec module, `Net.Claim` as `"Net/Claim.h"`. It holds
+the exports' prototypes, without their model parameters, the types in their signatures (typedefs,
+incomplete structs for handles, structs passed by value or pointer) and the constants of those
+types: never a model, and never a spec's body. A type declared in another API's spec is that API's:
+the header includes the other API's header instead of declaring it again, and `deps` lists the
+other API's `cstyle_api`, so that the include graph, the import graph and the Bazel graph agree.
 
-The worked example is built this way, in
-[CStyleTest/ClaimApi/BUILD.bazel](../CStyleTest/ClaimApi/BUILD.bazel). The ticket dispenser in
-[CStyleTest/TicketApi/](../CStyleTest/TicketApi) is a smaller API with all four parts, with a C
-program calling it through its header.
+The C file holds the implementations (`implements`) and everything they reach: the functions they
+call, as `static` wherever they are declared, a spec helper among them, the static variables, and
+the types the header does not declare. Functions that only proofs use, such as the abstraction
+function and the invariant, are not in it. An API without an implementation yet has a header and
+an empty C file, and its exports need no refinement.
+
+Printing the C builds every module of the API, the proofs included: Bazel cannot tell which modules
+the implementation needs before reading them.
+
+The files of the library are also targets, for a consumer that builds C its own way, such as a
+kernel's: `claim_api.c`, and `claim_api_hdr`, the header.
+[examples/kernel_module](../examples/kernel_module) builds a kernel module from them.
+
+The rules are a convenience: each module builds as any Lean module without them, and
+`cstyle_c_api`, `cstyle_c_impl`, `cstyle_c_source` and `#check_api` work on their own.
+
+The worked example is built this way, in [CStyleTest/BUILD.bazel](../CStyleTest/BUILD.bazel). The
+ticket dispenser, [CStyleTest/Ticket.lean](../CStyleTest/Ticket.lean) and
+[CStyleTest/Ticket/](../CStyleTest/Ticket), is a smaller API, with a C program calling its library.

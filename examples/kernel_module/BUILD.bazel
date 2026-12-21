@@ -2,23 +2,22 @@ load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
 
 # A kernel module from the worked example of docs/writing-an-api.md. Its sources, in src/, are
 # checked in, so that building it needs neither Lean nor Bazel. The two files Lean writes are the
-# kernel target of the worked example's cstyle_api; these tests check that the copies in src/ are
-# current.
+# worked example's header and printed C, from its cstyle_api; these tests check that the copies in
+# src/ are current.
 
-KERNEL = "//CStyleTest/ClaimApi:claim_api_c_kernel/"
-
-# To update the copies: ./bazel build //CStyleTest/ClaimApi:claim_api_c_kernel, then copy
-# bazel-bin/CStyleTest/ClaimApi/claim_api_c_kernel/* to src/.
+# To update the copies: ./bazel build //CStyleTest:claim_api_files, then copy
+# bazel-bin/CStyleTest/claim_api.c to src/ and
+# bazel-bin/CStyleTest/claim_api_files_include/CStyleTest/Claim.h to src/CStyleTest/.
 diff_test(
-    name = "claim_api_current",
-    failure_message = "claim_api.h is out of date: copy bazel-bin/CStyleTest/ClaimApi/claim_api_c_kernel/claim_api.h to src/",
-    file1 = "src/claim_api.h",
-    file2 = KERNEL + "claim_api.h",
+    name = "claim_api_header_current",
+    failure_message = "CStyleTest/Claim.h is out of date: copy bazel-bin/CStyleTest/claim_api_files_include/CStyleTest/Claim.h to src/CStyleTest/",
+    file1 = "src/CStyleTest/Claim.h",
+    file2 = "//CStyleTest:claim_api_hdr",
 )
 
 diff_test(
     name = "claim_api_c_current",
-    failure_message = "claim_api_c.c is out of date: copy bazel-bin/CStyleTest/ClaimApi/claim_api_c_kernel/claim_api_c.c to src/",
-    file1 = "src/claim_api_c.c",
-    file2 = KERNEL + "claim_api_c.c",
+    failure_message = "claim_api.c is out of date: copy bazel-bin/CStyleTest/claim_api.c to src/",
+    file1 = "src/claim_api.c",
+    file2 = "//CStyleTest:claim_api.c",
 )

@@ -11,7 +11,7 @@
 _Static_assert(sizeof(long) == 8 && sizeof(size_t) == 8 && sizeof(void *) == 8,
   "CStyle's C is for LP64 targets: long, size_t and pointers of 64 bits");
 
-#include "claim_api.h"
+#include "CStyleTest/Claim.h"
 
 static uint32_t num_devices = 2u;
 static uint32_t num_cores[2] = {2u, 1u};

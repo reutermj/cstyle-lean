@@ -1,7 +1,9 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_lean//lean:defs.bzl", "lean_module", "lean_test")
-load("//:defs.bzl", "cstyle_c_api", "cstyle_c_impl", "cstyle_c_source", "cstyle_c_structs")
+load("//:defs.bzl", "cstyle_api", "cstyle_c_api", "cstyle_c_impl", "cstyle_c_source", "cstyle_c_structs")
+load("//checks:defs.bzl", "cstyle_symbol_test")
 
 lean_module(
     name = "Basics",
@@ -43,9 +45,6 @@ build_test(
         ":Check",
         ":Conformance",
         ":Everyday",
-        "//CStyleTest/ClaimApi:Implementation",
-        "//CStyleTest/ClaimApi:Properties",
-        "//CStyleTest/ClaimApi:Refinement",
         ":Handles",
         ":HeaderApi",
         ":HeaderConstNames",
@@ -587,10 +586,10 @@ lean_module(
     src = "Check.lean",
     all_deps = [
         ":CheckFails",
-        "//CStyleTest/TicketApi:Implementation",
-        "//CStyleTest/TicketApi:Properties",
-        "//CStyleTest/TicketApi:Spec",
         ":CheckFails/Impl",
+        ":Ticket/Impl",
+        ":Ticket/Properties",
+        ":Ticket",
     ],
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyleTest.Check",
@@ -699,11 +698,51 @@ cstyle_c_source(
     impl = ":printed_impl",
     module = ":Printed",
     module_name = "CStyleTest.Printed",
-    targets = [
-        "hosted",
-        "freestanding",
-        "kernel",
-    ],
+)
+
+# The build platform picks the C environment printed C is built for; these keep a freestanding
+# build checked in a hosted one.
+cstyle_symbol_test(
+    name = "printed_c_freestanding_test",
+    src = ":printed_c.c",
+    info = ":printed_c.json",
+    target = "freestanding",
+)
+
+# The worked example of docs/writing-an-api.md, whose modules are CStyleTest/Claim.lean and those
+# in CStyleTest/Claim/: its C library, for C callers and, through its files, the kernel module in
+# examples/kernel_module; and its checks.
+cstyle_api(
+    name = "claim_api",
+    spec = "Claim.lean",
+    visibility = ["//:__subpackages__"],
+)
+
+cstyle_symbol_test(
+    name = "claim_api_freestanding_test",
+    src = ":claim_api.c",
+    info = ":claim_api.json",
+    target = "freestanding",
+    deps = [":claim_api_header"],
+)
+
+# A smaller API, whose C library a C program calls.
+cstyle_api(
+    name = "ticket_api",
+    spec = "Ticket.lean",
+)
+
+cc_test(
+    name = "ticket_test",
+    srcs = ["ticket_test.c"],
+    deps = [":ticket_api"],
+)
+
+# An API before its implementation, whose header includes the ticket dispenser's.
+cstyle_api(
+    name = "queue_api",
+    spec = "Queue.lean",
+    deps = [":ticket_api"],
 )
 
 lean_module(
@@ -731,13 +770,13 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
-    deps = ["//CStyleTest/ClaimApi:Implementation"],
+    deps = [":Claim/Impl"],
 )
 
 lean_module(
     name = "RefinesShadow",
     src = "RefinesShadow.lean",
-    all_deps = ["//CStyleTest/ClaimApi:Implementation"],
+    all_deps = [":Claim/Impl"],
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyleTest.RefinesShadow",
     public_deps = [
@@ -869,6 +908,127 @@ lean_module(
     module = "CStyleTest.Counters.B",
     public_deps = [
         ":Counters",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Claim/Impl",
+    src = "Claim/Impl.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Claim.Impl",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+        ":Claim",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Claim/Proofs",
+    src = "Claim/Proofs.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Claim.Proofs",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+        ":Claim",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = ["@rules_lean//lean/stdlib:Std.Tactic.Do"],
+)
+
+lean_module(
+    name = "Claim/Properties",
+    src = "Claim/Properties.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Claim.Properties",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+        ":Claim",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = [":Claim/Proofs"],
+)
+
+lean_module(
+    name = "Claim/Refinement",
+    src = "Claim/Refinement.lean",
+    all_deps = [":Claim/Impl"],
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Claim.Refinement",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":Claim/Proofs",
+        ":Claim/Properties",
+    ],
+)
+
+lean_module(
+    name = "Ticket/Impl",
+    src = "Ticket/Impl.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Ticket.Impl",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+        ":Ticket",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Ticket/Properties",
+    src = "Ticket/Properties.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Ticket.Properties",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+        ":Ticket",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Claim",
+    src = "Claim.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Claim",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Ticket",
+    src = "Ticket.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Ticket",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Queue",
+    src = "Queue.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Queue",
+    public_deps = [
+        ":Ticket",
+        "//:CStyle",
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],

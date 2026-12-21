@@ -1,7 +1,7 @@
 module
 
 public import CStyle
-import all CStyleTest.ClaimApi.Implementation
+import all CStyleTest.Claim.Impl
 
 /-! A refinement in a module of its own is about the implementation's static variables, even where
 a declaration of its module has the name of one: here `num_cores`, of another size. The tactic

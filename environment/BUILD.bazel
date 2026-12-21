@@ -1,0 +1,52 @@
+load("@bazel_skylib//lib:selects.bzl", "selects")
+
+# The C environment printed C is built for, from the target platform: hosted (the default, with a
+# libc) or freestanding (no libc: only the compiler's own headers, and the memcpy, memmove, memset
+# and memcmp that GCC and Clang require). A platform for an OS-less target, `@platforms//os:none`,
+# is freestanding without saying so.
+constraint_setting(
+    name = "c_environment",
+    default_constraint_value = ":hosted",
+)
+
+constraint_value(
+    name = "hosted",
+    constraint_setting = ":c_environment",
+    visibility = ["//visibility:public"],
+)
+
+constraint_value(
+    name = "freestanding",
+    constraint_setting = ":c_environment",
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "freestanding_constraint",
+    constraint_values = [":freestanding"],
+)
+
+config_setting(
+    name = "os_none",
+    constraint_values = ["@platforms//os:none"],
+)
+
+selects.config_setting_group(
+    name = "is_freestanding",
+    match_any = [
+        ":freestanding_constraint",
+        ":os_none",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# This machine without libc, to build printed C freestanding:
+# `bazel build --platforms=//environment:host_freestanding //CStyleTest:claim_api`. Tests built for
+# it do not run here, which has no execution platform like it: tests of a hosted build check the
+# freestanding one too (`cstyle_symbol_test` with `target = "freestanding"`).
+platform(
+    name = "host_freestanding",
+    constraint_values = [":freestanding"],
+    parents = ["@platforms//host"],
+    visibility = ["//visibility:public"],
+)

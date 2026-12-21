@@ -1,13 +1,13 @@
 module
 
 public import CStyle
-import all CStyleTest.ClaimApi.Implementation
-import CStyleTest.ClaimApi.Proofs
-import CStyleTest.ClaimApi.Properties
+import all CStyleTest.Claim.Impl
+import CStyleTest.Claim.Proofs
+import CStyleTest.Claim.Properties
 
-/-! Part 4 of the worked example in docs/writing-an-api.md, continued: the proof that the
-implementation is equivalent to the spec. It is a module of its own so that building the
-implementation, and printing it as C, does not wait for it. -/
+/-! The worked example's refinement (docs/writing-an-api.md): the proof that the implementation is
+equivalent to the spec. It is a module of its own, which reads the implementation's static
+variables through `import all`, so that changing a proof does not rebuild the implementation. -/
 
 open CStyle.Ext.Api
 
@@ -233,10 +233,10 @@ theorem impl_claims_are_exclusive (num_devices : uint32_t) (num_cores next_core 
   simpa [ha, hb] using p
 
 -- The build checks the proofs use only Lean's standard axioms.
-/-- info: '_private.CStyleTest.ClaimApi.Refinement.0.impl_claims_are_exclusive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: '_private.CStyleTest.Claim.Refinement.0.impl_claims_are_exclusive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms impl_claims_are_exclusive
 
-/-- info: '_private.CStyleTest.ClaimApi.Refinement.0.claims_refine' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: '_private.CStyleTest.Claim.Refinement.0.claims_refine' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms claims_refine

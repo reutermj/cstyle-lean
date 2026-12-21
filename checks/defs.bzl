@@ -3,6 +3,7 @@
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 
 # A kernel module is built by the kernel's own build, against its headers: separate work.
 # "ilp32" is freestanding for a 32-bit x86 target, which printed C must refuse to build.
@@ -15,7 +16,13 @@ def _compile_command(ctx, cc_toolchain, feature_configuration, obj_path):
     """The compiler, its arguments, environment and inputs, compiling `src` to `obj_path`."""
     src = ctx.file.src
     target = ctx.attr.target
-    inputs = [src] + ctx.files.hdrs
+    deps = [d[CcInfo].compilation_context for d in ctx.attr.deps]
+    headers = depset(transitive = [c.headers for c in deps])
+    includes = depset(transitive = [c.includes for c in deps]).to_list()
+    quote_includes = [".", ctx.bin_dir.path] + depset(
+        transitive = [c.quote_includes for c in deps],
+    ).to_list()
+    system_includes = depset(transitive = [c.system_includes for c in deps]).to_list()
     if target == "hosted":
         # The toolchain's own command line, with its libc.
         variables = cc_common.create_compile_variables(
@@ -24,7 +31,9 @@ def _compile_command(ctx, cc_toolchain, feature_configuration, obj_path):
             source_file = src.path,
             output_file = obj_path,
             user_compile_flags = _COPTS,
-            quote_include_directories = depset([".", ctx.bin_dir.path]),
+            include_directories = depset(includes),
+            quote_include_directories = depset(quote_includes),
+            system_include_directories = depset(system_includes),
         )
         args = cc_common.get_memory_inefficient_command_line(
             feature_configuration = feature_configuration,
@@ -39,13 +48,15 @@ def _compile_command(ctx, cc_toolchain, feature_configuration, obj_path):
     else:
         # No libc: -nostdlibinc leaves the compiler's own headers, of which a freestanding
         # environment has <stdint.h>, <stddef.h> and <stdbool.h>, and drops the system's.
-        args = _COPTS + (["--target=i686-unknown-linux-gnu"] if target == "ilp32" else []) + [
-            "-ffreestanding",
-            "-nostdlibinc",
-            "-iquote",
-            ".",
-            "-iquote",
-            ctx.bin_dir.path,
+        args = _COPTS + (["--target=i686-unknown-linux-gnu"] if target == "ilp32" else [])
+        args += ["-ffreestanding", "-nostdlibinc"]
+        for d in includes:
+            args += ["-I", d]
+        for d in quote_includes:
+            args += ["-iquote", d]
+        for d in system_includes:
+            args += ["-isystem", d]
+        args += [
             "-c",
             src.path,
             "-o",
@@ -59,7 +70,7 @@ def _compile_command(ctx, cc_toolchain, feature_configuration, obj_path):
         ),
         args = args,
         env = env,
-        inputs = depset(inputs, transitive = [cc_toolchain.all_files]),
+        inputs = depset([src], transitive = [headers, cc_toolchain.all_files]),
     )
 
 def _cstyle_symbol_test_impl(ctx):
@@ -147,9 +158,10 @@ build for, the test passes only if compiling `src` fails and the compiler prints
             doc = "What the compiler must print, failing to compile `src`, for the tests of the " +
                   "check itself and for \"ilp32\": the test passes only then, and checks no symbols.",
         ),
-        "hdrs": attr.label_list(
-            allow_files = [".h"],
-            doc = "The headers `src` includes: an API's, by its path from the workspace root.",
+        "deps": attr.label_list(
+            providers = [CcInfo],
+            doc = "The libraries whose headers `src` includes, such as an API's header, found as " +
+                  "a `cc_library` depending on them finds them.",
         ),
         "info": attr.label(
             allow_single_file = [".json"],

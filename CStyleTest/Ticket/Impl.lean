@@ -1,10 +1,10 @@
 module
 
 public import CStyle
-public import CStyleTest.TicketApi.Spec
+public import CStyleTest.Ticket
 
-/-! Part 4 of the ticket dispenser: the implementation C calls, proved equivalent to the spec. It
-keeps the next ticket rather than the number taken. -/
+/-! The ticket dispenser's implementation, which C calls, proved equivalent to the spec in the same
+module. It keeps the next ticket rather than the number taken. -/
 
 open CStyle.Ext.Api
 

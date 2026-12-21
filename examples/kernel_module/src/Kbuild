@@ -1,2 +1,4 @@
 obj-m := nh_claim.o
-nh_claim-y := nh_claim_mod.o claim_api_c.o
+nh_claim-y := nh_claim_mod.o claim_api.o
+# The API's header is included by its path, CStyleTest/Claim.h.
+ccflags-y := -I$(src)

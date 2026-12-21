@@ -1,10 +1,10 @@
 module
 
 public import CStyle
-public import CStyleTest.ClaimApi.Spec
-import CStyleTest.ClaimApi.Proofs
+public import CStyleTest.Claim
+import CStyleTest.Claim.Proofs
 
-/-! Part 2 of the worked example in docs/writing-an-api.md: properties, what the API promises.
+/-! The worked example's properties (docs/writing-an-api.md): what the API promises.
 Each is a C function returning `bool`, true when the property holds, and `#property` states that
 it holds for every value of its parameters. A precondition is an early `return true`. Properties
 take the model by value and pass its address to calls, so they return a plain `bool`. -/

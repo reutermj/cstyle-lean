@@ -2,9 +2,9 @@ module
 
 public import CStyle
 
-/-! An API in four parts (docs/writing-an-api.md), built and checked by the Bazel macro
-`cstyle_api`: a ticket dispenser, which hands out tickets numbered from 1, at most 100. Part 1: the
-API and its spec. -/
+/-! An API (docs/writing-an-api.md), built and checked by the Bazel macro `cstyle_api`: a ticket
+dispenser, which hands out tickets numbered from 1, at most 100. This module is its spec; its
+properties and implementation are in `CStyleTest/Ticket/`. -/
 
 open CStyle.Ext.Api
 

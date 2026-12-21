@@ -2,9 +2,10 @@ module
 
 public import CStyle
 
-/-! Part 1 of the worked example in docs/writing-an-api.md: the API and its spec, in one
-declaration. A host has devices, each with cores, and `nh_claim_core` hands out a free core of a
-device. The model is the state the API's behaviour depends on, as plain C structs. -/
+/-! The worked example of docs/writing-an-api.md: the API and its spec, in one declaration, in the
+module named like the API, whose other modules nest under it in `CStyleTest/Claim/`. A host has
+devices, each with cores, and `nh_claim_core` hands out a free core of a device. The model is the
+state the API's behaviour depends on, as plain C structs. -/
 
 open CStyle.Ext.Api
 

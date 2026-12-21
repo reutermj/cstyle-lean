@@ -1,10 +1,10 @@
 module
 
 public import CStyle
-import CStyleTest.ClaimApi.Implementation
+import CStyleTest.Claim.Impl
 
 /-! A refinement outside the module of its implementation reads the implementation's static
-variables, which only `import all` loads. CStyleTest/ClaimApi/Refinement.lean is one that does. -/
+variables, which only `import all` loads. CStyleTest/Claim/Refinement.lean is one that does. -/
 
 open CStyle.Ext.Api
 

@@ -4,14 +4,12 @@
 
 - `c_glue%` (Bazel: `cstyle_c_impl`) calls the code Lean compiles. It supports everything that
   crosses between C and Lean, and the program links Lean's runtime.
-- `c_source%` (Bazel: `cstyle_api`'s `c_targets`) prints the implementation, and the functions it calls, as
-  ordinary C. It needs no runtime and no `lean.h`, and libc only where a target has one, so it
-  builds in a program, on a processor without libc, and in a kernel module. It supports less, and
-  refuses the rest by name.
+- `c_source%` (Bazel: `cstyle_api`'s C library) prints the implementation, and the functions it
+  calls, as ordinary C. It needs no runtime and no `lean.h`, and libc only where a target has one,
+  so it builds in a program, on a processor without libc, and in a kernel module. It supports less,
+  and refuses the rest by name.
 
-The spec, the implementation and the proofs are the same for both. With the refinement in a module
-of its own ([writing an API](writing-an-api.md#4-fast-implementation)), printing the C builds the
-implementation's module alone, not the proofs.
+The spec, the implementation and the proofs are the same for both.
 
 ```lean
 open CStyle.Ext.Api
@@ -22,30 +20,23 @@ open CStyle.Ext.Api
 #eval IO.print (c_source% [ring_take])                   -- one function
 ```
 
-In Bazel, `cstyle_api` ([writing an API](writing-an-api.md#bazel)) prints the implementation for
-each target in `c_targets`:
+In Bazel, `cstyle_api` ([writing an API](writing-an-api.md#bazel)) prints the implementation of
+an API, from all its modules, as the C file of its `cc_library`:
 
 ```starlark
 cstyle_api(
-    name = "net_api",
-    ...
-    implementation = ":Implementation",
-    implementation_module = "Net.Implementation",
-    c_targets = ["hosted", "freestanding", "kernel"],
+    name = "claim_api",
+    spec = "Claim.lean",
 )
 ```
 
-| Target | What it is |
-|---|---|
-| `"hosted"` | `net_api_c`, the `cc_library` of `net_api_c.c`, for a program with libc; `net_api_c_hosted_test` checks that it needs nothing but libc and the platform's functions. |
-| `"freestanding"` | `net_api_c_freestanding`, the `cc_library` of the same file compiled with `-ffreestanding`, for a program with no libc; `net_api_c_freestanding_test` checks that it needs none ([below](#targets)). |
-| `"kernel"` | `net_api_c_kernel`, a kernel module's sources in `net_api_c_kernel/`: `net_api_c.c`, which includes `net_api.h` by its bare name, and `net_api.h`. |
-
-With any target, `net_api_c_ilp32_test` checks that a 32-bit build fails ([below](#targets)), and
-`net_api_c_difftest` compares the printed C with the code Lean compiles
-([below](#why-the-c-does-what-the-implementation-does)). Each file includes `net_api.h`, so the
-types and prototypes are those C callers of `net_api` see. `cstyle_c_source` in
-[defs.bzl](../defs.bzl) does the same for a module that is not an API's.
+`claim_api` is the `cc_library` of the header and `claim_api.c`, built for the C environment of
+the target platform ([below](#targets)); `claim_api_symbol_test` checks that the file needs nothing
+that environment lacks, `claim_api_ilp32_test` that a 32-bit build fails ([below](#targets)), and
+`claim_api_difftest` compares it with the code Lean compiles
+([below](#why-the-c-does-what-the-implementation-does)). The file includes the API's header, so the
+types and prototypes are those C callers see. `cstyle_c_source` in [defs.bzl](../defs.bzl) does the
+same for a module that is not an API's.
 
 For example, `uint32_t slot = count % SLOTS; owner[slot] = who; count += 1;` prints as
 
@@ -75,7 +66,7 @@ and the conditions of `if` and `while`. Where one is left that you know is not n
 bound kept in another variable, test the index against the array's length once, and return early.
 
 Signed overflow wraps, which needs `-fwrapv`. The kernel's `-fno-strict-overflow` implies it, and
-the `cc_library`s of `c_targets` pass it.
+the `cc_library` of `cstyle_api` passes it.
 
 A union's bytes outside the member stored keep their value, which ISO C does not promise: after any
 store to a member, C11 (6.2.6.1p7) leaves the bytes of other members that lie outside it
@@ -92,9 +83,9 @@ the kernel (`s8`, `u8`).
 
 ## Targets
 
-The same file builds for three targets. Libc is allowed where there is one and never assumed: what
-the file includes and calls is what each target has, and nothing stands in for a header a target
-lacks.
+The same file builds for three targets, or C environments. Libc is allowed where there is one and
+never assumed: what the file includes and calls is what each target has, and nothing stands in for a
+header a target lacks.
 
 | Target | Headers | Functions it may need |
 |---|---|---|
@@ -127,19 +118,27 @@ does not define: the program or module defines them.
   with an `#error` there.
 - **Kernel**: the file and the API header of `c_header%` include `<linux/types.h>` under
   `__KERNEL__`, which declares the same types. The kernel's own build compiles them, against its
-  headers; [examples/kernel_module](../examples/kernel_module) is a module built with DKMS from
-  the worked example, with the kernel target's sources checked in.
+  headers, with the directory holding the header at its path (`Net/Claim.h`) on the include path;
+  [examples/kernel_module](../examples/kernel_module) is a module built with DKMS from the worked
+  example, with the two files checked in.
 
-`<name>_c_hosted_test` and `<name>_c_freestanding_test` check the first two
-(`cstyle_symbol_test` in [checks/defs.bzl](../checks/defs.bzl)). The file is compiled by the
-registered C compiler with `-fwrapv -O2 -Wall -Wextra -Werror`: hosted by the toolchain's command
-line, freestanding with `-ffreestanding -nostdlibinc`, which keeps Clang's own headers and drops
-the system's, so that a libc header is not found. The object's undefined symbols must then be the
-platform functions the file calls, which `c_source_info%` lists, and those the target allows, as in
-the table. A `lean_` function fails on every target, even declared. Fixtures in
+In Bazel, the target platform says which environment the `cc_library` is built for: freestanding
+when it has the constraint `//environment:freestanding`, or `@platforms//os:none`, and hosted
+otherwise. `//environment:host_freestanding` is this machine without libc:
+`bazel build --platforms=//environment:host_freestanding //net:claim_api`.
+
+`<name>_symbol_test` checks the file for the environment of the platform it is built for
+(`cstyle_symbol_test` in [checks/defs.bzl](../checks/defs.bzl)), and a `cstyle_symbol_test` with
+`target = "freestanding"` checks it for a freestanding one from a hosted build, as
+`claim_api_freestanding_test` in [CStyleTest/BUILD.bazel](../CStyleTest/BUILD.bazel) does. The file
+is compiled by the registered C compiler with `-fwrapv -O2 -Wall -Wextra -Werror`: hosted by the
+toolchain's command line, freestanding with `-ffreestanding -nostdlibinc`, which keeps Clang's own
+headers and drops the system's, so that a libc header is not found. The object's undefined symbols
+must then be the platform functions the file calls, which `c_source_info%` lists, and those the
+target allows, as in the table. A `lean_` function fails on every target, even declared. Fixtures in
 [checks/testdata](../checks/testdata) make each part of the check fail, and check that a
-freestanding build refuses `<stdio.h>` and `ssize_t`. Nothing compiles the
-kernel target's sources yet: that needs a kernel's build.
+freestanding build refuses `<stdio.h>` and `ssize_t`. Nothing in the build compiles the kernel's
+files yet: that needs a kernel's build.
 
 `c_source_info% M` is what `c_source% M` prints, as JSON: the functions the file defines and the
 platform functions it calls, or the first construct the printer refuses, with the function it is in
