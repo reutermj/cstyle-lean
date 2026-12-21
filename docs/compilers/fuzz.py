@@ -657,15 +657,18 @@ def printed_results(fs, accepted, decls, out, seed):
   for k, chunk in enumerate(chunks(accepted)):
     o_k, rejected_k = elaborate(
         os.path.join(out, f'printed{seed}_{k}.lean'),
-        [(None, LEAN_HEAD)] + [(None, decls[i]) for i in chunk] +
+        [(None, LEAN_HEAD.replace('public import CStyle\n', 'public import CStyle\npublic import CStyle.PrintProof\n', 1))] +
+        [(None, decls[i]) for i in chunk] +
         [(None, 'open CStyle.Ext.Api\n' + SEM_RESULT)] +
         [part for i in chunk for part in (
             (i, f'#eval IO.println ("<<<{i}\\n" ++ c_source% [{fs[i][1]}] ++ ">>>")\n'),
+            (None, f'prove_printed {fs[i][1]}\n'),
             (None, f'#eval IO.println ("S {i} " ++ " ".intercalate [{sem_calls(fs[i])}])\n'))])
     o += o_k
     rejected |= rejected_k
   texts = {int(m[1]): m[2] for m in re.finditer(r'<<<(\d+)\n(.*?)>>>', o, re.S)}
   sem = {int(m[1]): m[2].split() for m in re.finditer(r'^S (\d+)(.*)$', o, re.M)}
+  unproved = {int(m[1]) for m in re.finditer(r'`f(\d+)` printed as C is not proved', o)}
   paths = []
   for i, text in texts.items():
     paths.append(os.path.join(out, f'printed{seed}_{i}.c'))
@@ -696,7 +699,7 @@ def printed_results(fs, accepted, decls, out, seed):
     for w in sorted({m[0] for m in re.finditer(r'\[-W[a-z-]+\]', r.stderr)}):
       print(f'  {cc} warns about the printed C:', w)
     got[cc] = results(exe)
-  return got, sem, rejected, set(texts)
+  return got, sem, rejected, set(texts), unproved
 
 
 def main():
@@ -776,7 +779,7 @@ def main():
     print(f'  {n:5} {reason}')
   if args.printed:
     accepted = [i for i in range(len(fs)) if i in core and i not in rejected]
-    printed, sem, refused, texts = printed_results(fs, accepted, decls, out, args.seed)
+    printed, sem, refused, texts, unproved = printed_results(fs, accepted, decls, out, args.seed)
     lost = sorted(set(accepted) - texts - set(refused))
     for i in lost:
       print('NO PRINTED RESULT', fs[i][:4])
@@ -793,7 +796,8 @@ def main():
         print('PRINTED DIFF', f[6] + f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}',
               f[4], 'core', core[i], *(x for cc, r in differs.items() for x in (cc, r)))
     print(f'  printed as C, compiled by {" and ".join(printed)}: {len(texts) - wrong} same, {wrong} differ, '
-          f'{len(refused)} rejected, {len(lost)} without a result')
+          f'{len(refused)} rejected, {len(lost)} without a result; '
+          f'{len(texts - unproved)} of {len(texts)} proved by prove_printed')
     printed_kinds = collections.Counter(fs[i][5] for i in texts)
     print('  printed by kind: ' +
           ', '.join(f'{k} {printed_kinds[k]}/{kept[k]}' for k in sorted(kinds)))

@@ -1,0 +1,118 @@
+module
+
+public import CStyleTest.Printed
+public import CStyle.PrintProof
+
+/-! Theorems that functions printed as C (`c_source%`) do what their Lean definitions do
+(`prove_printed`, see `CStyle/PrintProof.lean`): the loop-free functions of
+`CStyleTest/Printed.lean` without calls or arrays, and more here that use what those do not. -/
+
+open CStyle.Ext.Api
+
+prove_printed ring_next
+prove_printed arith32
+prove_printed arith64
+prove_printed narrow
+prove_printed group
+prove_printed mix
+
+/-! Pointer parameters, `bool`, `void`, `switch`, short-circuit conditions and conversions. -/
+
+static uint32_t hits;
+static int64_t total64 = -5;
+
+enum level { LOW, MID = 4, HIGH };
+
+bool add_clamped(uint32_t a, uint32_t b, uint32_t *out) {
+  uint32_t s = a + b;
+  if (s < a) {
+    *out = 0xffffffff;
+    hits += 1;
+    return false;
+  }
+  *out = s;
+  return true;
+}
+
+int32_t classify(int32_t x, enum level l) {
+  switch (x) {
+    case 0: return 10;
+    case 1:
+    case 2: return 20 + (int32_t)l;
+    case -5: return x * 3;
+    default: break;
+  }
+  if (l == HIGH) return -x;
+  return x / 7 + x % -7;
+}
+
+void accumulate(int8_t a, uint16_t b, bool negate) {
+  int64_t v = (int64_t)a * b;
+  if (negate) v = -v;
+  total64 += v;
+  hits = (uint32_t)(total64 >> 3) ^ 'a';
+}
+
+uint64_t shifts(uint64_t x, uint32_t s, int64_t d, uint8_t k) {
+  uint64_t r = (x << s) ^ (x >> (s + 1)) ^ (x << (k & 7));
+  r += d != 0 ? (uint64_t)(x / (uint64_t)d) : x % ((uint64_t)d | 1);
+  return s > 40 ? r : ~r;
+}
+
+int32_t safe_div(int32_t a, int32_t b, int32_t *rem) {
+  if (b != 0 && (a != -2147483647 - 1 || b != -1)) {
+    *rem = a % b;
+    return a / b;
+  }
+  *rem = 0;
+  return 0;
+}
+
+bool in_range(int16_t x, uint8_t lo, uint8_t hi) {
+  return !(x < lo) && x <= hi || lo > hi && (bool)x;
+}
+
+prove_printed add_clamped
+prove_printed classify
+prove_printed accumulate
+prove_printed shifts
+prove_printed safe_div
+prove_printed in_range
+
+/-! The kernel checks the proofs, with the standard axioms only: no native evaluation. -/
+
+/-- info: 'ring_next.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ring_next.printed
+/-- info: 'arith32.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms arith32.printed
+/-- info: 'arith64.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms arith64.printed
+/-- info: 'narrow.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms narrow.printed
+/-- info: 'group.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms group.printed
+/-- info: 'mix.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms mix.printed
+/-- info: 'add_clamped.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms add_clamped.printed
+/-- info: 'classify.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms classify.printed
+/-- info: 'accumulate.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms accumulate.printed
+/-- info: 'shifts.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms shifts.printed
+/-- info: 'safe_div.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms safe_div.printed
+/-- info: 'in_range.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms in_range.printed
+
+/-! What it does not prove: reported, not an error. -/
+
+/-- info: `skips` printed as C is not proved, tested only: it has a loop -/
+#guard_msgs in prove_printed skips
+
+/-- info: `lookup` printed as C is not proved, tested only: it calls a function or uses an array -/
+#guard_msgs in prove_printed lookup
+
+/-- info: `wide` printed as C is not proved, tested only: it calls a function or uses an array -/
+#guard_msgs in prove_printed wide

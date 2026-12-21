@@ -307,3 +307,38 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "CSemLaws",
+    src = "CSemLaws.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyle.CSemLaws",
+    precompile = PRECOMPILE,
+    public_deps = [
+        ":CSem",
+        ":Runtime",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "PrintProof",
+    src = "PrintProof.lean",
+    meta_deps = [
+        ":Print",
+        ":Refines",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    module = "CStyle.PrintProof",
+    precompile = PRECOMPILE,
+    public_deps = [
+        ":CSemLaws",
+        ":Print",
+        ":Refines",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    visibility = ["//:__subpackages__"],
+)

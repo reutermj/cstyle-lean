@@ -260,9 +260,8 @@ kernel stops with a stack guard fault at best.
 `refines` proves that the implementation, a Lean function, does what the spec says. Between it and
 the machine code of the printed C are the translation of its syntax to a small program
 (`CStyle/Print.lean`), the printing of that (`CStyle/CAst.lean`), and the C compiler. The
-translation, the printing and the compiler are trusted: no theorem covers them yet. They are
-tested by making the same calls of two independent paths from the same source, the C printed here
-and the code Lean compiles.
+translation is checked by a kernel-checked theorem per function where `prove_printed` can prove
+one, and tested for all; the printing and the compiler are trusted.
 
 The small program has a semantics, `CStyle/CSem.lean`: what C, with `-fwrapv`, does with it, where
 anything C leaves undefined is `.ub`. It covers integers, `bool`, handles and fixed arrays of them;
@@ -274,7 +273,40 @@ a Lean value, so it can be run on any arguments:
 #eval (c_ast% Net.Implementation).call 1000 "ring_take" [3]   -- fuel, function, arguments
 ```
 
-The tests:
+`prove_printed f` states and proves `f.printed`: for every value of its parameters and of the
+static variables, the program `c_source%` prints for `f` (`c_fn% f`) never does anything C leaves
+undefined, and returns what the implementation returns, writes what it writes through its pointers
+and leaves the static variables as it does:
+
+```lean
+public import CStyle.PrintProof   -- not part of `CStyle`, which every C-style file loads
+
+open CStyle.Ext.Api
+prove_printed ring_take
+```
+
+The proof runs the program on bit vectors, rewrites it and the implementation into the same
+operations on them, and closes what is left with `grind`. The kernel checks every step, with
+Lean's standard axioms only, as `#check_api` requires: no `bv_decide` or `native_decide`. It needs
+no help, and covers functions without loops, calls, arrays or platform calls. A function it cannot
+prove gets no theorem and is reported, never an error:
+
+```
+`order` printed as C is not proved, tested only: it calls a function or uses an array
+```
+
+The tests below cover it, as they cover every function. `CStyleTest/PrintedProofs.lean` has
+examples; of the loop-free functions `fuzz.py --printed` generates and the printer accepts, it
+proves about 99%.
+
+What a theorem assumes: the semantics is about the calls C callers make, one at a time and with
+each pointer its own object (see above); its fuel bounds loops and calls, so a theorem says
+nothing of a run that does not end; and the types the program declares are the ones its text
+spells, which is part of the printing. Values stored, passed and returned are converted to the
+declared types, as C converts them, so a translation that declared a wrong type would fail the
+proof.
+
+The tests, which cover every function:
 
 - `<name>_c_difftest` makes 200,000 random calls of a module's functions, in one sequence, so that
   their static variables evolve together. It compares results and what is written through pointers.
