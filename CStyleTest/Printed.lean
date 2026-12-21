@@ -575,15 +575,15 @@ implements uint64_t spelled(uint32_t i, uint8_t b) {
 -- Members and typedefs declared `char` are printed `int8_t`, as the core reads them: `char` is
 -- unsigned in the kernel and on ARM64 Linux, and the test compiles the C with `-funsigned-char`.
 typedef char letter;
-struct label { char text[6]; letter first; };
+struct caption { char text[6]; letter first; };
 int32_t byte_sum(const int8_t a[], uint32_t n) {
   int32_t acc = 0;
   for (uint32_t k = 0; k < n; k += 1) acc += a[k];
   return acc;
 }
-export int32_t labelled<model *m>(uint32_t i, uint8_t b) { return 0; }
-implements int32_t labelled(uint32_t i, uint8_t b) {
-  struct label l = { .first = (letter)b };
+export int32_t captioned<model *m>(uint32_t i, uint8_t b) { return 0; }
+implements int32_t captioned(uint32_t i, uint8_t b) {
+  struct caption l = { .first = (letter)b };
   l.text[0] = 'h';
   l.text[1] = '\xff';
   l.text[i % 6] = (char)(b ^ 0x80);

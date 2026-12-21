@@ -158,8 +158,10 @@ constants, as macros, which a file including the API's header leaves to the head
 declares them.
 
 `char` is signed in the core, and unsigned in the kernel and on ARM64 Linux, so a function printed
-as C spells it `int8_t`, as the core has it. A function C code calls cannot take or return one,
-since C would pass its own `char`; a `static` function can, only the printed C calling it.
+as C spells it `int8_t`, as the core has it, and so do the declarations of structs and typedefs,
+in the file and in the API's header. A function C code calls cannot take or return one, since C
+would pass its own `char`; a `static` function can, only the printed C calling it. The test of the
+printed C compiles it with `-funsigned-char`, so that it would fail if the C relied on `char`.
 
 `strlen(a)` and `strnlen(a, n)` count at most the elements of the array `a`, where C's functions
 would read on past its end to find a zero. They are printed as a call of a function the file
@@ -209,10 +211,6 @@ and `\t`, and `?` is `\?`, so that no `??=` reads as a trigraph. Where the array
 the zero, the string's bytes are given as elements, `{97, 98, 99}`, since GCC warns of a string
 that does not end in one.
 A string longer than the array is refused: the core keeps the bytes that fit, and C refuses it.
-
-`char` is signed in the core and unsigned in the kernel and on ARM64 Linux, so a local, a struct's
-member or a typedef declared `char` is printed `int8_t`, in the file and in the API's header, and a
-parameter cannot be `char`. The test of the printed C compiles it with `-funsigned-char`.
 
 Not yet: a `T *p` parameter that is indexed, strings other than an array's initializer, floating
 point, and `extern`s taking or returning a struct. A call that writes something in an arm of `?:`
