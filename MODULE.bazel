@@ -9,6 +9,9 @@ bazel_dep(name = "rules_lean")
 git_override(
     module_name = "rules_lean",
     commit = "6187d2883a138cbb1634a1753e67191159629909",
+    # Gazelle's `lean_package_tree`, so that an API's submodules are targets of its package.
+    patch_strip = 1,
+    patches = ["//third_party/rules_lean:package_tree.patch"],
     remote = "https://github.com/reutermj/rules_lean",
 )
 

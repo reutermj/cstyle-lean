@@ -1,0 +1,322 @@
+From d4b319ad545c4fd64b9ade200a54a10845a18728 Mon Sep 17 00:00:00 2001
+From: Mark Reuter <contact@markreuter.org>
+Date: Sun, 20 Dec 2026 21:18:44 -0800
+Subject: [PATCH] feat: let a package hold the modules of subdirectories
+ without BUILD files
+
+---
+ README.md                                     |  1 +
+ gazelle/lean.go                               | 78 +++++++++++++++++--
+ gazelle/testdata/package_tree/BUILD.in        |  1 +
+ gazelle/testdata/package_tree/BUILD.out       |  1 +
+ gazelle/testdata/package_tree/MODULE.bazel    |  1 +
+ gazelle/testdata/package_tree/Net/BUILD.in    |  1 +
+ gazelle/testdata/package_tree/Net/BUILD.out   | 27 +++++++
+ gazelle/testdata/package_tree/Net/Claim.lean  |  4 +
+ .../package_tree/Net/Claim/Deep/Proof.lean    |  4 +
+ .../testdata/package_tree/Net/Claim/Impl.lean |  4 +
+ .../testdata/package_tree/Net/Other/BUILD.in  |  1 +
+ .../testdata/package_tree/Net/Other/BUILD.out | 11 +++
+ .../testdata/package_tree/Net/Other/Use.lean  |  4 +
+ 13 files changed, 133 insertions(+), 5 deletions(-)
+ create mode 100644 gazelle/testdata/package_tree/BUILD.in
+ create mode 100644 gazelle/testdata/package_tree/BUILD.out
+ create mode 100644 gazelle/testdata/package_tree/MODULE.bazel
+ create mode 100644 gazelle/testdata/package_tree/Net/BUILD.in
+ create mode 100644 gazelle/testdata/package_tree/Net/BUILD.out
+ create mode 100644 gazelle/testdata/package_tree/Net/Claim.lean
+ create mode 100644 gazelle/testdata/package_tree/Net/Claim/Deep/Proof.lean
+ create mode 100644 gazelle/testdata/package_tree/Net/Claim/Impl.lean
+ create mode 100644 gazelle/testdata/package_tree/Net/Other/BUILD.in
+ create mode 100644 gazelle/testdata/package_tree/Net/Other/BUILD.out
+ create mode 100644 gazelle/testdata/package_tree/Net/Other/Use.lean
+
+diff --git a/README.md b/README.md
+index f4904a8..bd66b10 100644
+--- a/README.md
++++ b/README.md
+@@ -174,6 +174,7 @@ gazelle(
+ | `# gazelle:lean_module_root` | Module names are relative to this directory (default: the repository root). |
+ | `# gazelle:lean_stdlib <package>` | Package of the standard library targets (default `@rules_lean//lean/stdlib`). |
+ | `# gazelle:lean_external <Root> <label prefix>` | Resolves imports of `<Root>.*` to `<label prefix><Module>`, e.g. `lean_external Batteries @batteries//:`. |
++| `# gazelle:lean_package_tree` | Here and below, a subdirectory without a BUILD file belongs to the package above it: `Net/Claim/Proofs.lean` is the target `//Net:Claim/Proofs`, so one package holds a module and its submodules. `lean_package_tree false` turns it off. |
+ 
+ ## Bootstrap stages
+ 
+diff --git a/gazelle/lean.go b/gazelle/lean.go
+index f645d4c..7f0cab2 100644
+--- a/gazelle/lean.go
++++ b/gazelle/lean.go
+@@ -1,7 +1,9 @@
+ // Package lean is a Gazelle extension that generates `lean_module` targets from Lean sources.
+ //
+ // Every `.lean` file becomes one `lean_module` named after the file. Its module name is the file's
+-// path relative to the nearest `# gazelle:lean_module_root` directory. Each import is listed in
++// path relative to the nearest `# gazelle:lean_module_root` directory. Under
++// `# gazelle:lean_package_tree`, a subdirectory without a BUILD file belongs to the package above
++// it: its files are modules of that package, named by their path from it (`Claim/Proofs`). Each import is listed in
+ // the attribute for its keywords: `deps` (`import`), `public_deps`, `meta_deps` and `all_deps`;
+ // `public meta import M` lists `M` in both `public_deps` and `meta_deps`.
+ package lean
+@@ -40,6 +42,10 @@ const (
+ 	// `<label prefix><module>`, e.g. `lean_external Batteries @batteries//:` for a package from
+ 	// the `lake` module extension.
+ 	externalDirective = "lean_external"
++	// `lean_package_tree` (or `lean_package_tree true`): in this directory and below, a
++	// subdirectory without a BUILD file is part of the package above it, as Lean nests a module's
++	// submodules in a directory named like it. `false` turns it off again.
++	packageTreeDirective = "lean_package_tree"
+ )
+ 
+ // Import flag -> the `lean_module` attribute listing imports with that flag.
+@@ -58,6 +64,10 @@ type leanConfig struct {
+ 	visibility []string
+ 	// Root module name -> label prefix for modules of other repositories.
+ 	external map[string]string
++	// Whether subdirectories without a BUILD file belong to the package above them.
++	packageTree bool
++	// Whether this directory is such a subdirectory, whose modules its package generates.
++	inParent bool
+ }
+ 
+ type leanLang struct{}
+@@ -72,7 +82,7 @@ func (*leanLang) RegisterFlags(*flag.FlagSet, string, *config.Config) {}
+ func (*leanLang) CheckFlags(*flag.FlagSet, *config.Config) error { return nil }
+ 
+ func (*leanLang) KnownDirectives() []string {
+-	return []string{moduleRootDirective, stdlibDirective, visibilityDirective, externalDirective}
++	return []string{moduleRootDirective, stdlibDirective, visibilityDirective, externalDirective, packageTreeDirective}
+ }
+ 
+ func getConfig(c *config.Config) *leanConfig {
+@@ -100,6 +110,7 @@ func (*leanLang) Configure(c *config.Config, rel string, f *rule.File) {
+ 		external[root] = prefix
+ 	}
+ 	lc.external = external
++	lc.inParent = f == nil && lc.packageTree
+ 	if f != nil {
+ 		for _, d := range f.Directives {
+ 			switch d.Key {
+@@ -119,6 +130,15 @@ func (*leanLang) Configure(c *config.Config, rel string, f *rule.File) {
+ 				} else {
+ 					log.Printf("%s: expected `# gazelle:%s <Root> <label prefix>`", rel, externalDirective)
+ 				}
++			case packageTreeDirective:
++				switch d.Value {
++				case "", "true":
++					lc.packageTree = true
++				case "false":
++					lc.packageTree = false
++				default:
++					log.Printf("%s: expected `# gazelle:%s` or `# gazelle:%s false`", rel, packageTreeDirective, packageTreeDirective)
++				}
+ 			}
+ 		}
+ 	}
+@@ -170,20 +190,29 @@ func moduleName(lc *leanConfig, rel, base string) string {
+ func (*leanLang) GenerateRules(args language.GenerateArgs) language.GenerateResult {
+ 	lc := getConfig(args.Config)
+ 	var res language.GenerateResult
++	if lc.inParent {
++		// The package above generates this directory's modules.
++		return res
++	}
++	files := args.RegularFiles
++	if lc.packageTree {
++		files = append(append([]string{}, files...), treeFiles(args.Config, args.Dir, "", args.Subdirs)...)
++	}
+ 	sources := map[string]bool{}
+-	for _, f := range args.RegularFiles {
++	for _, f := range files {
+ 		if filepath.Ext(f) != ".lean" {
+ 			continue
+ 		}
+ 		sources[f] = true
+ 		content, err := os.ReadFile(filepath.Join(args.Dir, f))
+ 		if err != nil {
+-			log.Printf("%s: %v", filepath.Join(args.Rel, f), err)
++			log.Printf("%s: %v", path.Join(args.Rel, f), err)
+ 			continue
+ 		}
++		dir, base := path.Split(f)
+ 		r := rule.NewRule(moduleKind, strings.TrimSuffix(f, ".lean"))
+ 		r.SetAttr("src", f)
+-		r.SetAttr("module", moduleName(lc, args.Rel, f))
++		r.SetAttr("module", moduleName(lc, path.Join(args.Rel, dir), base))
+ 		header := ParseHeader(string(content))
+ 		if header.IsModule {
+ 			r.DelAttr("is_module")
+@@ -209,6 +238,45 @@ func (*leanLang) GenerateRules(args language.GenerateArgs) language.GenerateResu
+ 	return res
+ }
+ 
++// treeFiles returns the files under the subdirectories `subdirs` of `dir`/`rel` that have no BUILD
++// file, and under theirs, as paths relative to `dir`.
++func treeFiles(c *config.Config, dir, rel string, subdirs []string) []string {
++	var files []string
++	for _, sub := range subdirs {
++		subRel := path.Join(rel, sub)
++		entries, err := os.ReadDir(filepath.Join(dir, subRel))
++		if err != nil {
++			log.Printf("%s: %v", subRel, err)
++			continue
++		}
++		if hasBuildFile(c, entries) {
++			continue
++		}
++		var deeper []string
++		for _, e := range entries {
++			if e.IsDir() {
++				deeper = append(deeper, e.Name())
++			} else {
++				files = append(files, path.Join(subRel, e.Name()))
++			}
++		}
++		files = append(files, treeFiles(c, dir, subRel, deeper)...)
++	}
++	sort.Strings(files)
++	return files
++}
++
++func hasBuildFile(c *config.Config, entries []os.DirEntry) bool {
++	for _, e := range entries {
++		for _, name := range c.ValidBuildFileNames {
++			if !e.IsDir() && e.Name() == name {
++				return true
++			}
++		}
++	}
++	return false
++}
++
+ func (*leanLang) Imports(_ *config.Config, r *rule.Rule, _ *rule.File) []resolve.ImportSpec {
+ 	if module := r.AttrString("module"); module != "" {
+ 		return []resolve.ImportSpec{{Lang: languageName, Imp: module}}
+diff --git a/gazelle/testdata/package_tree/BUILD.in b/gazelle/testdata/package_tree/BUILD.in
+new file mode 100644
+index 0000000..cb9b58e
+--- /dev/null
++++ b/gazelle/testdata/package_tree/BUILD.in
+@@ -0,0 +1 @@
++# gazelle:lean_module_root
+diff --git a/gazelle/testdata/package_tree/BUILD.out b/gazelle/testdata/package_tree/BUILD.out
+new file mode 100644
+index 0000000..cb9b58e
+--- /dev/null
++++ b/gazelle/testdata/package_tree/BUILD.out
+@@ -0,0 +1 @@
++# gazelle:lean_module_root
+diff --git a/gazelle/testdata/package_tree/MODULE.bazel b/gazelle/testdata/package_tree/MODULE.bazel
+new file mode 100644
+index 0000000..00254be
+--- /dev/null
++++ b/gazelle/testdata/package_tree/MODULE.bazel
+@@ -0,0 +1 @@
++bazel_dep(name = "rules_lean", version = "0.0.1")
+diff --git a/gazelle/testdata/package_tree/Net/BUILD.in b/gazelle/testdata/package_tree/Net/BUILD.in
+new file mode 100644
+index 0000000..90fc161
+--- /dev/null
++++ b/gazelle/testdata/package_tree/Net/BUILD.in
+@@ -0,0 +1 @@
++# gazelle:lean_package_tree
+diff --git a/gazelle/testdata/package_tree/Net/BUILD.out b/gazelle/testdata/package_tree/Net/BUILD.out
+new file mode 100644
+index 0000000..139e28a
+--- /dev/null
++++ b/gazelle/testdata/package_tree/Net/BUILD.out
+@@ -0,0 +1,27 @@
++load("@rules_lean//lean:defs.bzl", "lean_module")
++
++# gazelle:lean_package_tree
++
++lean_module(
++    name = "Claim",
++    src = "Claim.lean",
++    module = "Net.Claim",
++    public_deps = ["@rules_lean//lean/stdlib:Init.Prelude"],
++    visibility = ["//:__subpackages__"],
++)
++
++lean_module(
++    name = "Claim/Deep/Proof",
++    src = "Claim/Deep/Proof.lean",
++    all_deps = [":Claim/Impl"],
++    module = "Net.Claim.Deep.Proof",
++    visibility = ["//:__subpackages__"],
++)
++
++lean_module(
++    name = "Claim/Impl",
++    src = "Claim/Impl.lean",
++    module = "Net.Claim.Impl",
++    public_deps = [":Claim"],
++    visibility = ["//:__subpackages__"],
++)
+diff --git a/gazelle/testdata/package_tree/Net/Claim.lean b/gazelle/testdata/package_tree/Net/Claim.lean
+new file mode 100644
+index 0000000..8131447
+--- /dev/null
++++ b/gazelle/testdata/package_tree/Net/Claim.lean
+@@ -0,0 +1,4 @@
++module
++
++prelude
++public import Init.Prelude
+diff --git a/gazelle/testdata/package_tree/Net/Claim/Deep/Proof.lean b/gazelle/testdata/package_tree/Net/Claim/Deep/Proof.lean
+new file mode 100644
+index 0000000..5f6fd95
+--- /dev/null
++++ b/gazelle/testdata/package_tree/Net/Claim/Deep/Proof.lean
+@@ -0,0 +1,4 @@
++module
++
++prelude
++import all Net.Claim.Impl
+diff --git a/gazelle/testdata/package_tree/Net/Claim/Impl.lean b/gazelle/testdata/package_tree/Net/Claim/Impl.lean
+new file mode 100644
+index 0000000..e832b8f
+--- /dev/null
++++ b/gazelle/testdata/package_tree/Net/Claim/Impl.lean
+@@ -0,0 +1,4 @@
++module
++
++prelude
++public import Net.Claim
+diff --git a/gazelle/testdata/package_tree/Net/Other/BUILD.in b/gazelle/testdata/package_tree/Net/Other/BUILD.in
+new file mode 100644
+index 0000000..d48a1a8
+--- /dev/null
++++ b/gazelle/testdata/package_tree/Net/Other/BUILD.in
+@@ -0,0 +1 @@
++# Its own package, below a package tree.
+diff --git a/gazelle/testdata/package_tree/Net/Other/BUILD.out b/gazelle/testdata/package_tree/Net/Other/BUILD.out
+new file mode 100644
+index 0000000..dfcc692
+--- /dev/null
++++ b/gazelle/testdata/package_tree/Net/Other/BUILD.out
+@@ -0,0 +1,11 @@
++load("@rules_lean//lean:defs.bzl", "lean_module")
++
++# Its own package, below a package tree.
++
++lean_module(
++    name = "Use",
++    src = "Use.lean",
++    module = "Net.Other.Use",
++    visibility = ["//:__subpackages__"],
++    deps = ["//Net:Claim/Impl"],
++)
+diff --git a/gazelle/testdata/package_tree/Net/Other/Use.lean b/gazelle/testdata/package_tree/Net/Other/Use.lean
+new file mode 100644
+index 0000000..2335194
+--- /dev/null
++++ b/gazelle/testdata/package_tree/Net/Other/Use.lean
+@@ -0,0 +1,4 @@
++module
++
++prelude
++import Net.Claim.Impl
+-- 
+2.47.3
+

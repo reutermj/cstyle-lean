@@ -10,6 +10,8 @@ gazelle_binary(
 
 # bazel run //:gazelle
 # gazelle:exclude lakefile.lean
+# An API's submodules, in a directory named like it without a BUILD file, are its package's.
+# gazelle:lean_package_tree
 gazelle(
     name = "gazelle",
     gazelle = ":gazelle_bin",

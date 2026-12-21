@@ -1,0 +1,2 @@
+# Changes to rules_lean that this repository uses before rules_lean has them.
+exports_files(glob(["*.patch"]))
