@@ -22,7 +22,9 @@ Functions of the kind `structs` use structs, arrays of them, pointers to them, m
 that may be out of bounds or negative. Functions of the kind `arrays` pass a local array, a member
 array and an array parameter to helpers taking `T a[]` and `const struct P a[]`, which index them
 the same way. C leaves those undefined, so these two kinds are compared only between the core and
-the printed C, not with GCC.
+the printed C, not with GCC. Functions of the kind `strings` initialize local and static arrays of
+`char`, `int8_t` and `uint8_t` from string literals with escapes, some without room for the zero,
+and write and read them in bounds.
 
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
@@ -324,6 +326,41 @@ def arrays(i, t):
   return helpers, [(t, p) for p in params], body
 
 
+# Pieces of string literals and the bytes each stores. A `\x` escape is followed by a character
+# that is not a hex digit, which C would read as part of it.
+STR_PIECES = [(c, 1) for c in 'abcxyz AZ09.,?'] + [
+    ('??=', 3), ('\\n', 1), ('\\t', 1), ('\\"', 1), ('\\\\', 1), ("\\'", 1), ('\\x01z', 2),
+    ('\\x7fz', 2), ('\\x80z', 2), ('\\xffz', 2), ('\\x41z', 2), ('\u00e9', 2)]
+
+
+def str_lit():
+  """A string literal of a few pieces of `STR_PIECES`, and the number of bytes it stores."""
+  ps = [random.choice(STR_PIECES) for _ in range(random.choice([0, 1, 3, 6, 12]))]
+  return '"' + ''.join(p for p, _ in ps) + '"', sum(n for _, n in ps)
+
+
+def strings(i):
+  """A function on arrays of `char`, `int8_t` or `uint8_t` initialized from string literals: a local
+  one of the string's length, of more, padded with zeros, or of exactly its bytes, without the
+  zero, and a static one, which it only reads. It writes and reads them in bounds, as C defines:
+  (helpers, params, body)."""
+  pick = random.choice
+  et = pick(['char', 'int8_t', 'uint8_t'])
+  lit, k = str_lit()
+  glit, gk = str_lit()
+  gn = gk + 1 + pick([0, 0, 2])
+  n, decl = pick([(k + 1, f'{et} s[] = {lit};'), (k + 1 + pick([1, 4]), None),
+                  (max(k, 1), None)])
+  decl = decl or f'{et} s[{n}] = {lit};'
+  helpers = f'static {et} g{i}[{gn}] = {glit};\n'
+  body = (f'{decl} uint64_t acc = 0; uint32_t j = x % {n}u; '
+          f's[j] = ({et})y; s[(j + 1u) % {n}u] ^= g{i}[x % {gn}u]; '
+          f'for (uint32_t q = 0; q < {n}u; q += 1) {{ acc = acc * 31ull + (uint64_t)s[q]; }} '
+          f'for (uint32_t q = 0; q < {gn}u; q += 1) {{ acc = acc * 7ull + (uint64_t)g{i}[q]; }} '
+          f'return acc;')
+  return helpers, [('uint32_t', 'x'), ('uint32_t', 'y')], body
+
+
 ARITH = list(INTS) + ['float', 'double']
 # Kinds compared only between the core and the printed C: C leaves what they do undefined.
 CORE_ONLY = {'structs', 'arrays'}
@@ -427,7 +464,7 @@ def function(i):
   helpers it calls)."""
   kind = random.choice(['expr', 'expr', 'expr', 'bool', 'bits', 'float', 'store', 'bitstore',
                         'litstore', 'call', 'mixed', 'mixed', 'structs', 'structs', 'arrays',
-                        'arrays'])
+                        'arrays', 'strings'])
   helpers = ''
   fam = random.choice(FAMILIES)
   ts = [random.choice(fam) for _ in range(random.choice([1, 2, 2, 3]))]
@@ -474,6 +511,9 @@ def function(i):
   elif kind == 'arrays':
     rt = 'uint64_t'
     helpers, params, body = arrays(i, random.choice(CALL_TYPES))
+  elif kind == 'strings':
+    rt = 'uint64_t'
+    helpers, params, body = strings(i)
   else:
     m, rt, _ = random.choice(FIELDS)
     op = random.choice(['+=', '-=', '*=', '&=', '|=', '^=', '<<=', '='])
@@ -597,8 +637,8 @@ def main():
     calls = []
     for a in argss:
       # In Lean, a function takes the static variables it uses before its parameters: `structs`
-      # reads `ut{i}`.
-      head = f'{name} ut{i}' if fs[i][5] == 'structs' else name
+      # reads `ut{i}`, `strings` `g{i}`.
+      head = {'structs': f'{name} ut{i}', 'strings': f'{name} g{i}'}.get(fs[i][5], name)
       call = f'({head} {" ".join(lean_arg(t, v) for (t, _), v in zip(params, a))})'
       calls.append(f'(if {call} then "1" else "0")' if rt == 'bool' else
                    f'toString {call}.toBits' if rt == 'double' else f'toString {call}')
@@ -654,6 +694,9 @@ def main():
         print('PRINTED DIFF', f[6] + f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}',
               f[4], 'core', core[i], 'printed', printed.get(i))
     print(f'  printed as C: {len(texts) - wrong} same, {wrong} differ, {len(refused)} rejected')
+    printed_kinds = collections.Counter(fs[i][5] for i in texts)
+    print('  printed by kind: ' +
+          ', '.join(f'{k} {printed_kinds[k]}/{kept[k]}' for k in sorted(kinds)))
     for reason, n in collections.Counter(re.sub(r'`[^`]*`', '_', e)[:100] for e in refused.values()).most_common(6):
       print(f'  {n:5} {reason}')
     differ += wrong
