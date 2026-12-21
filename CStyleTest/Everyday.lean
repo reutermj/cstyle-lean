@@ -327,7 +327,8 @@ static uint32_t huge() {
 theorem huge_tail (h : Huge) (x : uint32_t) : (h.modify_tail fun _ => x).tail = x := by simp
 
 -- A value written to an element or a nested member may be a variable called `x`, the name the
--- write binds the old value to: the variable is still the one in scope.
+-- write binds the old value to: the variable is still the one in scope. `Heap` writes one through
+-- a pointer.
 struct Tri { uint8_t k[3]; uint8_t t; };
 struct Duo { struct Dot a; struct Dot b; };
 
@@ -335,11 +336,8 @@ static uint8_t x_elem(uint8_t x) { struct Tri q = { .t = 1 }; q.k[0] = x; return
 static int x_lean_member(int x) { struct Named n = {}; n.id = x; return n.id; }
 static int32_t x_local_elem(int32_t x) { int32_t a[4] = {0}; a[1] = x; return a[1]; }
 static int32_t x_nested(int32_t x) { struct Duo d = {}; d.b.y = x; return d.b.y; }
-static void x_set_y(struct Dot *p, int32_t x) { p->y = x; }
-static int32_t x_through(int32_t x) { struct Dot d = {0}; x_set_y(&d, x); return d.y; }
 
 #guard x_elem 5 == 5
 #guard x_lean_member 5 == 5
 #guard x_local_elem 5 == 5
 #guard x_nested 5 == 5
-#guard x_through 5 == 5

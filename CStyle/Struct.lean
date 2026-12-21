@@ -2492,7 +2492,8 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) (ro
     -- bound under a fresh name here and below: `g` is the user's value, and a local named `x`
     -- would capture a variable `x` in it.
     if let some α := ← pointee? base then
-      let h ← withLocalDeclD (← mkFreshUserName `x) α fun x => do mkLambdaFVars #[x] (← elabPathUpdate x rest g false)
+      let h ← withLocalDeclD (← mkFreshUserName `x) α fun x => do
+        mkLambdaFVars #[x] (← elabPathUpdate x rest g false)
       return ← elabTermEnsuringType (← `(CPtr.modify $s $(← exprToSyntax h))) ty
     checkDerefRoot ref root
     return ← elabPathUpdate base rest g false

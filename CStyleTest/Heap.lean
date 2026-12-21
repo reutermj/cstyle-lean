@@ -376,3 +376,20 @@ smaller integer. Recursion Lean cannot prove ends stays `partial`. -/
 theorem sum_rec_null : sum_rec CStyle.CPtr.null = 0 := by unfold sum_rec; rfl
 theorem tree_sum_null : tree_sum CStyle.CPtr.null = 0 := by unfold tree_sum; rfl
 theorem fib_one : fib 1 = 1 := by unfold fib; rfl
+
+-- A value written through a pointer may be a variable called `x`, the name the write binds the
+-- old object to: the variable is still the one in scope.
+i32 x_member(i32 x) {
+  Node *n = malloc(sizeof(Node));
+  n->value = x;
+  return n->value;
+}
+
+u32 x_deref(u32 x) {
+  u32 *a = malloc(sizeof(u32));
+  *a = x;
+  return *a;
+}
+
+#guard x_member 5 == 5
+#guard x_deref 5 == 5
