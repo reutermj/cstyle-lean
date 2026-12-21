@@ -785,9 +785,8 @@ meta partial def transPlace (s : Syntax) : FnM PlaceT := do
     let p := unparen s[if s.isOfKind ``eArrow then 0 else 1]
     let v? ← if p.isOfKind ``eVar && p[0].getId.isAtomic then lookup? p[0].getId else pure none
     let some v := v? | refuse s "only a pointer parameter can be dereferenced"
-    unless v.kind == .out do
-      refuse s (if v.t.isPtr then "a handle cannot be dereferenced"
-        else "only a pointer parameter can be dereferenced")
+    -- The elaborator rejects `*` and `->` on a variable that is not a pointer.
+    unless v.kind == .out do refuse s "a handle cannot be dereferenced"
     let pl : PlaceT := { p := .deref v.c, t := v.t, root := v }
     if s.isOfKind ``eDeref then return pl
     members s pl s[2]
