@@ -73,6 +73,8 @@ meta structure PrintState where
   forward : Array (Name × Name) := #[]
   statics : Std.HashMap Name Var := {}
   staticDecls : Array String := #[]
+  /-- Why each static variable of the module that cannot be printed is refused. -/
+  staticRefusals : Std.HashMap Name String := {}
   consts : Array (Name × String × String) := #[]
   /-- Each `extern` called: its name, prototype, result and parameters. -/
   externs : Array (String × String × Option (Ty × String) × Array Var) := #[]
@@ -188,8 +190,10 @@ meta partial def dataBytes (env : Environment) (n : Name) : Array Bool :=
       (List.range (size * m.count.getD 1)).foldl (fun mask j =>
         if sub[j % size]?.getD true then set mask (m.offset / 8 + j) else mask) mask
 
-/-- The bytes a member takes up: an array's elements'. -/
-meta def _root_.CStyle.Member.extent (m : Member) : Nat := m.bits / 8 * m.count.getD 1
+/-- The bytes a member takes up from the byte it starts in: an array's elements', and those a bit
+field touches. -/
+meta def _root_.CStyle.Member.extent (m : Member) : Nat :=
+  if m.isBitField then (m.offset % 8 + m.bits + 7) / 8 else m.bits / 8 * m.count.getD 1
 
 /-- Whether byte `j` of the member `m`, below its extent, holds data rather than padding. -/
 meta def memberData (env : Environment) (m : Member) : Nat → Bool :=
@@ -409,10 +413,17 @@ meta def commonTy (a b : Ty) : Ty :=
     let (u, s) := if a.signed then (b, a) else (a, b)
     if u.bits ≥ s.bits then u else s
 
+/-- Refuses `s`, which names `x`, if `x` is a static variable that cannot be printed, with why. -/
+meta def checkUnprinted (s : Syntax) (x : Name) : FnM Unit := do
+  unless (← get).src.mod == (← getThe PrintState).mod do return
+  if let some why := (← getThe PrintState).staticRefusals[x]? then
+    refuse s s!"the static variable `{x}` cannot be printed: {why}"
+
 /-- A global name in an expression: a constant or an enumerator. -/
 meta def transGlobal (s : Syntax) (x : Name) : FnM Typed := do
   let src := (← get).src
-  let n ← try inScope src (realizeGlobalConstNoOverload (mkIdent x)) catch _ =>
+  let n ← try inScope src (realizeGlobalConstNoOverload (mkIdent x)) catch _ => do
+    checkUnprinted s x
     refuse s "not a variable, a constant or an enumerator"
   let env ← getEnv
   let c := x.getString!
@@ -809,7 +820,7 @@ meta partial def transPlace (s : Syntax) : FnM PlaceT := do
   match s.getKind with
   | ``eVar =>
     let cs := s[0].getId.components
-    let some v ← lookup? cs.head! | refuse s "unknown variable"
+    let some v ← lookup? cs.head! | do checkUnprinted s cs.head!; refuse s "unknown variable"
     let pl : PlaceT ← match v.kind with
       | .scalar => pure { p := .var v.c, t := v.t, root := v }
       | .array n => pure { p := .var v.c, t := v.t, root := v, count := some n }
@@ -919,7 +930,7 @@ meta partial def transArgs (s : Syntax) (f : Callee) (args : Array Syntax) : FnM
         | some x => .ref x
         | none => .addr pl.p)
     else if a.isOfKind ``eVar then
-      let some v ← lookup? a[0].getId | refuse a "unknown variable"
+      let some v ← lookup? a[0].getId | do checkUnprinted a a[0].getId; refuse a "unknown variable"
       unless v.kind == .out && v.t == t do refuse a "not a pointer to a variable of that type"
       out := out.push (.ref ("*" ++ v.c))
     else refuse a "only a variable's address can be passed"
@@ -1671,14 +1682,14 @@ meta partial def putValue (bs : Array UInt8) (off : Nat) (e : E) : FnM (Array UI
     if let some x := v.const? then return putBits bs (off + m.offset) m.bits x
     putValue bs (off + m.offset) v
 
-/-- The struct or union `t` whose bytes from bit `off` of `bs` are given, as an initializer that
-gives every byte: a union through a member that holds them all (`coversUnion`), and a struct's
-members that are not all zero, which C then zeroes. -/
+/-- The struct or union `t` whose bytes from bit `off` of `bs` are given, as an initializer: a union
+through a member that holds them all (`coversUnion`), and a struct through its members that are not
+all zero, which C then zeroes. An array member is given by its elements, which an initializer here
+cannot, so one that must be given is refused. -/
 meta partial def valueOfBytes (s : Syntax) (bs : Array UInt8) (off : Nat) (t : Ty) : FnM E := do
   let env ← getEnv
   let l ← layoutOf t
   let ms ← if l.isUnion then
-      -- An array member is given by its elements, which an initializer here cannot.
       let (scalars, arrays) := l.members.partition (·.count.isNone)
       -- The largest member holds every byte another holds: `aggTy` refuses the union otherwise.
       let some m := (scalars ++ arrays).find? (coversUnion env l) |
@@ -1688,9 +1699,11 @@ meta partial def valueOfBytes (s : Syntax) (bs : Array UInt8) (off : Nat) (t : T
   let mut out := []
   for m in ms do
     let start := off + m.offset
-    if !l.isUnion && getBits bs start (m.extent * 8) == 0 then continue
-    -- An array member's bytes are left to the check below, which they fail unless zero.
-    if m.count.isSome then continue
+    if !l.isUnion && getBits bs start (if m.isBitField then m.bits else m.extent * 8) == 0 then
+      continue
+    if m.count.isSome then
+      refuse s s!"only the array `{m.name}` of `{l.cType}` holds all the bytes the core gives it, \
+        and Clang leaves those outside the member a static initializer gives `undef`"
     let mt ← memberTy s m
     let v ← if mt.isAgg then valueOfBytes s bs start mt else
       let x := getBits bs start m.bits
@@ -1698,28 +1711,31 @@ meta partial def valueOfBytes (s : Syntax) (bs : Array UInt8) (off : Nat) (t : T
         refuse s s!"the `bool` member `{m.name}` of `{l.cType}` is given a byte other than 0 or 1"
       pure (.lit mt (if mt.signed && x ≥ 2 ^ (m.bits - 1) then x - 2 ^ m.bits else x))
     out := out ++ [(m.name, v)]
-  if out.isEmpty && !l.isUnion then return .zero t
-  let e := E.init t out
-  unless (← putValue (Array.replicate bs.size 0) 0 e).extract (off / 8) (off / 8 + l.size) ==
-      bs.extract (off / 8) (off / 8 + l.size) do
-    refuse s s!"the bytes of `{l.cType}` given cannot all be given through one member of each union"
-  return e
+  if out.isEmpty then return .zero t
+  return .init t out
 
 /-- The constant `e`, of a static variable, with every union in it given through a member that
 holds all its bytes. Clang gives the bytes outside the member initialized `undef`, even for `{}`
 (GCC zeroes them), where the core has zeros. -/
 meta partial def coverUnions (s : Syntax) (e : E) : FnM E := do
   let env ← getEnv
+  -- `t` given the bytes `bs` through covering members, checked to give the same bytes: a bit field
+  -- holds only some of the bits of its bytes.
+  let rebuilt (t : Ty) (bs : Array UInt8) : FnM E := do
+    let e ← valueOfBytes s bs 0 t
+    unless (← putValue (Array.replicate bs.size 0) 0 e) == bs do
+      refuse s s!"the bytes of `{t.c}` given cannot all be given through one member of each union"
+    return e
   match e with
   | .zero t@(.agg _ true) =>
     let l ← layoutOf t
     if !l.isUnion || l.members[0]?.all (coversUnion env l) then return e
-    valueOfBytes s (Array.replicate l.size 0) 0 t
+    rebuilt t (Array.replicate l.size 0)
   | .init t ms =>
     let l ← layoutOf t
     if let [(n, _)] := ms then
       if l.isUnion && !(l.members.find? (·.name == n)).all (coversUnion env l) then
-        return ← valueOfBytes s (← putValue (Array.replicate l.size 0) 0 e) 0 t
+        return ← rebuilt t (← putValue (Array.replicate l.size 0) 0 e)
     return .init t (← ms.mapM fun (n, v) => return (n, ← coverUnions s v))
   | e => return e
 
@@ -1782,13 +1798,16 @@ meta def addStatics : PrintM Unit := do
       let init := if v == 0 then "" else " = " ++ E.stored (.lit t v)
       return ({ c := x.toString, t, kind := .scalar, static := true }, s!"{head}{init};")
     -- A static variable that cannot be printed matters only to the functions using it, which
-    -- then do not find it.
+    -- are refused with its reason.
     let saved ← get
-    match ← (try some <$> go.run' { src } catch _ => pure none) with
-    | some (v, text) =>
+    match ← (try Except.ok <$> go.run' { src } catch e => pure (Except.error e)) with
+    | .ok (v, text) =>
       modify fun st => { st with
         statics := st.statics.insert (.mkSimple x.toString) v, staticDecls := st.staticDecls.push text }
-    | none => set saved
+    | .error e =>
+      set saved
+      if let some r := refusalOf? e then
+        modify fun st => { st with staticRefusals := st.staticRefusals.insert (.mkSimple x.toString) r.reason }
 
 /-- Checks that no macro of the file's constants renames something else in it. -/
 meta def checkNames : PrintM Unit := do
