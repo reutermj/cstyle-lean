@@ -2213,8 +2213,11 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     -- A literal has no type of its own until it is used, so casting it just gives it the type,
     -- with or without parentheses: `(uint8_t)(-100)` is `(uint8_t)-100`.
     let lit := unparen operand
-    let literal := lit.isOfKind ``eNum || lit.isOfKind ``eSci || lit.isOfKind ``eChar ||
-      (lit.isOfKind ``eNeg && (lit[1].isOfKind ``eNum || lit[1].isOfKind ``eSci))
+    -- A floating literal only takes a floating type; `(int)2.5` converts, to 2.
+    let floatTy := scalarName? ⟨raw[1]⟩ == some "double" || scalarName? ⟨raw[1]⟩ == some "float"
+    let literal := lit.isOfKind ``eNum || lit.isOfKind ``eChar ||
+      (lit.isOfKind ``eNeg && lit[1].isOfKind ``eNum) ||
+      floatTy && (lit.isOfKind ``eSci || lit.isOfKind ``eNeg && lit[1].isOfKind ``eSci)
     if literal && (raw[1].isOfKind ``tyWords || (scalarName? ⟨raw[1]⟩).isSome) then
       return ← `(($(← transExpr ⟨lit⟩) : $(← transType ⟨raw[1]⟩)))
     let cast ← `((CCast.cast $(← transExpr ⟨raw[3]⟩) : $(← transType ⟨raw[1]⟩)))

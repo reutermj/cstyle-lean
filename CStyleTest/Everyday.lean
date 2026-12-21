@@ -212,6 +212,11 @@ theorem set_three_eq (b : Bins) :
 -- Parentheses around the literal change nothing.
 #guard c!((uint8_t)(-100)) == 156
 #guard c!((int8_t)((-200))) == 56
+-- A floating literal cast to an integer type converts, as C does.
+#guard c!((int)(2.5)) == 2
+#guard c!((int)2.5) == 2
+#guard c!((uint8_t)(1e2)) == 100
+#guard c!((double)(-2.5)) == -2.5
 
 uint8_t neg_cast(uint8_t a) {
   a += ((uint8_t)(-100));
