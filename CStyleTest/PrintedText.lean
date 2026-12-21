@@ -840,6 +840,18 @@ uint32_t shadowed(uint32_t x)
 #guard_msgs in
 #eval IO.print (c_source% [shadowed])
 
+-- `T *p[]` is an array of pointers, subscripted or not.
+uint32_t ap(uint32_t *p[], int32_t i) { return p[i]; }
+uint32_t apc(uint32_t k) {
+  uint32_t a[3] = {k, 2};
+  return ap(a, 1);
+}
+/--
+error: cannot print `ap` as C: `uint32_t * p [ ]`: an array of pointers is not supported
+-/
+#guard_msgs in
+example := c_source% [apc]
+
 -- A bit field is read cast to the type it promotes to, which C leaves to the compiler for one not
 -- `int`, and which GCC gives the width of the field for a wide one. A constant stored to one is
 -- the value it keeps.
