@@ -1205,6 +1205,10 @@ syntax (name := cArg) "c_arg%" ident num term:max : term
 by address: an error if `f` writes through argument `k` and `e` is a number or a C struct, which
 `c_arg%` would pass as a new object, so that the write is lost, where C rejects it. -/
 syntax (name := cValArg) "c_valarg%" ident num term:max : term
+/-- `c_memberarg% f k e`: `e`, a member or element passed without `&` as argument `k` of `f`,
+which the call takes out and writes back as it would `&e`: an error if `f` writes through argument
+`k` and `e` is a number or a C struct, not a pointer or an array, where C rejects it. -/
+syntax (name := cMemberArg) "c_memberarg%" ident num term:max : term
 /-- `c_ptr% (T) e`: the value of a pointer variable `T *x = e`: a heap array if `e` is one,
 otherwise a pointer to one `T`. -/
 syntax (name := cPtr) "c_ptr%" "(" term ")" term:max : term
@@ -1790,6 +1794,17 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
   try Lean.Elab.Term.ensureHasType expected? v
   catch ex => throw (if (← instantiateMVars v).hasSyntheticSorry then ex else err)
 
+/-- Whether a value of `ty` is one of C's numbers (`arithTy?`), `Bool`, a literal's `Nat`, or a C
+struct: one that C does not pass where a pointer is expected. Other types, such as fixed arrays,
+may be held by reference. -/
+meta def isCValueTy (ty : Expr) : Lean.Elab.Term.TermElabM Bool := do
+  let ty ← Lean.Meta.whnfR (← instantiateMVars ty)
+  let env ← getEnv
+  let value := match ty.getAppFn with
+    | .const n _ => [``Bool, ``Nat, ``Int].contains n || env.contains (n ++ `cLayout)
+    | _ => false
+  return value || (← arithTy? ty).isSome
+
 @[term_elab cValArg] meta def elabCValArg : Lean.Elab.Term.TermElab := fun stx expected? => do
   let f : Ident := ⟨stx[1]⟩
   let k := stx[2].isNatLit?.getD 0
@@ -1803,14 +1818,16 @@ meta def paramType? (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM (Option Ex
       catch _ => pure none
     saved.restore
     if let some ty := ty? then
-      -- C's numbers (`arithTy?`), `Bool`, a literal's `Nat`, and C structs; other types, such as
-      -- fixed arrays, may be held by reference.
-      let env ← getEnv
-      let value := match ty.getAppFn with
-        | .const n _ => [``Bool, ``Nat, ``Int].contains n || env.contains (n ++ `cLayout)
-        | _ => false
-      if value || (← arithTy? ty).isSome then throwError (← refArgError f k)
+      if ← isCValueTy ty then throwError (← refArgError f k)
   Lean.Elab.Term.elabTerm (← `(c_arg% $f $(⟨stx[2]⟩) $(⟨stx[3]⟩))) expected?
+
+@[term_elab cMemberArg] meta def elabCMemberArg : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let v ← Lean.Elab.Term.elabTerm stx[3] expected?
+  let ty ← Lean.Meta.whnfR (← instantiateMVars (← Lean.Meta.inferType v))
+  if ty.getAppFn.isMVar then Lean.Elab.Term.tryPostpone
+  if (← refsOf stx[1]).contains (stx[2].isNatLit?.getD 0) && (← isCValueTy ty) then
+    throwError (← refArgError stx[1] (stx[2].isNatLit?.getD 0))
+  return v
 
 @[term_elab cPtr] meta def elabCPtr : Lean.Elab.Term.TermElab := fun stx expected? => do
   let α ← Lean.Elab.Term.elabType stx[2]
@@ -2694,7 +2711,9 @@ meta partial def hoistCallRefs? (ctx : Ctx) (e : Syntax) :
     if takes a then
       let lv : TSyntax `cexpr := if a.isOfKind ``eAddr then ⟨a[1]⟩ else ⟨unparen a⟩
       let part ← withFreshMacroScope `(part)
-      reads := reads.push (← `(doElem| let $(⟨part⟩):ident := $(← transExpr lv)))
+      let v ← transExpr lv
+      let v ← if a.isOfKind ``eAddr then pure v else withRef a `(c_memberarg% $f $kLit $v)
+      reads := reads.push (← `(doElem| let $(⟨part⟩):ident := $v))
       let (root, cleared) ← transUpdateParts lv (fun _ => `(default))
       pre := pre.push (← `(doElem| $root:ident := c_iftake% $f $kLit $part $root $cleared))
       vals := vals.push (← `(c_arg% $f $kLit $part))

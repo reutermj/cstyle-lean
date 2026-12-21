@@ -379,3 +379,39 @@ u32 pass_on_demo(void) {
 
 -- It takes `ticks` and returns it with its result.
 #guard pass_on_demo 0 == ((2 * 10 + 3) * 10 + 3, 1)
+
+/-! A member passed without `&` is taken out of its struct and written back, as a pointer or an
+array member is; a number or a struct member there is an error, as in C. -/
+
+void inc(u32 *b) { *b += 1; }
+void set_m(Mid *p) { p->m = 1; }
+void first_x(V a[], u32 *p) { a[0].x = 1; *p = 2; }
+
+/-- error: `add_to` writes through its parameter `b`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 member_beside_address(Shape s) { u32 y = 0; add_to(&y, s.count); return s.count; }
+
+/-- error: `inc` writes through its parameter `b`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 member_alone(Shape s) { inc(s.count); return s.count; }
+
+/-- error: `inc` writes through its parameter `b`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 member_through_pointer(Shape *p) { inc(p->count); return p->count; }
+
+/-- error: `set_m` writes through its parameter `p`, so the argument for it must be an array, a
+pointer or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+i32 struct_member(Outer o) { set_m(o.mid); return o.mid.m; }
+
+-- An array member is written back, beside an address.
+u32 member_array(Shape s) {
+  u32 y = 0;
+  first_x(s.points, &y);
+  return (u32)s.points[0].x * 10 + y;
+}
+
+#guard member_array default == 1 * 10 + 2
