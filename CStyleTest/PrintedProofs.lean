@@ -117,6 +117,16 @@ prove_printed in_range
 /-- info: `wide` printed as C is not proved, tested only: it calls a function or uses an array -/
 #guard_msgs in prove_printed wide
 
+uint8_t first_byte(void) {
+  uint8_t s[4] = "ab";
+  return s[0];
+}
+
+/--
+info: `first_byte` printed as C is not proved, tested only: it uses a struct, a union, a bit field, a string or an array parameter
+-/
+#guard_msgs in prove_printed first_byte
+
 -- A loop-free function whose proof does not go through yet: reported, and it leaves no theorem.
 -- If the proofs come to cover it, this needs another such function.
 int8_t not_closed(int8_t x, int8_t y) { return (x != y) ? ((y - 127) & ((uint16_t)y)) : 300; }

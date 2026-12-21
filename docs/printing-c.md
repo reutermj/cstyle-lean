@@ -288,7 +288,8 @@ prove_printed ring_next   -- in CStyleTest/PrintedProofs.lean, of CStyleTest/Pri
 The proof runs the program on bit vectors, rewrites it and the implementation into the same
 operations on them, and closes what is left with `grind`. The kernel checks every step, with
 Lean's standard axioms only, as `#check_api` requires: no `bv_decide` or `native_decide`. It needs
-no help, and covers functions without loops, calls, arrays or platform calls. A function it cannot
+no help, and covers functions without loops, calls, arrays, aggregates, strings or platform
+calls. A function it cannot
 prove gets no theorem and is reported, never an error:
 
 ```
@@ -296,8 +297,9 @@ prove gets no theorem and is reported, never an error:
 ```
 
 The tests below cover it, as they cover every function. `CStyleTest/PrintedProofs.lean` has
-examples; of the loop-free functions `fuzz.py --printed` generates and the printer accepts, it
-proves about 99%.
+examples; of the loop-free functions on integers and `bool` that `fuzz.py --printed` generates and
+the printer accepts, it proves nearly all. One that uses a struct, a union, a bit field, a string
+or an array parameter, which the semantics does not cover, is reported as such.
 
 What a theorem assumes: the semantics is about the calls C callers make, one at a time and with
 each pointer its own object (see above); its fuel bounds loops and calls, so a theorem says

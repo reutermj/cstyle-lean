@@ -725,6 +725,7 @@ def Res.agrees (r : Res α) (a : α) : Prop := r = .ok a ∨ r = .fuel
 
 @[simp] theorem Res.agrees_ok : (Res.ok b).agrees a ↔ b = a := by simp [Res.agrees]
 @[simp] theorem Res.agrees_ub : (Res.ub : Res α).agrees a ↔ False := by simp [Res.agrees]
+@[simp] theorem Res.agrees_outside : (Res.outside : Res α).agrees a ↔ False := by simp [Res.agrees]
 @[simp] theorem Res.agrees_fuel : (Res.fuel : Res α).agrees a := by simp [Res.agrees]
 @[simp] theorem Res.agrees_ite (c : Prop) [Decidable c] (r s : Res α) :
     (if c then r else s).agrees a ↔ (c → r.agrees a) ∧ (¬c → s.agrees a) := by
@@ -843,11 +844,12 @@ macro_rules
       List.mapM_cons, List.mapM_nil, List.drop_zero, List.drop_succ_cons, List.mem_cons,
       List.not_mem_nil, Nat.sub_self, Nat.add_sub_cancel,
       Option.some_or, Option.none_or, Option.map_some, Option.map_none, Option.map_eq_map,
-      Res.pure_eq, Res.ok_bind, Res.ub_bind, Res.fuel_bind, Res.ofOption_some, Res.ofOption_none,
+      Res.pure_eq, Res.ok_bind, Res.ub_bind, Res.fuel_bind, Res.outside_bind, Res.ofOption_some,
+      Res.ofOption_none,
       Res.ite_ok_ok, Res.ite_ub_bind, Res.ite_bind_ub, Res.ite_bind, Res.ofOption_ite,
       Res.ite_ok_guard,
       Res.ite_guard_ok, Res.ite_guard_guard, Res.guard_guard, Res.ite_ub_ok,
-      Res.agrees_ite, Res.agrees_ok, Res.agrees_ub, Res.agrees_fuel,
+      Res.agrees_ite, Res.agrees_ok, Res.agrees_ub, Res.agrees_fuel, Res.agrees_outside,
       E.arith_ok, E.neg_ok, E.compl_ok, Ty.bits, Ty.signed, Ty.min,
       wrap_i8, wrap_i16, wrap_i32, wrap_i64, wrap_u8, wrap_u16, wrap_u32, wrap_u64, wrap_bool,
       BitVec.ofInt_add, BitVec.ofInt_mul, BitVec.ofInt_neg, ofInt_sub, BitVec.ofInt_toInt,
