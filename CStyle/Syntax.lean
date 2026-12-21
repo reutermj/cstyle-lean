@@ -2463,7 +2463,7 @@ meta def readCheck? (r : Syntax) (f : Ident) (k : Nat) (a : Syntax) (ptr := fals
   if ptr && !(a.isOfKind ``eAddr && q.2.size ≤ p.2.size) then return none
   -- The member passed itself, a pointer or an array's address, which a write through it leaves.
   if !a.isOfKind ``eAddr && p.2.size == q.2.size &&
-      (pathPointers r).size == (pathPointers a).size then return none
+      (pathPointers r).size == (pathPointers a).size && pathsOverlap p q then return none
   -- Different members are apart unless they are of a union, which only its type tells.
   let union? := if pathsOverlap p q || ptr then none else (membersApartAt? p q).bind (pathPrefix? r ·)
   unless pathsOverlap p q || union?.isSome do return none

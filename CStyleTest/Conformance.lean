@@ -1391,6 +1391,35 @@ int32_t first_of(int32_t v[]) {
   return v[0];
 }
 
+int32_t bump0(int32_t *p) {
+  *p = *p + 1;
+  return 0;
+}
+
+-- An element of an array of pointers passed to a call is a pointer it writes through; another
+-- element is another pointer.
+/--
+error: `*ps[0]` is read beside the call of `bump0`, which writes through `ps[0]`: C leaves open which comes first. Make the call, or the read, in a statement of its own
+-/
+#guard_msgs in
+int32_t pointer_elements_beside_calls(void) {
+  int32_t *ps[2];
+  ps[0] = calloc(1, sizeof(int32_t));
+  ps[1] = calloc(1, sizeof(int32_t));
+  int32_t r = *ps[0] + bump0(ps[0]);
+  return r + *ps[1] + bump0(ps[0]);
+}
+
+-- A member array passed to two calls in different arguments of one call, one writing through it.
+/--
+error: `c.v`, passed to `bump_first`, and `c.v`, passed to `first_of`, in different arguments of one call, reach the same object, which one of the calls writes through: C leaves open which argument is computed first, and GCC and Clang differ. Make the calls in separate statements
+-/
+#guard_msgs in
+int32_t member_in_two_arguments(void) {
+  struct counts c = { .n = 1 };
+  return sum_of(bump_first(c.v), first_of(c.v));
+}
+
 -- The member array passed itself, or another member, is not what the call writes through it.
 int32_t members_beside_calls(void) {
   struct counts c = { .n = 4 };
@@ -2044,6 +2073,20 @@ int32_t union_read_beside_call(void) {
   union word v = {};
   struct outer_m o = { { 1 }, 2 };
   return w.i + write_u_read_i(&w.u, &v.i) + o.k + bump_return(&o.in.m, 1);
+}
+
+-- Through a member array of the union too.
+/--
+error: `w.i` is read beside the call of `write_parts_read_i`, which writes through `w.parts`, in the same union: C leaves open which comes first. Make the call, or the read, in a statement of its own
+---
+error: `p->i` is read beside the call of `write_parts_read_i`, which writes through `p->parts`, in the same union: C leaves open which comes first. Make the call, or the read, in a statement of its own
+-/
+#guard_msgs in
+int32_t union_read_beside_member_call(union word *p) {
+  union word w = {};
+  union word v = {};
+  int32_t r = w.i + write_parts_read_i(&v.i, w.parts);
+  return r + p->i + write_parts_read_i(&v.i, p->parts);
 }
 
 -- A function takes the static variables it uses as arguments too, those its callees use included.
