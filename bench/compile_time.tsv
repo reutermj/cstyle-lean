@@ -1,27 +1,27 @@
 # Billions of user instructions to compile each case; generated cases are above the
 # empty file's. Re-record with `bench/compile_time.py --record`.
-empty	0.711
-stmts u32 20	0.127
-stmts u32 40	0.249
-stmts u32 80	0.523
+empty	0.713
+stmts u32 20	0.129
+stmts u32 40	0.253
+stmts u32 80	0.531
 locals 20	0.093
 locals 40	0.182
 locals 80	0.387
-ifs 20	0.324
-ifs 40	0.682
-ifs 80	1.537
+ifs 20	0.325
+ifs 40	0.685
+ifs 80	1.540
 early returns 20	0.230
 early returns 40	0.469
 early returns 80	1.011
-switch cases 20	0.222
-switch cases 40	0.439
-switch cases 80	0.914
-switch returns 20	0.216
-switch returns 40	0.432
-switch returns 80	0.902
+switch cases 20	0.223
+switch cases 40	0.441
+switch cases 80	0.916
+switch returns 20	0.217
+switch returns 40	0.433
+switch returns 80	0.903
 expr left u32 20	0.063
 expr left u32 40	0.112
-expr left u32 80	0.211
+expr left u32 80	0.212
 expr right u32 20	0.061
 expr right u32 40	0.108
 expr right u32 80	0.204
@@ -31,120 +31,136 @@ expr left u8 80	0.202
 expr u8 div 20	0.075
 expr u8 div 40	0.133
 expr u8 div 80	0.249
-nested ?: 20	0.184
-nested ?: 40	0.364
-nested ?: 80	0.746
-nested ?: u8 20	0.228
-nested ?: u8 40	0.452
-nested ?: u8 80	0.933
-nested ?: lits 20	0.225
-nested ?: lits 40	0.443
-nested ?: lits 80	0.909
+nested ?: 20	0.185
+nested ?: 40	0.366
+nested ?: 80	0.750
+nested ?: u8 20	0.229
+nested ?: u8 40	0.454
+nested ?: u8 80	0.938
+nested ?: lits 20	0.226
+nested ?: lits 40	0.445
+nested ?: lits 80	0.914
 && chain 20	0.200
 && chain 40	0.632
-&& chain 80	2.451
-nested loops 5	0.263
-nested loops 10	0.541
-nested loops 20	1.236
-struct members 10	1.433
+&& chain 80	2.452
+nested loops 5	0.264
+nested loops 10	0.543
+nested loops 20	1.239
+struct members 10	1.432
 struct members 20	2.830
 struct members 40	8.064
-bit fields 10	1.663
-bit fields 20	4.280
+bit fields 10	1.662
+bit fields 20	4.279
 bit fields 40	11.943
-array members 5	2.897
-array members 10	4.023
-array members 20	9.530
-struct writes 20	0.662
-struct writes 40	0.796
-struct writes 80	1.128
-array writes 20	0.356
-array writes 40	0.728
-array writes 80	1.843
-pointer writes 20	0.859
-pointer writes 40	1.565
-pointer writes 80	3.933
-heap pointers 10	0.491
-heap pointers 20	0.722
-heap pointers 40	1.289
-functions 20	0.186
+array members 5	2.898
+array members 10	4.022
+array members 20	9.533
+struct writes 20	0.665
+struct writes 40	0.801
+struct writes 80	1.140
+array writes 20	0.361
+array writes 40	0.738
+array writes 80	1.864
+pointer writes 20	0.863
+pointer writes 40	1.572
+pointer writes 80	3.948
+heap pointers 10	0.493
+heap pointers 20	0.726
+heap pointers 40	1.298
+functions 20	0.187
 functions 40	0.371
 functions 80	0.742
-loops and calls 10	0.582
-loops and calls 20	1.233
-loops and calls 40	2.834
-long file 10	0.824
-long file 20	1.633
-long file 40	3.252
-api refines 10	2.217
-api refines 20	3.654
-api refines 40	6.541
+loops and calls 10	0.585
+loops and calls 20	1.238
+loops and calls 40	2.844
+long file 10	0.828
+long file 20	1.640
+long file 40	3.266
+api refines 10	2.240
+api refines 20	3.695
+api refines 40	6.621
 call chain 20	0.036
-call chain 40	0.053
+call chain 40	0.054
 call chain 80	0.090
 CStyle/Bounds.lean	1.812
-CStyle/CAst.lean	29.078
-CStyle/Check.lean	1.749
-CStyle/Header.lean	4.244
-CStyle/HeapArrays.lean	0.691
-CStyle/Implements.lean	12.476
-CStyle/Laws.lean	51.724
-CStyle/Moves.lean	7.854
-CStyle/Print.lean	64.366
+CStyle/CAst.lean	29.456
+CStyle/CSem.lean	12.098
+CStyle/CSemLaws.lean	15.831
+CStyle/Check.lean	1.722
+CStyle/Header.lean	5.200
+CStyle/HeapArrays.lean	0.692
+CStyle/Implements.lean	12.581
+CStyle/Laws.lean	51.317
+CStyle/Moves.lean	7.853
+CStyle/Print.lean	72.235
+CStyle/PrintProof.lean	7.467
 CStyle/Property.lean	4.300
-CStyle/Refines.lean	7.165
-CStyle/Runtime.lean	5.814
-CStyle/Struct.lean	114.811
-CStyle/Syntax.lean	83.642
+CStyle/Refines.lean	7.168
+CStyle/Runtime.lean	5.815
+CStyle/Struct.lean	114.220
+CStyle/Syntax.lean	86.989
 CStyle/Termination.lean	1.765
-CStyle/Words.lean	40.210
-CStyle/WordsLaws.lean	37.899
-CStyleTest/Basics.lean	18.427
-CStyleTest/Check.lean	0.726
-CStyleTest/CheckFails.lean	1.211
-CStyleTest/Claim.lean	4.735
-CStyleTest/Claim/Impl.lean	1.290
-CStyleTest/Claim/Proofs.lean	14.617
-CStyleTest/Claim/Properties.lean	2.747
-CStyleTest/Claim/Refinement.lean	7.343
-CStyleTest/Conformance.lean	25.628
-CStyleTest/Everyday.lean	24.587
-CStyleTest/ExtApi.lean	1.942
-CStyleTest/ExtLean.lean	3.129
-CStyleTest/Forms.lean	3.875
-CStyleTest/Handles.lean	4.900
-CStyleTest/HeaderApi.lean	3.616
-CStyleTest/HeaderConstNames.lean	1.346
-CStyleTest/HeaderConstsApi.lean	0.756
-CStyleTest/HeaderConstsClash.lean	0.760
-CStyleTest/HeaderConstsLocal.lean	0.750
-CStyleTest/Headers.lean	1.636
-CStyleTest/Heap.lean	8.035
-CStyleTest/Implements.lean	8.633
-CStyleTest/ImplementsFfi.lean	0.756
-CStyleTest/Imports.lean	0.762
-CStyleTest/ImportsA.lean	1.399
-CStyleTest/ImportsB.lean	1.399
-CStyleTest/Large.lean	20.741
-CStyleTest/LayoutFfi.lean	1.568
-CStyleTest/Libc.lean	1.764
-CStyleTest/Loops.lean	3.154
-CStyleTest/Models.lean	5.532
-CStyleTest/OutParams.lean	3.828
-CStyleTest/PlainC.lean	2.717
-CStyleTest/Pointers.lean	5.641
-CStyleTest/Printed.lean	26.634
-CStyleTest/PrintedText.lean	10.109
-CStyleTest/Properties.lean	7.866
-CStyleTest/Refines.lean	5.217
-CStyleTest/RefinesClaim.lean	20.637
-CStyleTest/RefinesImport.lean	0.718
-CStyleTest/RefinesShadow.lean	0.786
-CStyleTest/Statics.lean	4.313
-CStyleTest/StaticsA.lean	0.753
-CStyleTest/Tagged.lean	4.470
-CStyleTest/Ticket.lean	1.230
-CStyleTest/Ticket/Impl.lean	1.456
-CStyleTest/Ticket/Properties.lean	1.095
-CStyleTest/Typedefs.lean	5.271
-CStyleTest/Unions.lean	10.300
+CStyle/Words.lean	40.218
+CStyle/WordsLaws.lean	37.898
+CStyleTest/Basics.lean	18.448
+CStyleTest/Check.lean	0.728
+CStyleTest/CheckFails.lean	1.199
+CStyleTest/CheckFails/Impl.lean	0.734
+CStyleTest/Claim.lean	4.728
+CStyleTest/Claim/Impl.lean	1.299
+CStyleTest/Claim/Proofs.lean	14.618
+CStyleTest/Claim/Properties.lean	2.758
+CStyleTest/Claim/Refinement.lean	7.351
+CStyleTest/Conformance.lean	25.690
+CStyleTest/Counters.lean	1.308
+CStyleTest/Counters/A.lean	0.797
+CStyleTest/Counters/B.lean	0.822
+CStyleTest/Everyday.lean	24.727
+CStyleTest/ExtApi.lean	1.951
+CStyleTest/ExtLean.lean	3.176
+CStyleTest/Forms.lean	3.881
+CStyleTest/Handles.lean	4.917
+CStyleTest/HeaderApi.lean	3.662
+CStyleTest/HeaderConstNames.lean	1.405
+CStyleTest/HeaderConstsApi.lean	0.759
+CStyleTest/HeaderConstsClash.lean	0.762
+CStyleTest/HeaderConstsLocal.lean	0.753
+CStyleTest/HeaderOwners.lean	1.384
+CStyleTest/HeaderOwners/A.lean	1.184
+CStyleTest/HeaderOwners/B.lean	0.747
+CStyleTest/HeaderOwners/C.lean	0.789
+CStyleTest/HeaderOwners/Types.lean	2.475
+CStyleTest/Headers.lean	1.642
+CStyleTest/Heap.lean	8.065
+CStyleTest/Implements.lean	8.660
+CStyleTest/ImplementsFfi.lean	0.758
+CStyleTest/Imports.lean	0.764
+CStyleTest/ImportsA.lean	1.402
+CStyleTest/ImportsB.lean	1.403
+CStyleTest/Large.lean	20.766
+CStyleTest/LayoutFfi.lean	1.570
+CStyleTest/Libc.lean	1.768
+CStyleTest/Loops.lean	3.155
+CStyleTest/Models.lean	5.559
+CStyleTest/OutParams.lean	3.842
+CStyleTest/PlainC.lean	2.736
+CStyleTest/Pointers.lean	9.994
+CStyleTest/Printed.lean	27.427
+CStyleTest/PrintedModules.lean	0.946
+CStyleTest/PrintedProofs.lean	85.377
+CStyleTest/PrintedSem.lean	83.985
+CStyleTest/PrintedText.lean	16.606
+CStyleTest/Properties.lean	7.868
+CStyleTest/Queue.lean	1.186
+CStyleTest/Refines.lean	5.247
+CStyleTest/RefinesClaim.lean	20.655
+CStyleTest/RefinesImport.lean	0.720
+CStyleTest/RefinesShadow.lean	0.788
+CStyleTest/Statics.lean	4.323
+CStyleTest/StaticsA.lean	0.755
+CStyleTest/Tagged.lean	4.476
+CStyleTest/Ticket.lean	1.233
+CStyleTest/Ticket/Impl.lean	1.471
+CStyleTest/Ticket/Properties.lean	1.101
+CStyleTest/Typedefs.lean	5.276
+CStyleTest/Unions.lean	10.305
