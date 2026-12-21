@@ -2488,9 +2488,11 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) (ro
     return (mkApp (← elabTermEnsuringType g (← mkArrow ty ty)) base).headBeta
   if steps matches .deref _ :: _ | .index _ :: _ then checkNotHandle base
   if let .deref ref :: rest := steps then
-    -- A write through a pointer updates its object, and does nothing to `NULL`.
+    -- A write through a pointer updates its object, and does nothing to `NULL`. The object is
+    -- bound under a fresh name here and below: `g` is the user's value, and a local named `x`
+    -- would capture a variable `x` in it.
     if let some α := ← pointee? base then
-      let h ← withLocalDeclD `x α fun x => do mkLambdaFVars #[x] (← elabPathUpdate x rest g false)
+      let h ← withLocalDeclD (← mkFreshUserName `x) α fun x => do mkLambdaFVars #[x] (← elabPathUpdate x rest g false)
       return ← elabTermEnsuringType (← `(CPtr.modify $s $(← exprToSyntax h))) ty
     checkDerefRoot ref root
     return ← elabPathUpdate base rest g false
@@ -2520,7 +2522,7 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) (ro
         pure (← `($s |>.$f:ident), rest, fun (h : Term) => `($s |>.$(modifyName f):ident $h))
       | _ => throwError "a struct can only be followed by `.member`"
     let partTy ← inferType (← elabTerm part none)
-    let h ← withLocalDeclD `x partTy fun x => do
+    let h ← withLocalDeclD (← mkFreshUserName `x) partTy fun x => do
       mkLambdaFVars #[x] (← elabPathUpdate x rest g false)
     return ← elabTermEnsuringType (← mk (← exprToSyntax h)) ty
   -- A `lean struct` or Lean array: update the part in place through `modify`.
@@ -2535,7 +2537,7 @@ meta partial def elabPathUpdate (base : Expr) (steps : List Step) (g : Term) (ro
       else `($s[$i]!)
     | .deref _ => return ← elabPathUpdate base rest g
   let partTy ← inferType (← elabTerm part none)
-  let h ← withLocalDeclD `x partTy fun x => do
+  let h ← withLocalDeclD (← mkFreshUserName `x) partTy fun x => do
     mkLambdaFVars #[x] (← elabPathUpdate x rest g false)
   let h ← exprToSyntax h
   let modified ← match step with
