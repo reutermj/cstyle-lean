@@ -245,7 +245,7 @@ error: Type mismatch
 uint32_t arg_pointer_type(uint16_t *p) { return inc(p); }
 
 /--
-error: `inc` writes through its parameter `p`, so the argument for it must be an array, a pointer or an address, `&x`, for the write to go back to
+error: `inc` writes through its parameter `p`, so the argument for it must be an array or pointer variable, a member or element of one, or an address, `&x`, for the write to go back to
 -/
 #guard_msgs (substring := true) in
 uint32_t arg_not_pointer(uint32_t x) { return inc(x); }

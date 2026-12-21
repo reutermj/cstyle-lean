@@ -251,25 +251,25 @@ constant or an `enum`, which has nothing to write back to -/
 #guard_msgs in
 const u32 TICKED = tick();
 
-/-- error: `fill` writes through its parameter `a`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `fill` writes through its parameter `a`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 u32 arg_not_array(u32 x) { return fill(x); }
 
-/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 void arg_not_pointer(u32 x) { bump_by(x, 1); }
 
 -- A literal, `NULL`, a cast or a call's result is no variable for the write to go back to, whatever
 -- its type.
-/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 void literal_arg(void) { bump_by(5, 1); }
 
-/-- error: `fill` writes through its parameter `a`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `fill` writes through its parameter `a`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 u32 zero_arg(void) { return fill(0); }
 
@@ -278,10 +278,34 @@ cannot be `NULL` -/
 #guard_msgs in
 u32 null_arg(void) { return bump_by(NULL, 1); }
 
-/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 u32 cast_arg(u32 *p) { return bump_by((u32 *)p, 1); }
+
+u32 *same_ptr(u32 *p) { return p; }
+
+-- A call's result is no variable either, though the call that makes it is made first.
+/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 result_arg(void) { u32 x = 0; return bump_by(same_ptr(&x), 1); }
+
+/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 pointer_result_arg(u32 *p) { return bump_by(same_ptr(p), 1); }
+
+/-- error: `bump_by` writes through its parameter `p`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
+#guard_msgs in
+u32 sum_arg(u32 *p) { return bump_by(p + 1, 1); }
+
+-- A pointer in parentheses is the pointer.
+u32 paren_arg(u32 *p) { return bump_by((p), 1); }
+u32 paren_arg_demo(void) { u32 x = 1; u32 r = paren_arg(&x); return r * 10 + x; }
+
+#guard paren_arg_demo == 2 * 10 + 2
 
 /-- error: `bump_by` writes through its parameter `p`, so a call of it cannot be in an index of an
 assignment's target: make the call into a variable first -/
@@ -400,40 +424,40 @@ u32 bump_tick(u32 *p) { ticks += 1; *p += 1; return *p; }
 void fill_both(u32 a[], u32 *p) { a[0] = 1; *p = 2; }
 i32 scale_tick(V *p) { ticks += 1; p->x *= 2; return p->x; }
 
-/-- error: `add_to` writes through its parameter `b`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `add_to` writes through its parameter `b`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 u32 scalar_beside_address(u32 x) { u32 y = 0; add_to(&y, x); return x; }
 
-/-- error: `add_to` writes through its parameter `b`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `add_to` writes through its parameter `b`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 u32 literal_beside_address(void) { u32 y = 0; add_to(&y, 5); return y; }
 
 void add_sizes(size_t *a, ssize_t *b) { *a += 1; *b += 1; }
 
-/-- error: `add_sizes` writes through its parameter `b`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `add_sizes` writes through its parameter `b`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 ssize_t ssize_beside_address(ssize_t x) { size_t y = 0; add_sizes(&y, x); return x; }
 
-/-- error: `add_sizes` writes through its parameter `a`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `add_sizes` writes through its parameter `a`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 size_t size_beside_address(size_t x) { ssize_t y = 0; add_sizes(x, &y); return x; }
 
-/-- error: `bump_tick` writes through its parameter `p`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `bump_tick` writes through its parameter `p`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 u32 scalar_beside_static(u32 x) { bump_tick(x); return x; }
 
-/-- error: `fill_both` writes through its parameter `a`, so the argument for it must be an array,
-a pointer or an address, `&x`, for the write to go back to -/
+/-- error: `fill_both` writes through its parameter `a`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 u32 scalar_for_array(u32 x) { u32 y = 0; fill_both(x, &y); return y; }
 
-/-- error: `scale_tick` writes through its parameter `p`, so the argument for it must be an array,
-a pointer or an address, `&x`, for the write to go back to -/
+/-- error: `scale_tick` writes through its parameter `p`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 i32 struct_for_pointer(void) { V v = { 1, 2 }; scale_tick(v); return v.x; }
 
@@ -461,23 +485,23 @@ void inc(u32 *b) { *b += 1; }
 void set_m(Mid *p) { p->m = 1; }
 void first_x(V a[], u32 *p) { a[0].x = 1; *p = 2; }
 
-/-- error: `add_to` writes through its parameter `b`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `add_to` writes through its parameter `b`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 u32 member_beside_address(Shape s) { u32 y = 0; add_to(&y, s.count); return s.count; }
 
-/-- error: `inc` writes through its parameter `b`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `inc` writes through its parameter `b`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 u32 member_alone(Shape s) { inc(s.count); return s.count; }
 
-/-- error: `inc` writes through its parameter `b`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `inc` writes through its parameter `b`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 u32 member_through_pointer(Shape *p) { inc(p->count); return p->count; }
 
-/-- error: `set_m` writes through its parameter `p`, so the argument for it must be an array, a
-pointer or an address, `&x`, for the write to go back to -/
+/-- error: `set_m` writes through its parameter `p`, so the argument for it must be an array or
+pointer variable, a member or element of one, or an address, `&x`, for the write to go back to -/
 #guard_msgs in
 i32 struct_member(Outer o) { set_m(o.mid); return o.mid.m; }
 

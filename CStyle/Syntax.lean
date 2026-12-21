@@ -1219,8 +1219,8 @@ syntax (name := cPtr) "c_ptr%" "(" term ")" term:max : term
 /-- `c_call% "place" f a b`: a call in an expression, which cannot write arguments back. `place`
 is where the call is, when that is why it is not made first and its arguments written back
 (`placeCalls`): `"arm"`, `"case"`, `"length"`, `"const"`, `"lean"` or `"target"`, the index of
-an assignment's target. `"made"`, or empty, the call is where one
-passing references would be made first, so it is not one: its arguments are not references. -/
+an assignment's target. `"args"`: the call is where one passing references is made first, so it
+passes none (`notRefsCall`). `"made"`, or empty: not placed. -/
 syntax (name := cCall) "c_call%" str ident term:max* : term
 
 /-- `c_addr% "place"`: an argument `&x` of a call that is in `place` (see `c_call%`), which is an
@@ -1439,34 +1439,6 @@ meta def isNullForValue (f : Syntax) (k : Nat) (t : Syntax) (pt? : Option Expr :
   let some pt := (← paramType? f k) <|> pt? | return false
   isCValueTy pt
 
-/-- Whether `a`, an argument of a `c_call%`, may be a reference: an address, or a variable, member
-or element of a pointer or array type. One that does not elaborate may be one too. For error
-messages only: it elaborates `a` a second time, and restores the state after, so that this
-elaboration leaves no errors or metavariables behind. -/
-meta def isRefArg (a : Syntax) : Lean.Elab.Term.TermElabM Bool := do
-  if a.isOfKind ``cAddr then return true
-  -- A value stored to the parameter takes its type from it: the value's own type is inside.
-  let a := unparenTerm (if a.isOfKind ``cStore then a[1] else a)
-  -- Only a variable, or a member or element of one, can be written back to: not `NULL`, a
-  -- literal, a cast or a call's result, whatever their types.
-  unless a.isIdent || a.isOfKind `CStyle.cPath do return false
-  let saved ← saveState
-  try
-    let ty ← Lean.Elab.Term.withoutErrToSorry do
-      -- Only the argument's own pending problems, not the enclosing term's, are synthesized: a
-      -- literal takes its default type.
-      Lean.Elab.Term.withSynthesize (postpone := .partial) do
-        let e ← Lean.Elab.Term.elabTerm a none
-        instantiateMVars (← Lean.Meta.inferType e)
-    let ty ← instantiateMVars ty
-    let α ← Lean.Meta.mkFreshTypeMVar
-    let isArray := (← Lean.Meta.trySynthInstance (mkApp2 (mkConst ``CArray) ty α)) matches .some _
-    let r := isArray || (← ptrTarget? ty).isSome || (← heapArrElem? ty).isSome ||
-      ty.getAppFn.isMVar
-    saved.restore
-    return r
-  catch _ => saved.restore; return true
-
 /-- How an error names argument `k` of `f`: by its parameter's name, from `f`'s type, or else by
 its position among the C arguments, after the model parameters and static variables. -/
 meta def paramText (f : Syntax) : Lean.Elab.Term.TermElabM (Nat → String) := do
@@ -1489,7 +1461,8 @@ meta def paramText (f : Syntax) : Lean.Elab.Term.TermElabM (Nat → String) := d
 reference, so the write cannot go back. -/
 meta def refArgError (f : Syntax) (k : Nat) : Lean.Elab.Term.TermElabM String := do
   return s!"`{f.getId.eraseMacroScopes}` writes through {(← paramText f) k}, so the argument for \
-    it must be an array, a pointer or an address, `&x`, for the write to go back to"
+    it must be an array or pointer variable, a member or element of one, or an address, `&x`, for \
+    the write to go back to"
 
 /-- The error for `NULL` as argument `k` of `f`, where `f` takes the value it points to
 (`isNullForValue`). -/
@@ -1518,15 +1491,12 @@ meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) (args : A
   match placeError? place with
   | some why => return s!"{writes}, so a call of it {why}"
   | none =>
-    -- Where a call passing references is made first, an argument that is not one is what is
-    -- wrong; the static variables the call passes always are. Any other call is where calls are
-    -- not made first, a position not placed: no argument is blamed.
-    let bad ← refs.findM? fun k => do
-      if isStatic k then return false
-      let some a := args[k]? | return false
-      return (← isNullForValue f k a) || !(← isRefArg a)
-    if let some k := bad then
-      return ← if ← isNullForValue f k args[k]! then nullArgError f k else refArgError f k
+    -- Where calls are made first, a call passing no reference is one whose arguments are wrong
+    -- (`notRefsCall`); the static variables the call passes are references. Any other call is in
+    -- a position not placed: no argument is blamed.
+    if place == "args" then
+      if let some k := refs.find? (!isStatic ·) then
+        return ← if ← isNullForValue f k args[k]! then nullArgError f k else refArgError f k
     return s!"{writes}, so a call of it can only be a statement, an assignment's value, an \
       initializer or a `return`, or in an `if` or `while` condition, for the writes to go back"
 
@@ -2163,6 +2133,12 @@ meta def modelCallAsCall (e : Syntax) : Syntax :=
   Syntax.node .none ``eCall #[e[0], mkAtomFrom e[4] "(", mkNullNode (mkSepArray args (mkAtom ",")),
     mkAtomFrom e[6] ")"]
 
+/-- The call `e`, where calls passing references are made first, marked as passing none: none of
+its arguments is `&x`, an array or pointer variable or a member. If its callee writes through one,
+that argument is what is wrong (`c_call% "args"`). The mark is an empty last part. -/
+meta def notRefsCall (e : Syntax) : Syntax :=
+  if e.getNumArgs == 4 then e.setArgs (e.getArgs.push (mkAtom "")) else e
+
 /-- The argument `a` as the call uses it: without parentheses, also around the operand of `&`. -/
 meta def callArg (a : Syntax) : Syntax :=
   let a := unparen a
@@ -2271,7 +2247,7 @@ meta partial def transExpr (e : TSyntax `cexpr) : MacroM Term := do
     -- An address is taken only by a call made first, which this one is not (see `c_addr%`).
     let args ← raw[2].getSepArgs.mapM fun a => do
       if (callArg a).isOfKind ``eAddr then withRef a `(c_addr% "") else storedAs a (← transExpr ⟨a⟩)
-    `(c_call% "" $f $args*)
+    `(c_call% $(Syntax.mkStrLit (if raw.getNumArgs > 4 then "args" else "")) $f $args*)
   | ``eModelCallClosed => Macro.throwErrorAt e needsApiOpen
   | ``ApiRule.eModelCall =>
     let n := Syntax.mkNumLit (toString raw[2].getSepArgs.size)
@@ -2888,7 +2864,8 @@ meta partial def hoistNested (ctx : Ctx) (e : Syntax) :
   -- that writes it is checked in both.
   if e.isOfKind ``eCall then
     let (pre, args, refs, reads) ← hoistParts ctx e[2].getArgs
-    return ((← orderChecks refs) ++ (← readChecks reads refs) ++ pre, e.setArg 2 (e[2].setArgs args),
+    return ((← orderChecks refs) ++ (← readChecks reads refs) ++ pre,
+      notRefsCall (e.setArg 2 (e[2].setArgs args)),
       refs.foldl (· ++ ·) #[] ++ ownRefs ctx e, reads.foldl (· ++ ·) #[])
   let (pre, args, refs, reads) ← hoistParts ctx e.getArgs
   return ((← readChecks reads refs) ++ pre, e.setArgs args, refs.foldl (· ++ ·) #[],
@@ -3149,7 +3126,9 @@ meta partial def assignedVars (s : Syntax) : Array Name :=
     if s.isOfKind ``assign || s.isOfKind ``compoundAssign then rootVar s[0]
     else if s.isOfKind ``eAddr then rootVar s[1]
     else if s.isOfKind ``eCall && !readOnlyCalls.contains s[0].getId.eraseMacroScopes then
-      s[2].getSepArgs.foldl (fun acc a => if a.isOfKind ``eVar then acc ++ rootVar a else acc) #[]
+      s[2].getSepArgs.foldl (fun acc a =>
+        let a := unparen a
+        if a.isOfKind ``eVar then acc ++ rootVar a else acc) #[]
     else #[]
   s.getArgs.foldl (fun acc a => acc ++ assignedVars a) here
 where
@@ -3228,7 +3207,9 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
     | some (items, _) => return items
     | none =>
       -- A call without references has no effect; it is still elaborated, to check it.
-      return #[← `(doElem| let _ := $(← transExpr ⟨raw[0]⟩))]
+      let e := unparen raw[0]
+      let e := if e.isOfKind ``eCall then notRefsCall e else raw[0]
+      return #[← `(doElem| let _ := $(← transExpr ⟨e⟩))]
   | ``sBreak => return #[← `(doElem| break)]
   | ``sContinue => return #[← `(doElem| continue)]
   -- Each condition is a hypothesis `h` where it holds, from which an array access may prove its
@@ -3423,7 +3404,9 @@ meta partial def writtenThrough (s : Syntax) : Array Name :=
       if isPlainVar ⟨s[0]⟩ then #[] else assignedVars.rootVar s[0]
     else if s.isOfKind ``eAddr then assignedVars.rootVar s[1]
     else if s.isOfKind ``eCall && !readOnlyCalls.contains s[0].getId.eraseMacroScopes then
-      s[2].getSepArgs.foldl (fun acc a => if a.isOfKind ``eVar then acc ++ assignedVars.rootVar a else acc) #[]
+      s[2].getSepArgs.foldl (fun acc a =>
+        let a := unparen a
+        if a.isOfKind ``eVar then acc ++ assignedVars.rootVar a else acc) #[]
     else #[]
   s.getArgs.foldl (fun acc a => acc ++ writtenThrough a) here
 
