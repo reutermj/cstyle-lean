@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compares the core's answers with GCC's on random C functions.
 
-  docs/compilers/fuzz.py SEED COUNT [--printed] [--keep DIR]
+  docs/compilers/fuzz.py SEED COUNT [--printed [--cerberus [IMAGE]] [--compcert IMAGE]
+                                    [--record FILE]] [--keep DIR]
 
 Run from the repository root, after `lake build`. Writes COUNT random functions, each returning one
 expression, storing them to a narrow variable or a bit field, storing a negated or parenthesized
@@ -21,6 +22,13 @@ GCC and UBSan and, when `clang` is on PATH, with Clang at -O1, and compares the 
 the core's, and those of the printed program as its semantics (`CStyle.CSem`) runs it, with
 `-fwrapv`. A function the printer rejects is counted, and so are those `prove_printed` proves, and
 of them those it proves under ISO C.
+
+With --cerberus and --compcert, also runs each printed function the semantics covers on each input
+it covers by Cerberus (`cerberus --exec`, which follows ISO C and reports what it leaves undefined)
+and by CompCert's reference interpreter (`ccomp -interp`, whose C wraps signed overflow as
+`-fwrapv` does), each in its Docker image, and compares their answers with the semantics'. With
+--record FILE, if they agree, it writes the functions and Cerberus's answers to FILE as a Lean
+test (`CStyleTest/CSemCerberus.lean`).
 
 Functions of the kind `structs` use structs, arrays of them, pointers to them, members passed by
 `&`, and unions and arrays of them read through another member than the one written, with indexes
@@ -45,6 +53,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+# Cerberus (https://github.com/rems-project/cerberus) as its project published it, pinned by
+# digest: an image of March 2025, the newest there is.
+CERBERUS = ('ghcr.io/rems-project/cerberus/cn@sha256:'
+            'df422b15c1e35de1281dda273561e91083e8619453fec0f4c85ad9ac417a9804')
 
 INTS = {
     'uint8_t': (0, 255), 'int8_t': (-128, 127), 'uint16_t': (0, 65535), 'int16_t': (-32768, 32767),
@@ -582,6 +595,11 @@ def function(i):
   return rt, f'f{i}', params, body, args, kind, helpers
 
 
+def source(f):
+  """The C of the random function `f`, with its helpers."""
+  return f[6] + f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}'
+
+
 def c_arg(t, v):
   if t == 'float':
     return f'{v}f'
@@ -605,15 +623,20 @@ def c_main(fs):
     rt, name, params, _, argss, _, _ = f
     c += f'  printf("R {i}");\n'
     for a in argss:
-      call = f'{name}({", ".join(c_arg(t, v) for (t, _), v in zip(params, a))})'
-      if rt == 'double':
-        c += f'  {{ double d = {call}; memcpy(&bits, &d, 8); printf(" %llu", (unsigned long long)bits); }}\n'
-      elif rt.startswith('u'):
-        c += f'  printf(" %llu", (unsigned long long){call});\n'
-      else:
-        c += f'  printf(" %lld", (long long){call});\n'
+      c += c_print(f, a, ' ')
     c += '  puts("");\n'
   return c + '}\n'
+
+
+def c_print(f, a, sep):
+  """A C statement printing `sep` and the result of the function `f` on the arguments `a`."""
+  rt, name, params = f[:3]
+  call = f'{name}({", ".join(c_arg(t, v) for (t, _), v in zip(params, a))})'
+  if rt == 'double':
+    return f'  {{ double d = {call}; memcpy(&bits, &d, 8); printf("{sep}%llu", (unsigned long long)bits); }}\n'
+  if rt.startswith('u'):
+    return f'  printf("{sep}%llu", (unsigned long long){call});\n'
+  return f'  printf("{sep}%lld", (long long){call});\n'
 
 
 def results(exe):
@@ -709,7 +732,161 @@ def printed_results(fs, accepted, decls, out, seed):
     for w in sorted({m[0] for m in re.finditer(r'\[-W[a-z-]+\]', r.stderr)}):
       print(f'  {cc} warns about the printed C:', w)
     got[cc] = results(exe)
-  return got, sem, rejected, set(texts), proved
+  return got, sem, rejected, texts, proved
+
+
+# The top-level declarations `c_source%` prints before the functions, and the name each declares:
+# a struct or union, the check of its size, and a static variable.
+DECLS = (r'^(?:struct|union) (\w+) \{\n(?:[^\n]*\n)*?\};\n'
+         r'|^_Static_assert\(sizeof\((?:struct|union) (\w+)\)[^\n]*\n'
+         r'|^static [^(\n]*?(\w+)(?:\[\d*\])* *(?:=[^\n]*)?;\n')
+
+
+def used_only(text):
+  """The printed C `text` without the types and static variables it declares for other functions,
+  which Cerberus would elaborate too: it fails on some, as on an array of unions initialized
+  through a member."""
+  while True:
+    decls = collections.defaultdict(list)
+    for m in re.finditer(DECLS, text, re.M):
+      decls[next(g for g in m.groups() if g)].append(m.span())
+    for name, spans in decls.items():
+      rest = text
+      for a, b in reversed(spans):
+        rest = rest[:a] + rest[b:]
+      if not re.search(rf'\b{name}\b', rest):
+        text = rest
+        break
+    else:
+      return re.sub(r'\n{3,}', '\n\n', text)
+
+
+def oracle_program(f, text, inputs):
+  """The printed function `f` (`text`, as `c_source%` prints it) with a `main` that prints its
+  result on the `k`th of its inputs, `k` given as `-DK=k`: one call a run, so that an input whose
+  call is undefined stops no other's."""
+  c = used_only(text) + '\n#include <stdio.h>\n#include <string.h>\n\nint main(void) {\n  uint64_t bits;\n'
+  for n, k in enumerate(inputs):
+    c += f'#{"if" if n == 0 else "elif"} K == {k}\n' + c_print(f, f[4][k], '')
+  return c + '#endif\n  printf("\\n");\n  return 0;\n}\n'
+
+
+def run_oracle(image, command, out, cases):
+  """Runs `command`, a shell command of the files `$0` (a C program) and `$1` (the input `-DK`
+  picks), in the Docker image `image` on every pair in `cases`, 16 at a time, with `out` mounted
+  read-only as the working directory: each run's output, by its pair."""
+  # Each run writes its output inside the container, printed whole after the last, so that runs
+  # in parallel do not interleave and nothing in `out` is left owned by the container's user.
+  script = ('eval $(opam env 2>/dev/null); mkdir -p /tmp/r; '
+            f'xargs -P 16 -n 2 sh -c \'timeout 120 {command} > /tmp/r/$0-$1 2>&1\' < cases.txt; '
+            'while read -r p k; do echo "=== $p $k"; cat "/tmp/r/$p-$k"; done < cases.txt')
+  open(os.path.join(out, 'cases.txt'), 'w').write(''.join(f'{p} {k}\n' for p, k in cases))
+  r = subprocess.run(['docker', 'run', '--rm', '-v', f'{os.path.abspath(out)}:/w:ro', '-w', '/w',
+                      '--entrypoint', 'sh', image, '-c', script], capture_output=True, text=True)
+  runs = re.split(r'^=== (\S+) (\d+)\n', r.stdout, flags=re.M)
+  got = {(runs[n], int(runs[n + 1])): runs[n + 2] for n in range(1, len(runs) - 2, 3)}
+  if r.returncode or len(got) != len(cases):
+    sys.exit(f'{image} failed ({r.returncode}):\n' + (r.stderr or r.stdout)[-2000:])
+  return got
+
+
+def cerberus_answer(text):
+  """What a run of `cerberus --exec --batch` says: the value printed, or `undefined`."""
+  if m := re.match(r'(?:Time spent.*\n)?Defined \{.*?stdout: "(.*?)\\n"', text):
+    return m[1]
+  if re.match(r'(?:Time spent.*\n)?Undefined \{', text):
+    return 'undefined'
+  return 'error: ' + ' '.join(text.split())[:300]
+
+
+def compcert_answer(text):
+  """What a run of `ccomp -interp` says: the value printed, or `undefined`."""
+  if 'ERROR: Undefined behavior' in text:
+    return 'undefined'
+  lines = text.strip().splitlines()
+  return lines[0] if len(lines) == 1 else 'error: ' + ' '.join(text.split())[:300]
+
+
+def oracle_results(fs, texts, sem, out, seed, cerberus, compcert):
+  """The answers of Cerberus and of CompCert's interpreter, those whose image is given, on each
+  input of each printed function whose run the semantics covers: {name: {(i, k): answer}}."""
+  cases = []
+  for i in sorted(texts):
+    inputs = [k for k, s in enumerate(sem.get(i, [])) if s not in ('outside', 'fuel')]
+    if inputs:
+      open(os.path.join(out, f'oracle{seed}_{i}.c'), 'w').write(oracle_program(fs[i], texts[i], inputs))
+      cases += [(i, k) for k in inputs]
+  files = [(f'oracle{seed}_{i}.c', k) for i, k in cases]
+  got = {}
+  if cerberus:
+    runs = run_oracle(cerberus, 'cerberus --exec --batch -DK=$1 $0', out, files)
+    got['cerberus'] = {c: cerberus_answer(runs[p]) for c, p in zip(cases, files)}
+  if compcert:
+    runs = run_oracle(compcert, 'ccomp -interp -quiet -DK=$1 $0', out, files)
+    got['compcert'] = {c: compcert_answer(runs[p]) for c, p in zip(cases, files)}
+  return got
+
+
+def compare_oracles(fs, sem, oracles):
+  """Prints how the semantics' answers compare with the oracles': the number that differ.
+
+  CompCert C wraps signed overflow, as the semantics does, so their answers must be the same.
+  Cerberus follows ISO C, where signed overflow is undefined: its value must be the semantics',
+  and where the semantics is undefined Cerberus must be too, but an input undefined in Cerberus
+  alone is counted, not a difference. A run the oracle fails, as Cerberus does on the escape `\\?`
+  in a string, is counted too: GCC and Clang compile the same C."""
+  differ = 0
+  for name, answers in oracles.items():
+    same = iso_only = wrong = failed = 0
+    for (i, k), got in sorted(answers.items()):
+      want = sem[i][k]
+      if want == got:
+        same += 1
+        continue
+      if name == 'cerberus' and got == 'undefined':
+        iso_only += 1
+        continue
+      if got.startswith('error: '):
+        failed += 1
+        what = 'FAILED'
+      else:
+        wrong += 1
+        what = 'DIFF'
+      f = fs[i]
+      print(f'{name.upper()} {what}', source(f),
+            f[4][k], 'semantics', want, name, got)
+    print(f'  semantics against {name}: {same} same, {wrong} differ' +
+          (f', {iso_only} undefined in ISO C only' if name == 'cerberus' else '') +
+          f', {failed} that {name} failed to run, of {len(answers)} inputs of '
+          f'{len({i for i, _ in answers})} functions')
+    differ += wrong
+  return differ
+
+
+def record(path, seed, fs, decls, answers):
+  """Writes the functions Cerberus ran, and its answers, as a Lean module whose `#guard`s check
+  the semantics against them."""
+  answers = {c: a for c, a in answers.items() if not a.startswith('error: ')}
+  ran = sorted({i for i, _ in answers})
+  name = os.path.splitext(os.path.basename(path))[0]
+  text = ('module\npublic import CStyle\nmeta import CStyle\n\n'
+          '/-! Random functions run by their semantics (`CStyle.CSem`) against Cerberus\'s answers for\n'
+          'their printed C (`cerberus --exec`, in the image pinned in `docs/compilers/fuzz.py`).\n'
+          f'Generated by `docs/compilers/fuzz.py {seed} {len(fs)} --printed --cerberus --record\n'
+          f'{path}`: do not edit. -/\n\nset_option linter.all false\n\n'
+          f'namespace CStyleTest.{name}\n\n' +
+          ''.join(decls[i] for i in ran) + '\nopen CStyle.Ext.Api\n\n' + SEM_RESULT +
+          '\n/-- Whether the semantics\' answer `s` agrees with Cerberus\'s `c`. Cerberus follows ISO C, in\n'
+          'which signed overflow and a left shift of a negative are undefined, and the semantics\n'
+          'wraps them as `-fwrapv` does: where Cerberus is undefined, the semantics may have a value. -/\n'
+          'def cerberus (s c : String) : Bool := s == c || c == "undefined"\n')
+  for i in ran:
+    f = fs[i]
+    text += f'\ndef {f[1]}_ast : CStyle.CAst.Prog := c_ast% [{f[1]}]\n'
+    for k in sorted(k for j, k in answers if j == i):
+      call = f'{f[1]}_ast.call .wrapv 10000 "{f[1]}" [{", ".join(f"({v})" for v in f[4][k])}]'
+      text += f'#guard cerberus (semResult ({call})) "{answers[(i, k)]}"\n'
+  open(path, 'w').write(text + f'\nend CStyleTest.{name}\n')
 
 
 def main():
@@ -719,7 +896,20 @@ def main():
   ap.add_argument('--keep', help='write the C and Lean files here, and keep them')
   ap.add_argument('--printed', action='store_true',
                   help='also compare the functions printed as C by c_source%%')
+  ap.add_argument('--cerberus', nargs='?', const=CERBERUS, metavar='IMAGE',
+                  help='with --printed, also compare the semantics with Cerberus, in this Docker '
+                       'image (by default the one pinned in fuzz.py)')
+  ap.add_argument('--compcert', metavar='IMAGE',
+                  help="with --printed, also compare the semantics with CompCert's interpreter, in "
+                       'this Docker image (built from docs/compilers/compcert.Dockerfile)')
+  ap.add_argument('--record', metavar='FILE',
+                  help="with --cerberus, write the functions Cerberus ran and its answers to FILE "
+                       'as a Lean test of the semantics')
   args = ap.parse_args()
+  if (args.cerberus or args.compcert) and not args.printed:
+    ap.error('--cerberus and --compcert need --printed')
+  if args.record and not args.cerberus:
+    ap.error('--record needs --cerberus')
   random.seed(args.seed)
   out = args.keep or tempfile.mkdtemp(prefix='cstyle-fuzz-')
   os.makedirs(out, exist_ok=True)
@@ -775,7 +965,7 @@ def main():
       missing += 1
     elif core[i] != gcc[i]:
       differ += 1
-      print('DIFF', f[6] + f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}',
+      print('DIFF', source(f),
             f[4], 'gcc', gcc[i], 'core', core[i])
     else:
       same += 1
@@ -790,7 +980,7 @@ def main():
   if args.printed:
     accepted = [i for i in range(len(fs)) if i in core and i not in rejected]
     printed, sem, refused, texts, proved = printed_results(fs, accepted, decls, out, args.seed)
-    lost = sorted(set(accepted) - texts - set(refused))
+    lost = sorted(set(accepted) - set(texts) - set(refused))
     for i in lost:
       print('NO PRINTED RESULT', fs[i][:4])
     missing += len(lost)
@@ -805,9 +995,9 @@ def main():
       if differs:
         wrong += 1
         f = fs[i]
-        print('PRINTED DIFF', f[6] + f'{f[0]} {f[1]}({", ".join(f"{t} {v}" for t, v in f[2])}) {{ {f[3]} }}',
+        print('PRINTED DIFF', source(f),
               f[4], 'core', core[i], *(x for cc, r in differs.items() for x in (cc, r)))
-    unknown = sorted(texts - set(proved))
+    unknown = sorted(set(texts) - set(proved))
     for i in unknown:
       print('NO PROOF RESULT', fs[i][:4])
     missing += len(unknown)
@@ -821,6 +1011,13 @@ def main():
     for reason, n in collections.Counter(re.sub(r'`[^`]*`', '_', e)[:100] for e in refused.values()).most_common(6):
       print(f'  {n:5} {reason}')
     differ += wrong
+    if args.cerberus or args.compcert:
+      oracles = oracle_results(fs, texts, sem, out, args.seed, args.cerberus, args.compcert)
+      wrong = compare_oracles(fs, sem, oracles)
+      # A difference is a bug to fix, not an answer to record.
+      if args.record and not wrong:
+        record(args.record, args.seed, fs, decls, oracles['cerberus'])
+      differ += wrong
   sys.exit(1 if differ or missing else 0)
 
 

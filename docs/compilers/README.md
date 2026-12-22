@@ -15,6 +15,22 @@ The programs behind the "GCC and Clang" table in [../core.md](../core.md#gcc-and
   `docs/compilers/fuzz.py SEED COUNT` from the repository root after `lake build`; it prints each
   function whose answers differ, and how many the core rejects. With `--printed`, it also prints
   the functions as C (`c_source%`) and compares those, compiled by GCC and by Clang.
+- `fuzz.py --printed --cerberus --compcert IMAGE` also compares the printed C's semantics
+  (`CStyle.CSem`) with two reference semantics of C, run in Docker, on each input the semantics
+  covers: Cerberus (`cerberus --exec`), which follows ISO C, and CompCert's interpreter
+  (`ccomp -interp`), whose C wraps signed overflow as the semantics does. Where the semantics is
+  undefined, both must be too; Cerberus may also be undefined where the semantics wraps.
+  - Cerberus's image is pinned in `fuzz.py` by digest. It is the newest its project published
+    (March 2025). Its `cerberus` driver has LP64 x86-64's sizes and a signed `char`, which the
+    printed C never uses: it prints `int8_t` and `uint8_t`.
+  - CompCert has no published image: build one from `compcert.Dockerfile`, which pins the base image
+    and the opam packages (`docker build -t cstyle-compcert -f docs/compilers/compcert.Dockerfile
+    docs/compilers`, about 20 minutes). CompCert is under the INRIA Non-Commercial License, which
+    allows "educational, research or evaluation purposes" only, so it stays an option of this
+    script and out of `./bazel test`.
+  - `--record CStyleTest/CSemCerberus.lean` writes the functions Cerberus ran, with its answers, as a
+    Lean test that `./bazel test //...` checks without Docker. Re-record it with the command at its
+    top when the semantics or the fuzzer changes what it covers.
 
 ```sh
 docs/compilers/run.sh            # gcc and clang from PATH
