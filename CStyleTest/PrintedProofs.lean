@@ -162,7 +162,9 @@ int32_t below(uint8_t x) { return (x < 200) ? x : 0; }
 int32_t above(uint8_t x) { return (x > 200) ? 1 : 2; }
 int32_t at_least(uint16_t x) { return (x >= 1000) ? 1 : 2; }
 int64_t at_most(uint16_t y) { return (y <= 1000) ? (int64_t)127 : 1000; }
+-- A comparison with a constant that folds to 0, and branches that fold to constants.
 uint16_t picked(uint8_t x) { return (x <= (2 >> 6)) ? (255 / 7) : 8; }
+-- An int8_t compared in int with a mask of it, under a store narrowed to int8_t.
 int8_t mixed(int8_t x, int8_t y) {
   return (x - (x ^ 0x7FFFFFFF)) <= ((8 >> 4) & x) ? 0x80000000 ^ (x % 2) : y * y * (-129 & 200);
 }
