@@ -24,17 +24,16 @@ static nh_core *nh_core_handle(uint32_t device, uint32_t i)
 
 nh_status nh_claim_core(nh_device *device, nh_core **out)
 {
+	// Every export keeps num_devices <= 2u, as its refinement proves.
 	uintptr_t id = (uintptr_t)device;
 	if (id == 0ull || id > (uint64_t)num_devices) {
 		return NH_BAD_DEVICE;
 	}
 	uint32_t d = (uint32_t)(id - 1ull);
-	if ((d < 2u ? next_core[d] : 0u) >= (d < 2u ? num_cores[d] : 0u) || (d < 2u ? next_core[d] : 0u) >= 4u) {
+	if (next_core[d] >= num_cores[d] || next_core[d] >= 4u) {
 		return NH_BUSY;
 	}
-	*out = nh_core_handle(d, d < 2u ? next_core[d] : 0u);
-	if (d < 2u) {
-		next_core[d] += 1u;
-	}
+	*out = nh_core_handle(d, next_core[d]);
+	next_core[d] += 1u;
 	return NH_OK;
 }

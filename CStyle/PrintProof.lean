@@ -182,6 +182,9 @@ open PrintProof Ext.Api in
     throwAbortCommand
   if S.outside fn.body || fn.params.any (·.2.isAgg) || fn.ret.any (·.isAgg) then
     refuse "it uses a struct, a union, a bit field, a string or an array parameter"
+  -- The theorem quantifies over every value of the static variables, where the invariant may fail.
+  unless fn.holds.isEmpty do
+    refuse "it assumes the invariant its module's refinements prove, which the proof does not take"
   if S.loops fn.body then refuse "it has a loop"
   if S.callsOrArrays fn.body then refuse "it calls a function or uses an array"
   -- The Lean function: an implementation's, or the function itself.

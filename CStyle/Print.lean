@@ -4,6 +4,7 @@ public meta import Lean.Elab.Command
 public import CStyle.CSem
 public meta import CStyle.CSem
 public import CStyle.Implements
+public meta import CStyle.Implements
 public meta import CStyle.Header
 
 /-!
@@ -17,11 +18,12 @@ Each function's C syntax, recorded where it was declared, is translated to a pro
 `CStyle.CAst`, by C's own typing rules and not through the Lean definition, and that program is
 printed. What the core defines and C does not is made explicit: an index that may be out of bounds
 is tested, a shift count masked, a divisor compared with 0. Interval facts from the conditions
-around an operation leave out the tests that cannot fail. `c_source_info%` lists each test it
-adds. Under `set_option printed.strict true` where a function is declared, it adds none: each is
-an error naming what C needs there, which the source then tests, proves with an `assert` its
-callers meet, or spells as a function of `CStyle.Checked`. `strlen` stays as the core reads it,
-at most the array: the source cannot show the zero C's would stop at.
+around an operation, and from the invariant a module's refinements prove where its implementations
+begin, leave out the tests that cannot fail. `c_source_info%` lists each test it adds. Under
+`set_option printed.strict true` where a function is declared, it adds none: each is an error
+naming what C needs there, which the source then tests, proves with an `assert` its callers meet
+or with the refinements' invariant, or spells as a function of `CStyle.Checked`. `strlen` stays
+as the core reads it, at most the array: the source cannot show the zero C's would stop at.
 
 A construct whose C would not mean what the core says is an error that names it.
 -/
@@ -134,6 +136,8 @@ meta structure PrintState where
   strnlens : Array Ty := #[]
   /-- The tests and values the printer adds where the core defines what C does not. -/
   guards : Array Guard := #[]
+  /-- What holds where each implementation of a module begins, by module (`invariantOf`). -/
+  invariants : Std.HashMap Name (Array E) := {}
 
 /-- What is known of a function's variables, by their C names. -/
 meta structure Facts where
@@ -965,6 +969,18 @@ meta def sourceOf? (g : Name) : FnM (Option CSource) := do
     | _ => none
   -- An export with an implementation is that, as C would call it.
   return nss.findSome? fun ns => find "implements" ns <|> find "function" ns
+
+/-- The functions and static variables recorded in the module `m`, this one or one imported. -/
+meta def sourcesOfModule (env : Environment) (m : Name) : Array CSource :=
+  if m == env.mainModule then (sourceExt.getState env).2 else
+    match env.getModuleIdx? m with
+    | some idx => (sourceExt.getState env).1[idx.toNat]?.getD #[]
+    | none => #[]
+
+/-- The conjuncts of the condition `s`: its operands of `&&`. -/
+meta partial def conjuncts (s : Syntax) : Array Syntax :=
+  let s := unparen s
+  if binaryOp? ⟨s⟩ == some "&&" then conjuncts s[0] ++ conjuncts s[2] else #[s]
 
 mutual
 
@@ -1829,6 +1845,53 @@ meta partial def transSwitchS (s : Syntax) : FnM (Array S) := do
   modify fun st => { st with facts := end_ }
   return pre.push (.switch e.e cases.toList default?)
 
+/-- What holds where any implementation of the module `m` begins: the conjuncts of an invariant
+that read only `m`'s scalar static variables and constants. The invariant is one that `refines
+initially` proves of the static variables' initial values and the refinement of each
+implementation of `m` proves kept, here or in a module imported: then it holds before each call
+C makes, for nothing but those implementations writes the static variables. None otherwise. -/
+meta partial def invariantOf (m : Name) : PrintM (Array E) := do
+  if let some es := (← get).invariants[m]? then return es
+  let env ← getEnv
+  let decls := sourcesOfModule env m
+  let exports := decls.filter (·.kind == "implements")
+  let proved := (refinementsProved env).filter (·.mod == m)
+  let kept (inv : Name) := exports.all fun e =>
+    proved.any fun r => !r.initially && r.fn == e.name && r.inv == some inv
+  let inv? := proved.findSome? fun r =>
+    if r.initially then r.inv.filter fun inv => !exports.isEmpty && kept inv else none
+  -- `bool inv(void) { return c; }`.
+  let c? : Option (CSource × Syntax) := do
+    let src ← decls.find? fun (e : CSource) => e.kind == "function" && some e.name == inv?
+    let [ret] := src.stx[8][1].getArgs.toList | none
+    if !ret.isOfKind ``sReturn then none
+    return (src, ← optional? ret[1])
+  let mut es := #[]
+  if let some (src, c) := c? then
+    let scalars := (← get).statics.fold (init := (#[] : Array String)) fun xs (mod, _) (v : Var) =>
+      if mod == m && v.kind == .scalar then xs.push v.c else xs
+    for c in conjuncts c do
+      -- What the translation records is the invariant's, which is not printed.
+      let saved ← get
+      let r ← try some <$> (hoisting (transCondE c)).run' { src } catch _ => pure none
+      set saved
+      if let some (#[], e) := r then
+        if readsOnly scalars e then es := es.push e
+  modify fun st => { st with invariants := st.invariants.insert m es }
+  return es
+
+/-- What holds where the implementation `src` begins, when C calls it (`invariantOf`). Nothing for
+one that a function of its module calls, which may call it where the invariant does not hold, nor
+for a function that is not an implementation, which `c_source% [f]` prints as one. -/
+meta partial def assumedAt (src : CSource) : PrintM (Array E) := do
+  let decls := sourcesOfModule (← getEnv) src.mod
+  unless decls.any fun e => e.kind == "implements" && e.name == src.name do return #[]
+  let last : Name → String
+    | .str _ x => x
+    | _ => ""
+  if decls.any fun e => (calleesIn e.stx).any (last ·.getId == last src.name) then return #[]
+  invariantOf src.mod
+
 /-- Translates the function `src`, adding it to those printed. -/
 meta partial def transFn (src : CSource) : PrintM Callee := do
   let key := (src.mod, src.name)
@@ -1876,6 +1939,9 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
           numbers or `bool`"
       pre := pre.push e
       modify fun st => { st with facts := assume st.facts e true }
+    -- When C calls it, the invariant its module's refinements prove holds.
+    let holds ← if src.kind == "implements" then assumedAt src else pure #[]
+    for e in holds do modify fun st => { st with facts := assume st.facts e true }
     -- A call of itself writes at least what its own pointers and static variables say; its
     -- callers learn more once it is translated.
     let callee : Callee := { c, ret, params, pure := false, pre }
@@ -1902,7 +1968,8 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
     let params := params.toList.map fun v => (if v.kind == .out then "*" ++ v.c else v.c, v.t)
     let isStatic := src.kind != "implements"
     let fn : Fn :=
-      { name := c, sig, params, outs, ret := ret.map (·.1), static := isStatic, body, pre := pre.toList }
+      { name := c, sig, params, outs, ret := ret.map (·.1), static := isStatic, body, pre := pre.toList
+        holds := holds.toList }
     if (← getThe PrintState).fns.any (·.name == c) then
       refuse d[4] s!"two functions are named `{c}`"
     modifyThe PrintState fun st => { st with
@@ -2154,10 +2221,9 @@ meta def printedParts (header? : Option String) (exports : Array Name) :
 /-- The implementations of the module `m`, in the order it declares them. -/
 meta def implementationsOf (ref : Syntax) (m : Name) : TermElabM (Array CSource) := do
   let env ← getEnv
-  let es ← if m == env.mainModule then pure (sourceExt.getState env).2 else do
-    let some idx := env.getModuleIdx? m | throwErrorAt ref "`{m}` is not an imported module"
-    pure ((sourceExt.getState env).1[idx.toNat]?.getD #[])
-  return es.filter (·.kind == "implements")
+  unless m == env.mainModule || (env.getModuleIdx? m).isSome do
+    throwErrorAt ref "`{m}` is not an imported module"
+  return (sourcesOfModule env m).filter (·.kind == "implements")
 
 /-- The implementations of the modules `ms`. Of an API's modules, most have none, and before the
 API has an implementation none has. -/
@@ -2186,10 +2252,11 @@ Compile it with `-fwrapv`, as the kernel does: signed overflow wraps in the core
 scoped syntax (name := cSourceTerm) (priority := high)
   "c_source%" (("[" ident,* "]") <|> (ident,+ (str)?)) : term
 /-- `c_source_info% M`, for each argument of `c_source%`: what `c_source%` prints, as JSON, for
-the checks of the printed file: `{"printed": true, "functions": [{"name", "static"}],
+the checks of the printed file: `{"printed": true, "functions": [{"name", "static", "holds"}],
 "externs": [...], "guards": [{"function", "construct", "kind", "needs"}]}`, the C functions the
-file defines, the platform functions it calls and the tests and values it adds where the core
-defines what C does not (`Print.Guard`), or
+file defines, with what each assumes of the invariant where it begins if anything (`invariantOf`),
+the platform functions it calls and the tests and values it adds where the core defines what C
+does not (`Print.Guard`), or
 `{"printed": false, "refusal": {"function", "construct", "reason"}}`, the first construct the printer
 refuses; and in both, `"entries"`, the same outcome for each function printed alone, with the
 functions it calls. Errors other than refusals are errors here too. -/
@@ -2285,7 +2352,8 @@ meta def Print.Refusal.toJson (r : Refusal) : Json :=
     | .ok (_, st) => pure [
         ("printed", Json.bool true),
         ("functions", Json.arr <| st.fns.map fun f =>
-          Json.mkObj [("name", Json.str f.name), ("static", Json.bool f.static)]),
+          Json.mkObj <| [("name", Json.str f.name), ("static", Json.bool f.static)] ++
+        if f.holds.isEmpty then [] else [("holds", Json.arr (f.holds.toArray.map (Json.str ·.text.1)))]),
         ("externs", Json.arr <| st.externs.map fun (c, _) => Json.str c),
         ("guards", Json.arr <| st.guards.map fun g =>
           Json.mkObj [("function", Json.str g.fn), ("construct", Json.str g.construct),

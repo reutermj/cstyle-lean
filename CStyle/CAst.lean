@@ -226,6 +226,9 @@ structure Fn where
   body : S
   /-- Conditions on its parameters that every call meets, shown in a comment. -/
   pre : List E := []
+  /-- Conditions on the static variables that hold where it begins, for the invariant its module's
+  refinements prove, shown in a comment. -/
+  holds : List E := []
   deriving Inhabited, Repr
 
 /-! ## Evaluation of constants -/
@@ -539,7 +542,8 @@ def strnlenFn (t : Ty) : Fn :=
 def Fn.print (f : Fn) : String :=
   let sig := (if f.static then "static " else "") ++ f.sig
   let pre := f.pre.map fun c => s!"\t// Every call ensures {c.text.1}."
-  "\n".intercalate (sig :: "{" :: pre ++ S.lines 1 f.body ++ ["}"]) ++ "\n"
+  let holds := f.holds.map fun c => s!"\t// Every export keeps {c.text.1}, as its refinement proves."
+  "\n".intercalate (sig :: "{" :: pre ++ holds ++ S.lines 1 f.body ++ ["}"]) ++ "\n"
 
 end CStyle.CAst
 

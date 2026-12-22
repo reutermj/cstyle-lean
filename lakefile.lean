@@ -76,6 +76,7 @@ lean_lib CStyleTest where
     `CStyleTest.PrintedText,
     `CStyleTest.PrintedSem,
     `CStyleTest.PrintedStrict,
+    `CStyleTest.PrintedInvariant,
     `CStyleTest.PrintedProofs,
     `CStyleTest.Properties,
     `CStyleTest.Queue,

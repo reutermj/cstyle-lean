@@ -1235,3 +1235,16 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "PrintedInvariant",
+    src = "PrintedInvariant.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.PrintedInvariant",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+        "//CStyle:PrintProof",
+    ],
+    visibility = ["//:__subpackages__"],
+)

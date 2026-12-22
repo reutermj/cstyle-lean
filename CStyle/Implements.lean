@@ -671,6 +671,40 @@ syntax (name := cGlueClosed) "c_glue%" ident,+ (str)? : term
     src := src ++ "\n" ++ s
   return mkStrLit src
 
+
+/-! ### Refinements proved
+
+`c_source%` assumes a refinement's invariant where an implementation begins, once each export of
+the module is proved to keep it from where the implementation starts (`CStyle.Print`). Where it
+runs, the refinements' module is imported without `import all`, which leaves their theorems out,
+so each is recorded as it is proved. -/
+
+/-- A refinement theorem proved, by `refines` or `refines initially`, with Lean's standard axioms
+alone. -/
+structure RefinementProved where
+  /-- The export it is about, or the function `refines initially` names. -/
+  fn : Name
+  initially : Bool
+  /-- The module of the implementation, whose static variables it is about. -/
+  mod : Name
+  /-- The invariant, by the name of its C function (`CSource.name`). -/
+  inv : Option Name
+
+meta instance : Inhabited RefinementProved := ⟨⟨.anonymous, false, .anonymous, none⟩⟩
+
+/-- Every refinement proved, the imported ones by module. -/
+meta initialize refinementExt :
+    SimplePersistentEnvExtension RefinementProved
+      (Array (Array RefinementProved) × Array RefinementProved) ←
+  registerSimplePersistentEnvExtension {
+    addImportedFn := fun es => (es, #[])
+    addEntryFn := fun (es, new) e => (es, new.push e) }
+
+/-- Every refinement proved, here or in a module imported. -/
+meta def refinementsProved (env : Environment) : Array RefinementProved :=
+  let (imported, new) := refinementExt.getState env
+  imported.flatten ++ new
+
 end CStyle
 
 end

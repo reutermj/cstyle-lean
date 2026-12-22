@@ -118,7 +118,7 @@ def pairs (xs : List α) (ys : List β) : List (α × β) := xs.flatMap fun x =>
 
 /-- The program of one function `f`, with parameters `ps` and body `b`, returning `int32_t`. -/
 def one (ps : List (String × Ty)) (b : S) (g : Globals := {}) : Prog :=
-  ⟨[⟨"f", "", ps, [], some .i32, false, b, []⟩], g⟩
+  ⟨[⟨"f", "", ps, [], some .i32, false, b, [], []⟩], g⟩
 
 /-- What calling `p`'s `f` with `args` gives, the same in both dialects. -/
 def both (p : Prog) (args : List Int) : Option (Res (Option Int × List Int × Globals)) :=
@@ -149,7 +149,7 @@ def both (p : Prog) (args : List Int) : Option (Res (Option Int × List Int × G
 #guard both (one [("a", .i32)] (.ret (some (.bin .div .u32 (.var .i32 "a") (.lit .u32 2))))) [-1] ==
   some .ub
 #guard both ⟨[⟨"f", "", [("a", .i32)], [], some .u32, false,
-    .ret (some (.bin .div .u32 (.cast .u32 .i32 (.var .i32 "a")) (.lit .u32 2))), []⟩], {}⟩ [-1] ==
+    .ret (some (.bin .div .u32 (.cast .u32 .i32 (.var .i32 "a")) (.lit .u32 2))), [], []⟩], {}⟩ [-1] ==
   some (.ok (some 2147483647, [], {}))
 -- A variable read as another type than it is declared with.
 #guard both (one [("a", .u8)] (.ret (some (.var .i32 "a")))) [1] == some .ub
@@ -157,8 +157,8 @@ def both (p : Prog) (args : List Int) : Option (Res (Option Int × List Int × G
 #guard both (one [("a", .u8)] (.ret (some (.var .u8 "a")))) [-1] == some (.ok (some 255, [], {}))
 -- Two pointers to one variable.
 #guard both ⟨[⟨"f", "", [("a", .i32)], [], some .i32, false,
-    .seq (.call none "g" [.ref "a", .ref "a"]) (.ret (some (.var .i32 "a"))), []⟩,
-  ⟨"g", "", [("*p", .i32), ("*q", .i32)], ["*p", "*q"], none, true, .skip, []⟩], {}⟩ [1] == some .ub
+    .seq (.call none "g" [.ref "a", .ref "a"]) (.ret (some (.var .i32 "a"))), [], []⟩,
+  ⟨"g", "", [("*p", .i32), ("*q", .i32)], ["*p", "*q"], none, true, .skip, [], []⟩], {}⟩ [1] == some .ub
 
 /-! A signed result outside its type: undefined under ISO C, wrapped with `-fwrapv`. -/
 

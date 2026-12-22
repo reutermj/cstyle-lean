@@ -237,6 +237,7 @@ lean_module(
     meta_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        ":Implements",
     ],
     module = "CStyle.Refines",
     precompile = PRECOMPILE,
@@ -282,6 +283,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         ":CSem",
+        ":Implements",
     ],
     module = "CStyle.Print",
     precompile = PRECOMPILE,
