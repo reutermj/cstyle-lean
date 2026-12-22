@@ -4517,8 +4517,19 @@ structure CSource where
   /-- Where its names are resolved. -/
   ns : Name
   opens : List OpenDecl
+  /-- It was declared under `printed.strict`. -/
+  strict : Bool := false
 
-meta instance : Inhabited CSource := ⟨⟨.anonymous, "", .anonymous, .missing, .anonymous, []⟩⟩
+meta instance : Inhabited CSource := ⟨⟨.anonymous, "", .anonymous, .missing, .anonymous, [], false⟩⟩
+
+meta section
+register_option printed.strict : Bool := {
+  defValue := false
+  descr := "`c_source%` refuses each function declared here wherever it would add a test or a value \
+    for what the core defines and C does not (an index out of bounds, a divisor of zero, a shift \
+    count of the width or more, a variable not given a value), naming what the source must show"
+}
+end
 
 /-- Every function and static variable recorded, the imported ones by module. -/
 meta initialize sourceExt :
@@ -4538,7 +4549,8 @@ meta partial def withoutInfo : Syntax → Syntax
 meta def recordSource (kind : String) (x : Name) (s : Syntax) : Lean.Elab.Command.CommandElabM Unit := do
   let ns ← Lean.getCurrNamespace
   let entry : CSource := { name := ns ++ x.eraseMacroScopes, kind, mod := (← getEnv).mainModule,
-                           stx := withoutInfo s, ns, opens := ← Lean.getOpenDecls }
+                           stx := withoutInfo s, ns, opens := ← Lean.getOpenDecls,
+                           strict := printed.strict.get (← Lean.getOptions) }
   modifyEnv (sourceExt.addEntry · entry)
 
 /-! ### Functions calling each other

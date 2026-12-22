@@ -65,6 +65,7 @@ build_test(
         ":PrintedModules",
         ":PrintedProofs",
         ":PrintedSem",
+        ":PrintedStrict",
         ":PrintedText",
         ":Properties",
         ":Refines",
@@ -1216,6 +1217,21 @@ lean_module(
     public_deps = [
         "@rules_lean//lean/stdlib:Init",
         "//:CStyle",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "PrintedStrict",
+    src = "PrintedStrict.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.PrintedStrict",
+    public_deps = [
+        "//CStyle:Checked",
+        "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
 )

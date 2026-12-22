@@ -257,6 +257,10 @@ a negative signed index reads index 0. C leaves all of them undefined. Whether t
 traps, or requires a proof that the index is in bounds is not decided; until it is, this is the
 behaviour, recorded here rather than relied on.
 
+Implementations need not rely on these meanings: under `printed.strict`, `c_source%` refuses a
+function wherever its printed C would test an index, a divisor or a shift count, or give a variable
+its zero, naming what C needs there ([printing-c.md](printing-c.md#strict-printing)).
+
 ## GCC and Clang
 
 Every implementation-defined or undefined case the core gives a result for, and the orders of calls

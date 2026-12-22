@@ -26,6 +26,9 @@ so a function cannot test an index against it.
 
 public section
 
+-- Their C is what the source says: `c_source%` refuses any of them it would add a test to.
+set_option printed.strict true
+
 /-! ## Division by zero is 0, `INT_MIN / -1` wraps -/
 
 uint32_t div_or_zero_u32(uint32_t a, uint32_t b) { return b == 0 ? 0 : a / b; }

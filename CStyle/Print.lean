@@ -18,7 +18,9 @@ Each function's C syntax, recorded where it was declared, is translated to a pro
 printed. What the core defines and C does not is made explicit: an index that may be out of bounds
 is tested, a shift count masked, a divisor compared with 0. Interval facts from the conditions
 around an operation leave out the tests that cannot fail. `c_source_info%` lists each test it
-adds.
+adds. Under `set_option printed.strict true` where a function is declared, it adds none: each is
+an error naming what C needs there, which the source then tests, proves with an `assert` its
+callers meet, or spells as a function of `CStyle.Checked`.
 
 A construct whose C would not mean what the core says is an error that names it.
 -/
@@ -76,6 +78,14 @@ meta structure Guard where
   declared. -/
   needs : Option String
   deriving Inhabited
+
+/-- Why strict printing refuses the construct `g` is about: what the source must show. -/
+meta def Guard.reason (g : Guard) : String :=
+  match g.needs with
+  | some c => s!"needs `{c}`, which the printer cannot show: test it first, or call a function \
+      of `CStyle.Checked`"
+  | none => "needs a value where it is declared: C leaves the variable indeterminate, and the core \
+      reads 0"
 
 meta structure PrintState where
   /-- The modules printed. -/
@@ -1841,6 +1851,10 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
     let mut out := #[]
     for t in stmts.extract asserts.length do out := out ++ (← transStmtM t)
     let body := seqOf out
+    -- Strict, the printed C is the source's, with no guards: the source shows what each needs.
+    if src.strict then
+      if let some g := (← getThe PrintState).guards.find? (·.fn == toString src.name) then
+        throwRefusal { fn := g.fn, construct := g.construct, reason := g.reason }
     let statics ← staticNames
     -- One taking an array is called as a statement, `Arg.arr` passing the array.
     let callee := { callee with pure := pureS statics body && params.all (·.kind == .scalar) }
