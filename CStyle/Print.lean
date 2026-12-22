@@ -17,7 +17,8 @@ Each function's C syntax, recorded where it was declared, is translated to a pro
 `CStyle.CAst`, by C's own typing rules and not through the Lean definition, and that program is
 printed. What the core defines and C does not is made explicit: an index that may be out of bounds
 is tested, a shift count masked, a divisor compared with 0. Interval facts from the conditions
-around an operation leave out the tests that cannot fail.
+around an operation leave out the tests that cannot fail. `c_source_info%` lists each test it
+adds.
 
 A construct whose C would not mean what the core says is an error that names it.
 -/
@@ -64,6 +65,18 @@ meta structure Callee where
   pre : Array E := #[]
   deriving Inhabited
 
+/-- A test or value the printer adds where the core defines what C does not: what the printed C
+relies on the core's meaning for. -/
+meta structure Guard where
+  fn : String
+  construct : String
+  /-- `index`, `divisor`, `division overflow`, `shift count` or `uninitialized`. -/
+  kind : String
+  /-- What C needs to hold there, as C; `none` for a variable not given a value where it is
+  declared. -/
+  needs : Option String
+  deriving Inhabited
+
 meta structure PrintState where
   /-- The modules printed. -/
   mods : Array Name := #[]
@@ -96,6 +109,8 @@ meta structure PrintState where
   members : Std.HashSet String := {}
   /-- The element types of the arrays `E.strnlen` reads, whose functions the file defines. -/
   strnlens : Array Ty := #[]
+  /-- The tests and values the printer adds where the core defines what C does not. -/
+  guards : Array Guard := #[]
 
 /-- What is known of a function's variables, by their C names. -/
 meta structure Facts where
@@ -190,6 +205,12 @@ where
 it, so the message quotes it. -/
 meta def refuse (s : Syntax) (why : String) : FnM α := do
   throwRefusal { fn := toString (← get).src.name, construct := stxText s, reason := why }
+
+/-- Records the guard of `kind` the printer adds to `s`, where C needs `needs`. -/
+meta def guard (s : Syntax) (kind : String) (needs : Option String) : FnM Unit := do
+  let fn := toString (← get).src.name
+  modifyThe PrintState fun st =>
+    { st with guards := st.guards.push { fn, construct := stxText s, kind, needs } }
 
 meta def seqOf (ss : Array S) : S :=
   if ss.isEmpty then .skip else ss.pop.foldr (fun a b => .seq a b) ss.back!
@@ -730,12 +751,14 @@ meta def setsBit : E → Bool
   | .bin .or _ a b => a.const?.any (· != 0) || b.const?.any (· != 0)
   | _ => false
 
-meta def arith (op : CAst.Op) (a b : Typed) : FnM Typed := do
+meta def arith (s : Syntax) (op : CAst.Op) (a b : Typed) : FnM Typed := do
   let (a, b) := (promote a, promote b)
   let facts := (← get).facts
   if op matches .shl | .shr then
     let (l, h) := rangeOf facts b.e
     if l ≥ 0 && h < a.t.bits then return ⟨.bin op a.t a.e b.e, a.t⟩
+    let below := s!"{b.e.text.1} < {a.t.bits}"
+    guard s "shift count" (some (if l ≥ 0 then below else s!"{b.e.text.1} >= 0 && {below}"))
     -- The core takes the count modulo the width.
     if let .lit t v _ := b.e then
       return ⟨.bin op a.t a.e (.lit t (v % a.t.bits)), a.t⟩
@@ -747,11 +770,16 @@ meta def arith (op : CAst.Op) (a b : Typed) : FnM Typed := do
     let zero := E.cmp .eq t b (.lit t 0)
     -- The least value divided by -1 overflows, which traps even with `-fwrapv`.
     let overflow := t.signed && l ≤ -1 && h ≥ -1 && (rangeOf facts a).1 == t.min
+    let byZero := l ≤ 0 && h ≥ 0 && !setsBit b
+    if byZero then guard s "divisor" (some (E.cmp .ne t b (.lit t 0)).text.1)
+    if overflow then
+      guard s "division overflow" (some s!"{(E.cmp .ne t b (.lit t (-1))).text.1} || \
+        {(E.cmp .ne t a (.lit t t.min)).text.1}")
     let mut e := E.bin op t a b
     if overflow then
       e := .cond t (.cmp .eq t b (.lit t (-1))) (if op == .div then .neg t a else .lit t 0) e
     -- The core divides by zero to 0, with the dividend as the remainder.
-    if l ≤ 0 && h ≥ 0 && !setsBit b then
+    if byZero then
       e := .cond t zero (if op == .div then .lit t 0 else a) e
     return ⟨e, t⟩
   return ⟨.bin op t a b, t⟩
@@ -921,23 +949,28 @@ meta partial def transCondE (s : Syntax) : FnM E := do
   if x.t == .bool then return x.e
   return .cmp .ne x.t x.e (.lit x.t 0)
 
-/-- The index `i` into an array of `n`, in a type that holds it, and the test it needs, if any. -/
-meta partial def transIndex (s : Syntax) (n : CAst.Len) : FnM (E × Option E) := do
+/-- The index `i` of the element `e` of an array of `n`, in a type that holds it, and the test it
+needs, if any. -/
+meta partial def transIndex (e s : Syntax) (n : CAst.Len) : FnM (E × Option E) := do
   let i := promote (← transE s)
   let facts := (← get).facts
   let (l, h) := rangeOf facts i.e
   -- A negative index is 0 in the core.
+  if l < 0 then guard e "index" (some (E.cmp .ge i.t i.e (.lit i.t 0)).text.1)
   let (i, l) : Typed × Int := if l ≥ 0 then (i, l) else
     (⟨.cond i.t (.cmp .lt i.t i.e (.lit i.t 0)) (.lit i.t 0) i.e, i.t⟩, 0)
   match n with
   | .const n =>
     if l ≥ 0 && h < n then return (i.e, none)
-    return (i.e, some (.cmp .lt i.t i.e (.lit i.t n)))
+    let test := E.cmp .lt i.t i.e (.lit i.t n)
+    guard e "index" (some test.text.1)
+    return (i.e, some test)
   -- An array parameter's length is known only when the function runs. The index is not negative
   -- here, so it converts to `uint64_t` with its value, as `size_t` does on any target.
   | .var len =>
     if l ≥ 0 && (factVar? i.e).any fun (_, x) => facts.below.contains (x, len) then
       return (i.e, none)
+    guard e "index" (some s!"{i.e.text.1} < {len}")
     return (i.e, some (.cmp .lt .u64 (conv i .u64) (conv ⟨.var .size len, .size⟩ .u64)))
 
 /-- The object `s` names: a variable, a member, an element or `*p`. -/
@@ -970,7 +1003,7 @@ meta partial def transPlace (s : Syntax) : FnM PlaceT := do
         if v.kind == .out then refuse s "its length is not known in C, so it cannot be checked"
     let pl ← transPlace b
     let some n := pl.count | refuse s "only an array can be indexed"
-    let (i, test?) ← transIndex s[2] n
+    let (i, test?) ← transIndex s s[2] n
     return { pl with p := .index pl.p n i, guards := pl.guards ++ test?.toArray, count := none }
   | ``eStr => refuse s "strings are not supported yet"
   | _ => refuse s "only a variable, a member, an element or `*p` can be read or written"
@@ -1185,7 +1218,7 @@ meta partial def transE (s : Syntax) : FnM Typed := do
     if let some x := name? then
       if (← lookup? x).isSome then
         if s[3].isOfKind ``eNeg then
-          return ← arith .sub (← transE (Syntax.node .none ``eVar #[s[1][0]])) (← transE s[3][1])
+          return ← arith s .sub (← transE (Syntax.node .none ``eVar #[s[1][0]])) (← transE s[3][1])
         refuse s "ambiguous with a cast: write it without the parentheses"
     let (t, _) ← valueTy s[1] 0
     -- `(T){ ... }` parses as a cast too.
@@ -1273,7 +1306,7 @@ meta partial def transE (s : Syntax) : FnM Typed := do
       | "%" => pure .mod | "<<" => pure .shl | ">>" => pure .shr | "&" => pure .and
       | "^" => pure .xor | "|" => pure .or
       | _ => refuse s "this operator is not supported"
-    arith op a b
+    arith s op a b
 
 /-- The alternative of an ambiguous parse that C's declarations choose: `(x) - y` is a cast if `x`
 is not a variable. -/
@@ -1417,7 +1450,7 @@ meta partial def transAssignS (s : Syntax) : FnM (Array S) := do
       return (pl, some (← transValue rhs pl.t))
     -- The write is made only in bounds, where the read needs no test.
     | some op =>
-      return (pl, some (conv (← arith op pl.value (← transE s[2])) pl.t))
+      return (pl, some (conv (← arith s op pl.value (← transE s[2])) pl.t))
   if let some e := e? then checkOrder s pre (pl.p.indexes ++ [e])
   if let some x := pl.scalarName? then learn x pl.t e?
   let facts := (← get).facts
@@ -1440,6 +1473,8 @@ meta partial def transDecls (d : Syntax) : FnM (Array S) := do
     let brace := init.filter isBrace
     let isArray := decl[2].getNumArgs > 0
     if isArray then
+      -- An array without an initializer is all zero in the core.
+      if init.isNone then guard decl "uninitialized" none
       if let some (n, bs) ← stringInit? decl t then
         let y ← declareName decl x.toString
         modify fun st => { st with
@@ -1485,6 +1520,7 @@ meta partial def transDecls (d : Syntax) : FnM (Array S) := do
       learn y t e?
     -- An uninitialized variable reads as zero in the core.
     | none, _, _ =>
+      guard decl "uninitialized" none
       out := out.push (.decl t c y (zeroOf t))
       learn y t (some (zeroOf t))
     modify fun st => { st with vars := st.vars.insert x { c := y, t, kind := .scalar } }
@@ -2101,7 +2137,9 @@ scoped syntax (name := cSourceTerm) (priority := high)
   "c_source%" (("[" ident,* "]") <|> (ident,+ (str)?)) : term
 /-- `c_source_info% M`, for each argument of `c_source%`: what `c_source%` prints, as JSON, for
 the checks of the printed file: `{"printed": true, "functions": [{"name", "static"}],
-"externs": [...]}`, the C functions the file defines and the platform functions it calls, or
+"externs": [...], "guards": [{"function", "construct", "kind", "needs"}]}`, the C functions the
+file defines, the platform functions it calls and the tests and values it adds where the core
+defines what C does not (`Print.Guard`), or
 `{"printed": false, "refusal": {"function", "construct", "reason"}}`, the first construct the printer
 refuses; and in both, `"entries"`, the same outcome for each function printed alone, with the
 functions it calls. Errors other than refusals are errors here too. -/
@@ -2198,7 +2236,10 @@ meta def Print.Refusal.toJson (r : Refusal) : Json :=
         ("printed", Json.bool true),
         ("functions", Json.arr <| st.fns.map fun f =>
           Json.mkObj [("name", Json.str f.name), ("static", Json.bool f.static)]),
-        ("externs", Json.arr <| st.externs.map fun (c, _) => Json.str c)]
+        ("externs", Json.arr <| st.externs.map fun (c, _) => Json.str c),
+        ("guards", Json.arr <| st.guards.map fun g =>
+          Json.mkObj [("function", Json.str g.fn), ("construct", Json.str g.construct),
+            ("kind", Json.str g.kind), ("needs", Lean.toJson g.needs)])]
     | .error r => pure [("printed", Json.bool false), ("refusal", r.toJson)]
   return mkStrLit ((Json.mkObj (fields ++ [("entries", Json.arr entries)])).compress ++ "\n")
 

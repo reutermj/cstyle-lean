@@ -21,13 +21,17 @@ structure Kernel where
   lines : Nat
   /-- The refusal's text and its reason, if the printer refuses the kernel. -/
   refusal : Option (String × String)
+  /-- The tests and values the printer adds where the core defines what C does not. -/
+  guards : Nat := 0
   deriving Inhabited
 
 /-- The kernel `name`, of the source lines `lines`, which `c_source_info%` describes as `info`. -/
 def parseKernel (name : String) (lines : Array String) (info : String) : Except String Kernel := do
   let lines := lines.filter (!·.startsWith "//@") |>.size
   let j ← Json.parse info
-  if ← (← j.getObjVal? "printed").getBool? then return { name, lines, refusal := none }
+  if ← (← j.getObjVal? "printed").getBool? then
+    let guards ← (← j.getObjVal? "guards").getArr?
+    return { name, lines, refusal := none, guards := guards.size }
   let r ← j.getObjVal? "refusal"
   let reason ← (← r.getObjVal? "reason").getStr?
   let quoted (k : String) : Except String String := do
@@ -63,15 +67,17 @@ this file differs. To update: `cp bazel-bin/bench/printing.generated.md bench/pr
 kernels, {printed.foldl (· + ·.lines) 0} of {total} lines. A kernel that prints has a difftest,
 `//bench:<kernel>_printed_difftest`, which compares `run n` printed as C, built with UBSan,
 with `run n` compiled by Lean, for n = 0, 1, 2, 3, 10, 100, 1000. A kernel that does not is
-listed with the first construct the printer refuses.
+listed with the first construct the printer refuses. Guards are the tests and values the printed
+C adds where the core defines what C does not (`guards` in `c_source_info%`): the printed kernels
+have {printed.foldl (· + ·.guards) 0}.
 
-| Kernel | Lines | Prints | Difftest | Refused |
-|---|---:|---|---|---|
+| Kernel | Lines | Prints | Guards | Difftest | Refused |
+|---|---:|---|---:|---|---|
 "
   for k in ks do
     out := out ++ match k.refusal with
-      | some (text, _) => s!"| {k.name} | {k.lines} | no | | {cell text} |\n"
-      | none => s!"| {k.name} | {k.lines} | yes | passes | |\n"
+      | some (text, _) => s!"| {k.name} | {k.lines} | no | | | {cell text} |\n"
+      | none => s!"| {k.name} | {k.lines} | yes | {k.guards} | passes | |\n"
   out := out ++ "\n## Refusals by reason\n\n| Reason | Kernels |\n|---|---:|\n"
   let reasons := ks.filterMap (·.refusal.map (·.2))
   let counts := reasons.foldl (init := (#[] : Array (String × Nat))) fun acc r =>

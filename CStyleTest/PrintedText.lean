@@ -926,10 +926,22 @@ example := c_source% [twice]
 /-! `c_source_info%`: what `c_source%` prints, for the checks of the printed file. -/
 
 /--
-info: {"entries":[{"name":"ring_take","printed":true}],"externs":[],"functions":[{"name":"ring_take","static":false}],"printed":true}
+info: {"entries":[{"name":"ring_take","printed":true}],"externs":[],"functions":[{"name":"ring_take","static":false}],"guards":[],"printed":true}
 -/
 #guard_msgs in
 #eval IO.print (c_source_info% [ring_take])
+
+-- Each test the printer adds, with what C needs where the core's meaning is not used. Under
+-- `printed.strict`, each is an error (`CStyleTest/PrintedStrict.lean`).
+uint32_t owner_share(uint32_t i, uint32_t d) {
+  uint32_t n;
+  return owner[i] / d;
+}
+/--
+info: {"entries":[{"name":"owner_share","printed":true}],"externs":[],"functions":[{"name":"owner_share","static":false}],"guards":[{"construct":"n","function":"owner_share","kind":"uninitialized","needs":null},{"construct":"owner [ i ]","function":"owner_share","kind":"index","needs":"i < 64u"},{"construct":"owner [ i ] / d","function":"owner_share","kind":"divisor","needs":"d != 0u"}],"printed":true}
+-/
+#guard_msgs in
+#eval IO.print (c_source_info% [owner_share])
 
 -- Each function alone too: `ring_take` prints without `half`.
 /--

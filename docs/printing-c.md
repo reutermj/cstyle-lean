@@ -77,6 +77,13 @@ relies on, `div_or_zero_i32(a, b)` or `wrap_add_i32(a, b)` ([choices](core.md#ch
 printed as written: its body is the test, and computes signed results in unsigned arithmetic, so it
 needs neither a test from the printer nor `-fwrapv`.
 
+### Guards
+
+`c_source_info%` lists each test and value of the table's first four rows the printer adds, as
+`guards`: the function, the construct, the kind (`index`, `divisor`, `division overflow`,
+`shift count`, `uninitialized`) and what C needs there, such as `i < 8u`. The bench's printed
+kernels have theirs counted in [bench/printing.md](../bench/printing.md).
+
 A union's bytes outside the member stored keep their value, which ISO C does not promise: after any
 store to a member, C11 (6.2.6.1p7) leaves the bytes of other members that lie outside it
 unspecified. GCC and Clang keep them, and the kernel relies on that too; the printed C relies on it

@@ -7,54 +7,56 @@ this file differs. To update: `cp bazel-bin/bench/printing.generated.md bench/pr
 kernels, 510 of 1368 lines. A kernel that prints has a difftest,
 `//bench:<kernel>_printed_difftest`, which compares `run n` printed as C, built with UBSan,
 with `run n` compiled by Lean, for n = 0, 1, 2, 3, 10, 100, 1000. A kernel that does not is
-listed with the first construct the printer refuses.
+listed with the first construct the printer refuses. Guards are the tests and values the printed
+C adds where the core defines what C does not (`guards` in `c_source_info%`): the printed kernels
+have 2.
 
-| Kernel | Lines | Prints | Difftest | Refused |
-|---|---:|---|---|---|
-| array_double | 14 | no | | `run`: `double`: floating-point types are not supported |
-| array_param | 15 | yes | passes | |
-| array_structs | 21 | yes | passes | |
-| array_u32 | 11 | yes | passes | |
-| array_u64 | 11 | yes | passes | |
-| array_u8_grid | 26 | yes | passes | |
-| bool_logic | 13 | yes | passes | |
-| calls | 22 | yes | passes | |
-| collatz | 15 | yes | passes | |
-| dijkstra | 87 | no | | `run`: `* cost = malloc ( sizeof ( uint32_t ) sizeof ( uint32_t ) * cells )`: `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes |
-| divmod | 12 | yes | passes | |
-| early_exit | 23 | yes | passes | |
-| enum_state | 20 | yes | passes | |
-| float32_mix | 12 | no | | `run`: `float`: floating-point types are not supported |
-| float_cast | 10 | no | | `run`: `double`: floating-point types are not supported |
-| float_newton | 15 | no | | `run`: `double`: floating-point types are not supported |
-| float_poly | 10 | no | | `run`: `double`: floating-point types are not supported |
-| hashtab | 51 | no | | `run`: `Entry`: a pointer to a struct is supported only as a parameter |
-| int_narrow | 13 | yes | passes | |
-| int_sum | 7 | yes | passes | |
-| json | 145 | no | | `run`: `* text = calloc ( 20000 , sizeof ( char ) sizeof ( char ) )`: `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes |
-| list | 45 | no | | `run`: `Node`: a pointer to a struct is supported only as a parameter |
-| lz | 61 | no | | `run`: `* src = malloc ( sizeof ( uint8_t ) sizeof ( uint8_t ) * 65536 )`: `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes |
-| matmul4 | 28 | no | | `run`: `double`: floating-point types are not supported |
-| nbody | 60 | no | | `run`: `double`: floating-point types are not supported |
-| out_params | 15 | yes | passes | |
-| ptr_nested | 29 | yes | passes | |
-| ptr_struct | 42 | no | | `run`: `bodies [ i ] . x`: floating-point types are not supported |
-| sha256 | 66 | yes | passes | |
-| shifts | 11 | yes | passes | |
-| sort | 22 | yes | passes | |
-| strings | 21 | yes | passes | |
-| struct_arraymember | 22 | yes | passes | |
-| struct_bitfield | 20 | yes | passes | |
-| struct_body | 22 | no | | `run`: `1.0`: floating-point types are not supported |
-| struct_mixed | 27 | no | | `run`: `3.0`: floating-point types are not supported |
-| struct_nested | 27 | yes | passes | |
-| struct_small | 22 | yes | passes | |
-| switch_vm | 35 | yes | passes | |
-| tagged_shape | 53 | no | | `run`: `double`: floating-point types are not supported |
-| tree | 56 | no | | `run`: `Tree`: a pointer to a struct is supported only as a parameter |
-| union_pun | 19 | no | | `run`: `float`: floating-point types are not supported |
-| wordfreq | 101 | no | | `run`: `* text = calloc ( 8192 , sizeof ( char ) sizeof ( char ) )`: `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes |
-| xorshift | 11 | yes | passes | |
+| Kernel | Lines | Prints | Guards | Difftest | Refused |
+|---|---:|---|---:|---|---|
+| array_double | 14 | no | | | `run`: `double`: floating-point types are not supported |
+| array_param | 15 | yes | 1 | passes | |
+| array_structs | 21 | yes | 1 | passes | |
+| array_u32 | 11 | yes | 0 | passes | |
+| array_u64 | 11 | yes | 0 | passes | |
+| array_u8_grid | 26 | yes | 0 | passes | |
+| bool_logic | 13 | yes | 0 | passes | |
+| calls | 22 | yes | 0 | passes | |
+| collatz | 15 | yes | 0 | passes | |
+| dijkstra | 87 | no | | | `run`: `* cost = malloc ( sizeof ( uint32_t ) sizeof ( uint32_t ) * cells )`: `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes |
+| divmod | 12 | yes | 0 | passes | |
+| early_exit | 23 | yes | 0 | passes | |
+| enum_state | 20 | yes | 0 | passes | |
+| float32_mix | 12 | no | | | `run`: `float`: floating-point types are not supported |
+| float_cast | 10 | no | | | `run`: `double`: floating-point types are not supported |
+| float_newton | 15 | no | | | `run`: `double`: floating-point types are not supported |
+| float_poly | 10 | no | | | `run`: `double`: floating-point types are not supported |
+| hashtab | 51 | no | | | `run`: `Entry`: a pointer to a struct is supported only as a parameter |
+| int_narrow | 13 | yes | 0 | passes | |
+| int_sum | 7 | yes | 0 | passes | |
+| json | 145 | no | | | `run`: `* text = calloc ( 20000 , sizeof ( char ) sizeof ( char ) )`: `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes |
+| list | 45 | no | | | `run`: `Node`: a pointer to a struct is supported only as a parameter |
+| lz | 61 | no | | | `run`: `* src = malloc ( sizeof ( uint8_t ) sizeof ( uint8_t ) * 65536 )`: `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes |
+| matmul4 | 28 | no | | | `run`: `double`: floating-point types are not supported |
+| nbody | 60 | no | | | `run`: `double`: floating-point types are not supported |
+| out_params | 15 | yes | 0 | passes | |
+| ptr_nested | 29 | yes | 0 | passes | |
+| ptr_struct | 42 | no | | | `run`: `bodies [ i ] . x`: floating-point types are not supported |
+| sha256 | 66 | yes | 0 | passes | |
+| shifts | 11 | yes | 0 | passes | |
+| sort | 22 | yes | 0 | passes | |
+| strings | 21 | yes | 0 | passes | |
+| struct_arraymember | 22 | yes | 0 | passes | |
+| struct_bitfield | 20 | yes | 0 | passes | |
+| struct_body | 22 | no | | | `run`: `1.0`: floating-point types are not supported |
+| struct_mixed | 27 | no | | | `run`: `3.0`: floating-point types are not supported |
+| struct_nested | 27 | yes | 0 | passes | |
+| struct_small | 22 | yes | 0 | passes | |
+| switch_vm | 35 | yes | 0 | passes | |
+| tagged_shape | 53 | no | | | `run`: `double`: floating-point types are not supported |
+| tree | 56 | no | | | `run`: `Tree`: a pointer to a struct is supported only as a parameter |
+| union_pun | 19 | no | | | `run`: `float`: floating-point types are not supported |
+| wordfreq | 101 | no | | | `run`: `* text = calloc ( 8192 , sizeof ( char ) sizeof ( char ) )`: `malloc` and `free` cannot be printed: the core's allocation never fails, and its memory is freed when the last reference goes |
+| xorshift | 11 | yes | 0 | passes | |
 
 ## Refusals by reason
 

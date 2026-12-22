@@ -9,7 +9,11 @@ def refused : String :=
   "{\"printed\":false,\"refusal\":{\"function\":\"run\",\"construct\":\"double\",\
     \"reason\":\"floating-point types are not supported\"}}"
 
-def printed : String := "{\"printed\":true,\"functions\":[],\"externs\":[]}"
+def printed : String := "{\"printed\":true,\"functions\":[],\"externs\":[],\"guards\":[]}"
+
+def guarded : String :=
+  "{\"printed\":true,\"functions\":[],\"externs\":[],\"guards\":[{\"function\":\"run\",\
+    \"construct\":\"a [ i ]\",\"kind\":\"index\",\"needs\":\"i < 8u\"}]}"
 
 def kernel (name info : String) : Kernel :=
   match parseKernel name #["//@ n = 1", "uint64_t run(uint64_t n) {", "}"] info with
@@ -17,6 +21,8 @@ def kernel (name info : String) : Kernel :=
   | .error e => panic! e
 
 #guard (kernel "k" refused).lines == 2
+#guard (kernel "k" printed).guards == 0
+#guard (kernel "k" guarded).guards == 1
 #guard (kernel "k" refused).refusal ==
   some ("`run`: `double`: floating-point types are not supported", "floating-point types are not supported")
 -- A refusal of the whole file names no function or construct.
