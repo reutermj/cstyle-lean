@@ -692,7 +692,9 @@ known joined with what each `break` knows.
 This is sound only if those facts cover every way back to the top, each after everything that runs
 on the way: in a `while`, the end of the body and each `continue` (`backEdge`); in a `for`, the same
 after its steps; in a `do`-`while`, after its condition, where it holds, which runs after the end
-of the body and each `continue`. A new loop or jump has to say where its ways back are. -/
+of the body and each `continue`. A new loop or jump has to say where its ways back are. Likewise
+what `x` leaves known has to hold where the loop ends because its condition fails, after the
+condition's calls, as each `break`'s facts hold where it leaves. -/
 meta partial def loopWith (parts : Array Syntax) (x : Kept → FnM (α × Array Facts)) : FnM α := do
   let st ← get
   let ps ← getThe PrintState
@@ -1601,18 +1603,18 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
     return pre.push (.ite c a b)
   | ``sWhile => loopWith #[s[2], s[4]] fun kept => do
     enterLoop #[s[2], s[4]] kept
-    let top := (← get).facts
     let (pre, c) ← hoisting (transCondE s[2])
     checkOrder s[2] pre [c]
-    modify fun st => { st with facts := assume st.facts c true }
+    -- The loop ends after the condition's calls, where it fails.
+    let tested := (← get).facts
+    modify fun st => { st with facts := assume tested c true }
     let body ← withSteps none (transBlock s[4])
     unless body.exits do backEdge
     let edges := (← get).edges
-    modify fun st => { st with facts := top }
+    modify fun st => { st with facts := assume tested c false }
     if pre.isEmpty then return (#[.while c body], edges)
     -- The calls in the condition are made at the top of each iteration.
     return (#[.while (.lit .bool 1) (seqOf (pre ++ #[.ite (.not c) .brk .skip, body]))], edges)
-  -- What the condition writes is not kept: it is translated with what the top knows.
   | ``sDoWhile => loopWith #[s[1], s[4]] fun kept => do
     enterLoop #[s[1], s[4]] kept
     let top := (← get).facts
@@ -1676,7 +1678,9 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
           checkOrder c pre [e]
           pure (pre, e)
         | none => pure (#[], .lit .bool 1)
-      modify fun st => { st with facts := assume st.facts c true }
+      -- The loop ends after the condition's calls, where it fails.
+      let tested := (← get).facts
+      modify fun st => { st with facts := assume tested c true }
       -- The calls in the condition are made at the top of each iteration, after the steps.
       let (test, checked) : E × (S → S) := if pre.isEmpty then (c, id)
         else (.lit .bool 1, .seq (seqOf (pre.push (.ite (.not c) .brk .skip))))
@@ -1689,7 +1693,7 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
         let body ← withSteps none (transBlock s[8])
         unless body.exits do backEdge
         let edges := after (← get).edges
-        modify fun st => { st with facts := top }
+        modify fun st => { st with facts := assume tested c false }
         return (#[.for first test (stepS.toList.map (·[0]!)) (checked body)], edges)
       let lowered := some (steps, (← get).vars, top)
       let body ← innerScope <| withSteps lowered do
@@ -1698,7 +1702,7 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
         backEdge
         return seqOf (#[body] ++ (← stepsHere))
       let edges := after (← get).edges
-      modify fun st => { st with facts := top }
+      modify fun st => { st with facts := assume tested c false }
       return (#[.for first test [] (checked body)], edges)
   | ``sSwitch => transSwitchS s
   | _ => refuse s "this statement is not supported"
