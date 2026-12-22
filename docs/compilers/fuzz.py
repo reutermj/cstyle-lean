@@ -500,8 +500,9 @@ def loops(i):
   a local array of 8 with them, in bounds and out, with `break` and `continue`, and a helper whose
   `for` over an array parameter stops at its `strlen` and moves its index in the body too; and a
   `do`-`while` whose condition calls a helper that writes the static variable the body indexes with,
-  after the body keeps it within bounds, and counts the iterations in another; the function sets
-  both first, so that each call starts from the same state. What the printer
+  after the body keeps it within bounds, and counts the iterations in another, and a `while` and a
+  `for` whose conditions call it, the static indexed after each; the function sets both first, so
+  that each call starts from the same state. What the printer
   knows at a loop's top of what the loop writes, and after it, decides which indexes it tests:
   (helpers, params, body)."""
   pick = random.choice
@@ -540,6 +541,10 @@ def loops(i):
           f'w{i} = x % 4u; n{i} = 0u; uint32_t r = 0; '
           f'do {{ acc = acc * 3ull + (uint64_t)a[w{i}]; w{i} = r % {pick(["2u", "4u"])}; r += 1u; }} '
           f'while (f{i}_poll()); '
+          f'w{i} = x % 4u; n{i} = 0u; while (f{i}_poll()) {{ w{i} = 0u; }} '
+          f'acc = acc * 3ull + (uint64_t)a[w{i}]; w{i} = y % 4u; n{i} = 0u; '
+          f'for (uint32_t z = 0; f{i}_poll(); z += 1u) {{ w{i} = z % 2u; }} '
+          f'acc = acc * 3ull + (uint64_t)a[w{i}]; '
           f'return acc + (uint64_t)j * 3ull + (uint64_t)k + f{i}_scan(s, y % 3u);')
   return helpers, [('uint32_t', 'x'), ('uint32_t', 'y')], body
 
