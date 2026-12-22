@@ -327,6 +327,14 @@ u32 and_statement(u32 c) { u32 y = 0; c && bump_by(&y, 1); return y; }
 
 #guard and_statement 1 == 1 && and_statement 0 == 0
 
+-- So does a call that is the statement, for the calls in its arguments.
+u32 same_val(u32 x) { return x; }
+u32 nested_statement(void) { u32 y = 0; same_val(bump_by(&y, 1)); return y; }
+u32 nested_read_statement(void) { u32 y = 0; same_val(peek(&y)); return y; }
+
+#guard nested_statement == 1
+#guard nested_read_statement == 0
+
 -- A pointer in parentheses is the pointer.
 u32 paren_arg(u32 *p) { return bump_by((p), 1); }
 u32 paren_arg_demo(void) { u32 x = 1; u32 r = paren_arg(&x); return r * 10 + x; }

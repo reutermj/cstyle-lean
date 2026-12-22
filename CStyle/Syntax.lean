@@ -3212,9 +3212,7 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
     | some (items, _) => return items
     | none =>
       -- A call without references has no effect; it is still elaborated, to check it. The calls in
-      -- another expression, `c && f(&x);`, are made first, as in a `return`.
-      let e := unparen raw[0]
-      if e.isOfKind ``eCall then return #[← `(doElem| let _ := $(← transExpr ⟨notRefsCall e⟩))]
+      -- it, or in another expression, `c && f(&x);`, are made first, as in a `return`.
       let (pre, e, _, _) ← hoistNested ctx raw[0]
       return pre.push (← `(doElem| let _ := $(← transExpr ⟨e⟩)))
   | ``sBreak => return #[← `(doElem| break)]
