@@ -386,6 +386,13 @@ reported:
 An attempt that does not go through can cost more than the proof with `-fwrapv`: for a function
 that relies on `-fwrapv`, `set_option printed.iso false in prove_printed f` proves with it only.
 
+Platform calls are outside `prove_printed`, but not outside the semantics. A platform whose model
+keeps state keeps it among the static variables, under names no C identifier spells
+(`host.claimed`), so the program cannot touch it, and a `Calls` answers the platform's calls with
+its models, from there. `CStyleTest/RefinesSem.lean` proves so, by hand, that the C of
+`CStyleTest/Refines.lean`'s implementation does what the implementation does, with the driver
+answering from its model, and with `refines` that the C refines the spec.
+
 The tests below cover it, as they cover every function. `CStyleTest/PrintedProofs.lean` has
 examples; of the loop-free functions on integers and `bool` that `fuzz.py --printed` generates and
 the printer accepts, it proves nearly all. One that uses a struct, a union, a bit field, a string

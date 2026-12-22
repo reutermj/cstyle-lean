@@ -70,6 +70,7 @@ build_test(
         ":Refines",
         ":RefinesClaim",
         ":RefinesImport",
+        ":RefinesSem",
         ":RefinesShadow",
         ":Statics",
         ":Tagged",
@@ -1201,4 +1202,20 @@ cc_test(
         "-fsanitize=undefined",
         "-fsanitize-trap=undefined",
     ],
+)
+
+lean_module(
+    name = "RefinesSem",
+    src = "RefinesSem.lean",
+    all_deps = [":Refines"],
+    meta_deps = [
+        ":Refines",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.RefinesSem",
+    public_deps = [
+        "@rules_lean//lean/stdlib:Init",
+        "//:CStyle",
+    ],
+    visibility = ["//:__subpackages__"],
 )

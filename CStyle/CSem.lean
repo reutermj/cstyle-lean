@@ -30,6 +30,10 @@ which the kernel checks one at a time, where structural recursion would have it 
 Calls go through a `Calls`, which says what each function does: `Prog.calls` runs the program's
 own functions, and something else, such as a model of the platform, answers for the rest. A
 proof about one function can take any `Calls` whose functions do what their own theorems say.
+A platform whose model keeps state keeps it among the static variables, under names no C
+identifier spells (`host.claimed` for the member `claimed` of the model `host`): the program
+cannot read or write them, and the `Calls` that answers for the platform reads and writes its
+model there. `CStyleTest/RefinesSem.lean` does so for a driver.
 
 The semantics covers integers, `bool`, handles and fixed arrays of them. A program that uses a
 struct, a union, a bit field, a string or an array parameter runs to `.outside`: what it does there
