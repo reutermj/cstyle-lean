@@ -10,11 +10,19 @@ public import CStyle.PrintProof
 open CStyle.Ext.Api
 
 prove_printed ring_next
-prove_printed arith32
-prove_printed arith64
-prove_printed narrow
 prove_printed group
 prove_printed mix
+
+/-! These overflow a signed type on some arguments (`a << n` of a negative `a`, and
+`q * -9223372036854775807`), so ISO C leaves them undefined there: they rely on `-fwrapv`, which
+the printed C is compiled with, and are proved with it only, without the attempt under ISO C.
+`narrow` does not overflow, but its proof under ISO C would need bounds on products, which `grind`
+does not find. -/
+
+-- No report: the attempt is not made.
+#guard_msgs in set_option printed.iso false in prove_printed arith32
+set_option printed.iso false in prove_printed arith64
+set_option printed.iso false in prove_printed narrow
 
 /-! Pointer parameters, `bool`, `void`, `switch`, short-circuit conditions and conversions. -/
 
@@ -73,11 +81,74 @@ bool in_range(int16_t x, uint8_t lo, uint8_t hi) {
 }
 
 prove_printed add_clamped
-prove_printed classify
-prove_printed accumulate
 prove_printed shifts
 prove_printed safe_div
 prove_printed in_range
+
+/-! `classify(INT_MIN, HIGH)` computes `-x`, and `accumulate` overflows `total64 += v` near
+`INT64_MIN`: proved with `-fwrapv` only. -/
+
+set_option printed.iso false in prove_printed classify
+set_option printed.iso false in prove_printed accumulate
+
+open CStyle.CAst in
+#guard (c_ast% [classify]).call .iso 10 "classify" [-2147483648, 5] == .ub
+open CStyle.CAst in
+#guard match (c_ast% [classify]).call .wrapv 10 "classify" [-2147483648, 5] with
+  | .ok (r, _, _) => r == some (-2147483648)
+  | _ => false
+
+/-! Signed arithmetic that ISO C defines, by the types of its operands or by the conditions it is
+under: proved under ISO C, and from that with `-fwrapv`. -/
+
+int64_t widen_sum(int32_t a, int32_t b) { return (int64_t)a + b; }
+
+int32_t inc_below(int32_t x) {
+  if (x < 2147483647) return x + 1;
+  return x;
+}
+
+int32_t inc_ne(int32_t x) {
+  if (x != 2147483647) return x + 1;
+  return x;
+}
+
+int32_t neg_ne(int32_t x) {
+  if (x == -2147483647 - 1) return 0;
+  return -x;
+}
+
+int32_t half_sum(int32_t a, int32_t b) { return a / 2 + b / 2; }
+
+int32_t shl_small(int32_t x) { return (x & 0xff) << 8; }
+
+prove_printed widen_sum
+prove_printed inc_below
+prove_printed inc_ne
+prove_printed neg_ne
+prove_printed half_sum
+prove_printed shl_small
+
+/-! And what it does not: these overflow on some arguments. -/
+
+int32_t inc(int32_t x) { return x + 1; }
+
+int32_t shl_top(int32_t x) { return (x & 0xff) << 24; }
+
+/--
+info: `inc` printed as C is proved with -fwrapv only: the proof under ISO C, where a signed overflow is undefined, did not go through
+-/
+#guard_msgs in prove_printed inc
+/--
+info: `shl_top` printed as C is proved with -fwrapv only: the proof under ISO C, where a signed overflow is undefined, did not go through
+-/
+#guard_msgs in prove_printed shl_top
+
+/-- error: Unknown constant `inc.printed_iso` -/
+#guard_msgs in #print axioms inc.printed_iso
+
+/-- error: Unknown constant `arith32.printed_iso` -/
+#guard_msgs in #print axioms arith32.printed_iso
 
 /-! The kernel checks the proofs, with the standard axioms only: no native evaluation. -/
 
@@ -105,6 +176,51 @@ prove_printed in_range
 #guard_msgs in #print axioms safe_div.printed
 /-- info: 'in_range.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms in_range.printed
+/-- info: 'widen_sum.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms widen_sum.printed
+/-- info: 'inc_below.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms inc_below.printed
+/-- info: 'inc_ne.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms inc_ne.printed
+/-- info: 'neg_ne.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms neg_ne.printed
+/-- info: 'half_sum.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms half_sum.printed
+/-- info: 'shl_small.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms shl_small.printed
+/-- info: 'inc.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms inc.printed
+/-- info: 'shl_top.printed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms shl_top.printed
+
+/-! Those proved under ISO C. -/
+
+/-- info: 'ring_next.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ring_next.printed_iso
+/-- info: 'group.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms group.printed_iso
+/-- info: 'mix.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms mix.printed_iso
+/-- info: 'add_clamped.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms add_clamped.printed_iso
+/-- info: 'shifts.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms shifts.printed_iso
+/-- info: 'safe_div.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms safe_div.printed_iso
+/-- info: 'in_range.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms in_range.printed_iso
+/-- info: 'widen_sum.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms widen_sum.printed_iso
+/-- info: 'inc_below.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms inc_below.printed_iso
+/-- info: 'inc_ne.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms inc_ne.printed_iso
+/-- info: 'neg_ne.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms neg_ne.printed_iso
+/-- info: 'half_sum.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms half_sum.printed_iso
+/-- info: 'shl_small.printed_iso' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms shl_small.printed_iso
 
 /-! What it does not prove: reported, not an error. -/
 

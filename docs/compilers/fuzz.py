@@ -19,7 +19,8 @@ does.
 With --printed, also prints each function the core accepts as C (`c_source%`), compiles that with
 GCC and UBSan and, when `clang` is on PATH, with Clang at -O1, and compares the results of each with
 the core's, and those of the printed program as its semantics (`CStyle.CSem`) runs it, with
-`-fwrapv`. A function the printer rejects is counted.
+`-fwrapv`. A function the printer rejects is counted, and so are those `prove_printed` proves, and
+of them those it proves under ISO C.
 
 Functions of the kind `structs` use structs, arrays of them, pointers to them, members passed by
 `&`, and unions and arrays of them read through another member than the one written, with indexes
@@ -668,13 +669,16 @@ def printed_results(fs, accepted, decls, out, seed):
             (i, f'#eval IO.println ("<<<{i}\\n" ++ c_source% [{fs[i][1]}] ++ ">>>")\n'),
             (None, f'prove_printed {fs[i][1]}\n'),
             (None, f'#eval show Lean.Elab.Command.CommandElabM Unit from do '
-                   f'IO.println s!"P {i} {{(← Lean.getEnv).contains `{fs[i][1]}.printed}}"\n'),
+                   f'IO.println s!"P {i} {{(← Lean.getEnv).contains `{fs[i][1]}.printed}} '
+                   f'{{(← Lean.getEnv).contains `{fs[i][1]}.printed_iso}}"\n'),
             (None, f'#eval IO.println ("S {i} " ++ " ".intercalate [{sem_calls(fs[i])}])\n'))])
     o += o_k
     rejected |= rejected_k
   texts = {int(m[1]): m[2] for m in re.finditer(r'<<<(\d+)\n(.*?)>>>', o, re.S)}
   sem = {int(m[1]): m[2].split() for m in re.finditer(r'^S (\d+)(.*)$', o, re.M)}
-  proved = {int(m[1]): m[2] == 'true' for m in re.finditer(r'^P (\d+) (true|false)$', o, re.M)}
+  # Whether it is proved, and whether under ISO C.
+  proved = {int(m[1]): (m[2] == 'true', m[3] == 'true')
+            for m in re.finditer(r'^P (\d+) (true|false) (true|false)$', o, re.M)}
   paths = []
   for i, text in texts.items():
     paths.append(os.path.join(out, f'printed{seed}_{i}.c'))
@@ -809,7 +813,8 @@ def main():
     missing += len(unknown)
     print(f'  printed as C, compiled by {" and ".join(printed)}: {len(texts) - wrong} same, {wrong} differ, '
           f'{len(refused)} rejected, {len(lost)} without a result; '
-          f'{sum(proved[i] for i in texts if i in proved)} of {len(texts)} proved by prove_printed, {len(unknown)} without an answer')
+          f'{sum(proved[i][0] for i in texts if i in proved)} of {len(texts)} proved by prove_printed '
+          f'({sum(proved[i][1] for i in texts if i in proved)} under ISO C), {len(unknown)} without an answer')
     printed_kinds = collections.Counter(fs[i][5] for i in texts)
     print('  printed by kind: ' +
           ', '.join(f'{k} {printed_kinds[k]}/{kept[k]}' for k in sorted(kinds)))

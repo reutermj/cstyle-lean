@@ -16,6 +16,12 @@ static variables, every fuel, and whatever its callees do, the program `c_source
 returns what `f`'s Lean definition returns, leaves in each `*p` what it writes there, and leaves the
 static variables as it does. For an implementation, `f`'s Lean definition is `f.impl`.
 
+It first proves the same under ISO C, where a signed overflow is undefined, as `f.printed_iso`, and
+`f.printed` from that (`Fn.run_iso_le`). A function whose proof under ISO C does not go through,
+as for one that overflows on some arguments, is proved with `-fwrapv` only, and reported so.
+`set_option printed.iso false` proves with `-fwrapv` only, without the attempt or the report: for
+a function that relies on `-fwrapv`, whose attempt would cost as much as its proof or more.
+
 The semantics is `CStyle.CSem`, and the proof `csem_prove` (see `CStyle.CSemLaws`), which the
 kernel checks with Lean's standard axioms only. It covers functions without loops, calls, arrays
 and platform calls, on integers and `bool`. A function it cannot prove is reported, `f printed as
@@ -133,7 +139,13 @@ meta def unproved (f : Ident) (why : String) : CommandElabM Unit :=
 meta section
 register_option printed.trace : Bool := {
   defValue := false
-  descr := "`prove_printed` shows the goal its last step, `grind`, would get, instead of proving it"
+  descr := "`prove_printed` shows the goal its last step, `grind`, would get under ISO C (with \
+    `-fwrapv` where `printed.iso` is false), instead of proving it"
+}
+register_option printed.iso : Bool := {
+  defValue := true
+  descr := "`prove_printed` tries the proof under ISO C first, where a signed overflow is undefined; \
+    false proves with `-fwrapv` only, for a function that relies on it, saving the attempt"
 }
 end
 
@@ -151,7 +163,7 @@ meta def traceHead : String := "the goal for grind:\n"
 
 namespace ApiRule
 /-- `prove_printed f`: the theorem `f.printed`, that the C `c_source%` prints for `f` does what `f`
-does (see `CStyle.PrintProof`). -/
+does, and where it can `f.printed_iso`, the same under ISO C (see `CStyle.PrintProof`). -/
 scoped syntax (name := provePrinted) (priority := high) "prove_printed " ident : command
 end ApiRule
 namespace Ext.Api
@@ -242,31 +254,69 @@ open PrintProof Ext.Api in
   let statesNames := globals.vars.map (·.1) ++ globals.arrs.map (·.1) |>.map (fresh ·)
   let calls := mkIdentFrom f (.mkSimple (fresh "calls" statesNames))
   let fuel := mkIdentFrom f (.mkSimple (fresh "fuel" statesNames))
-  let tac ← if printed.trace.get (← getOptions) then
+  let trace := printed.trace.get (← getOptions)
+  let tryIso := printed.iso.get (← getOptions)
+  let tac ← if trace then
       `(tactic| (simp only [$unfold,*]; csem_run; csem_norm; csem_show_goals))
     else `(tactic| (simp only [$unfold,*]; csem_prove))
-  let thm ← `(command|
-    set_option maxRecDepth 100000 in
-    set_option Elab.async false in
-    /-- The C that `c_source%` prints for this function is never undefined, and if it ends it does
-    what the Lean function does. -/
-    public theorem $name ($calls : CStyle.CAst.Calls) ($fuel : Nat) $binders* $otherBinders* :
-        (CStyle.CAst.Fn.run .wrapv $calls $fuel (c_fn% $f) [$args,*] $(← globalsTerm false)).agrees
-          ($res, [$outs,*], $(← globalsTerm true)) := by
-      $tac:tactic)
-  -- A proof that fails leaves no theorem and no error: the function is reported, as tested only.
-  let saved ← get
-  -- Without the goals of every step, which would stay in memory with the file.
-  withEnableInfoTree false (elabCommand thm)
-  let new := (← get).messages.toList.drop saved.messages.toList.length
-  if new.any (·.severity == .error) then
-    set saved
-    -- What `printed.trace` showed, the goal the last step gets, is kept.
-    for m in new do
-      let text ← m.data.toString
-      if text.startsWith traceHead then logInfoAt f text
-    unproved f (if printed.trace.get (← getOptions) then "printed.trace is set"
-      else "the proof did not go through")
+  let isoName := mkIdentFrom f (fName ++ `printed_iso)
+  let statement (d : Ident) : CommandElabM Term := do
+    `((CStyle.CAst.Fn.run $d $calls $fuel (c_fn% $f) [$args,*] $(← globalsTerm false)).agrees
+      ($res, [$outs,*], $(← globalsTerm true)))
+  -- The theorem under ISO C, `f.printed_iso`, or with `-fwrapv`, `f.printed`.
+  let mkTheorem (iso : Bool) (proof : Term) : CommandElabM Syntax := do
+    if iso then
+      `(command|
+        set_option maxRecDepth 100000 in
+        set_option Elab.async false in
+        /-- The C that `c_source%` prints for this function is never undefined under ISO C, and if
+        it ends it does what the Lean function does. -/
+        public theorem $isoName ($calls : CStyle.CAst.Calls) ($fuel : Nat) $binders*
+            $otherBinders* :
+            $(← statement (mkIdent ``CStyle.CAst.Dialect.iso)) := $proof)
+    else
+      `(command|
+        set_option maxRecDepth 100000 in
+        set_option Elab.async false in
+        /-- The C that `c_source%` prints for this function, compiled with `-fwrapv`, is never
+        undefined, and if it ends it does what the Lean function does. -/
+        public theorem $name ($calls : CStyle.CAst.Calls) ($fuel : Nat) $binders*
+            $otherBinders* :
+            $(← statement (mkIdent ``CStyle.CAst.Dialect.wrapv)) := $proof)
+  let byTac ← `(by $tac:tactic)
+  -- Proved under ISO C, it follows for `-fwrapv`: the same run, where ISO C defines it.
+  let argIds := xs ++ (others.map (otherId ·.1)).toArray ++
+    (globals.arrs.map (otherId ·.1)).toArray
+  let fromIso ← `(CStyle.CAst.Res.agrees_of_le (CStyle.CAst.Fn.run_iso_le _ _ _ _ _)
+    ($isoName $calls $fuel $(argIds.map (⟨·.raw⟩))*))
+  -- A proof that fails leaves no theorem and no error: the function is reported, as tested only,
+  -- or as proved with `-fwrapv` only.
+  let attempt (cmd : Syntax) : CommandElabM Bool := do
+    let saved ← get
+    -- Without the goals of every step, which would stay in memory with the file.
+    withEnableInfoTree false (elabCommand cmd)
+    let new := (← get).messages.toList.drop saved.messages.toList.length
+    if new.any (·.severity == .error) then
+      set saved
+      -- What `printed.trace` showed, the goal the last step gets, is kept.
+      for m in new do
+        let text ← m.data.toString
+        if text.startsWith traceHead then logInfoAt f text
+      return false
+    return true
+  if tryIso then
+    if ← attempt (← mkTheorem true byTac) then
+      withEnableInfoTree false (elabCommand (← mkTheorem false fromIso))
+      return
+    if trace then
+      unproved f "printed.trace is set"
+      return
+  if ← attempt (← mkTheorem false byTac) then
+    if tryIso then
+      logInfoAt f m!"`{f.getId}` printed as C is proved with -fwrapv only: the proof under ISO C, \
+        where a signed overflow is undefined, did not go through"
+  else
+    unproved f (if trace then "printed.trace is set" else "the proof did not go through")
 
 end CStyle
 

@@ -1,6 +1,7 @@
 module
 
 public import CStyle.CSem
+public import CStyle.CSemIso
 public import CStyle.Runtime
 
 /-!
@@ -442,11 +443,103 @@ theorem E.arith_ok (h : arithOk t = true) :
     E.arith .wrapv op t x y = .ofOption (op.eval t x y) := by
   simp [E.arith, h]
 
+/-- Under ISO C, an operation is undefined where its result overflows: `Op.overflows`, which the
+lemmas below write on bit vectors. -/
+theorem E.arith_iso (h : arithOk t = true) :
+    E.arith .iso op t x y = if op.overflows t x y then .ub else .ofOption (op.eval t x y) := by
+  simp [E.arith, h]
+
 theorem E.neg_ok (h : arithOk t = true) : E.unary .wrapv false t v = .ok (t.wrap (-v)) := by
   simp [E.unary, h]
 
+theorem E.neg_iso_u (h : arithOk t = true) (hs : t.signed = false) :
+    E.unary .iso false t v = .ok (t.wrap (-v)) := by
+  simp [E.unary, h, hs]
+
+theorem E.neg_iso_s {t : Ty} (h : arithOk t = true) (hb : t.bits = w) (hs : t.signed = true)
+    (x : BitVec w) :
+    E.unary .iso false t x.toInt =
+      if x = BitVec.intMin w then .ub else .ok (t.wrap (-x.toInt)) := by
+  have hw : 0 < w := by subst hb; cases t <;> simp_all [arithOk, Ty.bits]
+  have : x.toInt = -2 ^ (w - 1) ↔ x = BitVec.intMin w := by
+    rw [← BitVec.toInt_inj, BitVec.toInt_intMin_of_pos hw]
+  simp [E.unary, h, hs, Ty.min, hb, this]
+
 theorem E.compl_ok (h : arithOk t = true) : E.unary d true t v = .ok (t.wrap (-v - 1)) := by
   simp [E.unary, h]
+
+/-! What ISO C leaves undefined, on bit vectors: a signed result outside its type. -/
+
+theorem Op.overflows_u (hs : t.signed = false) : Op.overflows op t x y = false := by
+  simp [Op.overflows, hs]
+
+section
+variable {op : Op} {t : Ty}
+
+@[simp] theorem Op.overflows_div : Op.overflows .div t x y = false := by simp [Op.overflows]
+@[simp] theorem Op.overflows_mod : Op.overflows .mod t x y = false := by simp [Op.overflows]
+@[simp] theorem Op.overflows_shr : Op.overflows .shr t x y = false := by simp [Op.overflows]
+@[simp] theorem Op.overflows_and : Op.overflows .and t x y = false := by simp [Op.overflows]
+@[simp] theorem Op.overflows_xor : Op.overflows .xor t x y = false := by simp [Op.overflows]
+@[simp] theorem Op.overflows_or : Op.overflows .or t x y = false := by simp [Op.overflows]
+
+end
+
+section
+variable {t : Ty} {w : Nat} (hb : t.bits = w) (hs : t.signed = true) (x y : BitVec w)
+include hb hs
+
+theorem Op.overflows_add_s : Op.overflows .add t x.toInt y.toInt = x.saddOverflow y := by
+  simp only [Op.overflows, BitVec.saddOverflow, Ty.min, Ty.max, hs, hb]
+  apply Bool.eq_iff_iff.mpr; simp; omega
+
+theorem Op.overflows_sub_s : Op.overflows .sub t x.toInt y.toInt = x.ssubOverflow y := by
+  simp only [Op.overflows, BitVec.ssubOverflow, Ty.min, Ty.max, hs, hb]
+  apply Bool.eq_iff_iff.mpr; simp; omega
+
+theorem Op.overflows_mul_s : Op.overflows .mul t x.toInt y.toInt = x.smulOverflow y := by
+  simp only [Op.overflows, BitVec.smulOverflow, Ty.min, Ty.max, hs, hb]
+  apply Bool.eq_iff_iff.mpr; simp; omega
+
+end
+
+/-- `x << n` of a signed `x` is undefined for a negative `x`, and for a count in range where the
+product is outside the type. Only the upper bound is left: the product of a value that is not
+negative is not negative. -/
+theorem Op.overflows_shl_s {t : Ty} {w m : Nat} (hb : t.bits = w) (hs : t.signed = true)
+    (hm : w < 2 ^ (m - 1)) (x : BitVec w) (y : BitVec m) :
+    Op.overflows .shl t x.toInt y.toInt = (decide (x.toInt < 0) ||
+      !decide (BitVec.ofNat m w ≤ y) && decide (2 ^ (w - 1) ≤ x.toInt * 2 ^ y.toNat)) := by
+  have hc := count_s (w := w) y hm
+  by_cases h : BitVec.ofNat m w ≤ y
+  · have := hc.mpr h
+    simp only [Op.overflows, Ty.min, Ty.max, hs, hb, h]
+    apply Bool.eq_iff_iff.mpr; simp; omega
+  · have : ¬(y.toInt < 0 ∨ (w : Int) ≤ y.toInt) := fun h' => h (hc.mp h')
+    rw [← count_s_toNat y (by omega)]
+    simp only [Op.overflows, Ty.min, Ty.max, hs, hb, h]
+    apply Bool.eq_iff_iff.mpr
+    have h2 : (0 : Int) ≤ 2 ^ y.toInt.toNat := Int.pow_nonneg (by omega)
+    have : (0 : Int) ≤ 2 ^ (w - 1) := Int.pow_nonneg (by omega)
+    by_cases hx : x.toInt < 0
+    · simp [hx]
+    · have : 0 ≤ x.toInt * 2 ^ y.toInt.toNat := Int.mul_nonneg (by omega) h2
+      simp [hx]; omega
+
+theorem Op.overflows_shl_s_u {t : Ty} {w m : Nat} (hb : t.bits = w) (hs : t.signed = true)
+    (hm : w < 2 ^ (m - 1)) (x : BitVec w) (y : BitVec m) :
+    Op.overflows .shl t x.toInt ↑y.toNat = (decide (x.toInt < 0) ||
+      !decide (BitVec.ofNat m w ≤ y) && decide (2 ^ (w - 1) ≤ x.toInt * 2 ^ y.toNat)) := by
+  have hc := count_u (w := w) y hm
+  have h2 : (0 : Int) ≤ 2 ^ y.toNat := Int.pow_nonneg (by omega)
+  have : (0 : Int) ≤ 2 ^ (w - 1) := Int.pow_nonneg (by omega)
+  simp only [Op.overflows, Ty.min, Ty.max, hs, hb, Int.toNat_natCast]
+  apply Bool.eq_iff_iff.mpr
+  by_cases hx : x.toInt < 0
+  · simp [hx]
+  · have : 0 ≤ x.toInt * 2 ^ y.toNat := Int.mul_nonneg (by omega) h2
+    have hc' : y < BitVec.ofNat m w ↔ y.toNat < w := by rw [← BitVec.not_le, ← hc]; omega
+    simp [hx, hc']; omega
 
 /-- A scalar's type passes `E.scalar`, which `decide` checks. -/
 theorem E.scalar_ok (h : t.isAgg = false) : E.scalar t = .ok () := by
@@ -732,6 +825,12 @@ def Res.agrees (r : Res α) (a : α) : Prop := r = .ok a ∨ r = .fuel
 @[simp] theorem Res.agrees_ub : (Res.ub : Res α).agrees a ↔ False := by simp [Res.agrees]
 @[simp] theorem Res.agrees_outside : (Res.outside : Res α).agrees a ↔ False := by simp [Res.agrees]
 @[simp] theorem Res.agrees_fuel : (Res.fuel : Res α).agrees a := by simp [Res.agrees]
+/-- A run that agrees with `a` under ISO C agrees with it with `-fwrapv` (see `Fn.run_iso_le`). -/
+theorem Res.agrees_of_le {r s : Res α} (h : r.le s) (ha : r.agrees a) : s.agrees a := by
+  rcases h with rfl | rfl
+  · simp [Res.agrees] at ha
+  · exact ha
+
 @[simp] theorem Res.agrees_ite (c : Prop) [Decidable c] (r s : Res α) :
     (if c then r else s).agrees a ↔ (c → r.agrees a) ∧ (¬c → s.agrees a) := by
   by_cases c <;> simp_all
@@ -858,6 +957,10 @@ macro_rules
       Res.ite_guard_ok, Res.ite_guard_guard, Res.guard_guard, Res.ite_ub_ok,
       Res.agrees_ite, Res.agrees_ok, Res.agrees_ub, Res.agrees_fuel, Res.agrees_outside,
       E.arith_ok, E.neg_ok, E.compl_ok, Ty.bits, Ty.signed, Ty.min,
+      E.arith_iso, E.neg_iso_u, E.neg_iso_s, Op.overflows_u, Op.overflows_div, Op.overflows_mod,
+      Op.overflows_shr, Op.overflows_and, Op.overflows_xor, Op.overflows_or, Op.overflows_add_s,
+      Op.overflows_sub_s, Op.overflows_mul_s, Op.overflows_shl_s, Op.overflows_shl_s_u,
+      Bool.false_eq_true, Bool.or_eq_true, Bool.and_eq_true,
       wrap_i8, wrap_i16, wrap_i32, wrap_i64, wrap_u8, wrap_u16, wrap_u32, wrap_u64, wrap_bool,
       BitVec.ofInt_add, BitVec.ofInt_mul, BitVec.ofInt_neg, ofInt_sub, BitVec.ofInt_toInt,
       ofInt_natCast_toNat, ofInt_toInt', ofInt_natCast_toNat',
@@ -883,7 +986,7 @@ macro_rules
   | `(tactic| csem_close) => `(tactic| (csem_norm; first
     | done
     -- A bound, so that a goal `grind` cannot close fails rather than taking the machine's memory.
-    | set_option maxHeartbeats 100000 in grind))
+    | set_option maxHeartbeats 100000 in grind [BitVec.toInt_lt, BitVec.le_toInt, BitVec.isLt]))
 
 open CStyle.CAst in
 macro_rules
@@ -922,6 +1025,14 @@ macro_rules
       BitVec.ushiftRight_zero, BitVec.sshiftRight_zero,
       Bool.not_eq_eq_eq_not, Bool.not_false, Bool.not_true, decide_eq_false_iff_not,
       decide_eq_true_eq, Bool.not_eq_true, Bool.not_eq_false, decide_not, Bool.not_not, ne_eq,
-      and_false, false_and, or_false, false_or]))
+      and_false, false_and, or_false, false_or]
+    -- What ISO C leaves undefined, as bounds on the operands' values, which `grind` compares
+    -- with the bounds of their types, and which constants decide.
+    try simp (disch := decide) only [BitVec.saddOverflow, BitVec.ssubOverflow, BitVec.smulOverflow,
+      BitVec.toInt_signExtend_of_le, toInt_setWidth_lt, BitVec.reduceToInt, BitVec.reduceAdd,
+      BitVec.reduceSub, BitVec.reduceMul, BitVec.reduceNeg, Bool.or_eq_true, Bool.and_eq_true,
+      decide_eq_true_eq, Int.reduceAdd, Int.reduceSub, Int.reduceMul, Int.reduceNeg, Int.reducePow,
+      Int.reduceLT, Int.reduceLE, Nat.reduceSub, Nat.reducePow, ge_iff_le, or_false, false_or,
+      and_false, false_and, or_self]))
 
 end

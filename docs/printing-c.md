@@ -291,7 +291,8 @@ one, and tested for all; the printing and the compiler are trusted.
 
 The small program has a semantics, `CStyle/CSem.lean`: what C does with it, where anything C leaves
 undefined is `.ub`, in one of two dialects: ISO C's (`.iso`), where a signed result outside its
-type is undefined, and that of C compiled with `-fwrapv` (`.wrapv`), where it wraps. It covers
+type is undefined, and that of C compiled with `-fwrapv` (`.wrapv`), where it wraps. A run ISO C
+defines does the same with `-fwrapv` (`Fn.run_iso_le` in `CStyle/CSemIso.lean`). It covers
 integers, `bool`, handles and fixed arrays of them; a program reaching a struct, a union, a bit
 field, a string or an array parameter, a struct used whole included, runs to `.outside`, and the
 tests below compare those by the C alone. It runs, and `c_ast%` gives the program `c_source%`
@@ -305,7 +306,8 @@ prints as a Lean value, so it can be run on any arguments:
 `prove_printed f` states and proves `f.printed`: for every value of its parameters and of the
 static variables, the program `c_source%` prints for `f` (`c_fn% f`) never does anything C leaves
 undefined with `-fwrapv`, and returns what the implementation returns, writes what it writes
-through its pointers and leaves the static variables as it does:
+through its pointers and leaves the static variables as it does. Where it can, it proves that under
+ISO C first, as `f.printed_iso`, and `f.printed` from that:
 
 ```lean
 public import CStyle.PrintProof   -- not part of `CStyle`, which every C-style file loads
@@ -325,6 +327,18 @@ prove gets no theorem and is reported, never an error:
 `order` printed as C is not proved, tested only: it calls a function or uses an array
 ```
 
+Under ISO C, each signed `+`, `-`, `*`, unary `-` and `<<` must not overflow, which the proof shows
+from the bounds of the operands' types and the conditions the operation is under. One it cannot
+show, often because the function does overflow on some arguments, leaves `f.printed` alone, also
+reported:
+
+```
+`inc` printed as C is proved with -fwrapv only: the proof under ISO C, where a signed overflow is undefined, did not go through
+```
+
+An attempt that does not go through can cost more than the proof with `-fwrapv`: for a function
+that relies on `-fwrapv`, `set_option printed.iso false in prove_printed f` proves with it only.
+
 The tests below cover it, as they cover every function. `CStyleTest/PrintedProofs.lean` has
 examples; of the loop-free functions on integers and `bool` that `fuzz.py --printed` generates and
 the printer accepts, it proves nearly all. One that uses a struct, a union, a bit field, a string
@@ -340,7 +354,7 @@ convert there, so a translation that declared a wrong type or left out a convers
 proof.
 
 `set_option printed.trace true in prove_printed f` shows, instead of proving, the goal left for
-the last step (`grind`), to see what a proof that does not go through is missing.
+the last step (`grind`) under ISO C, to see what a proof that does not go through is missing.
 
 The tests, which cover every function:
 

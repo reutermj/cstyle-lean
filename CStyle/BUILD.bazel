@@ -318,6 +318,7 @@ lean_module(
         ":CSem",
         ":Runtime",
         "@rules_lean//lean/stdlib:Init",
+        ":CSemIso",
     ],
     visibility = ["//:__subpackages__"],
 )
