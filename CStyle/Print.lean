@@ -97,8 +97,28 @@ meta structure PrintState where
   /-- The element types of the arrays `E.strnlen` reads, whose functions the file defines. -/
   strnlens : Array Ty := #[]
 
-/-- The values a variable is known to have, by its C name: between the two. -/
-meta abbrev Facts := Std.HashMap String (Int × Int)
+/-- What is known of a function's variables, by their C names. -/
+meta structure Facts where
+  /-- The values a variable is known to have: between the two. -/
+  ranges : Std.HashMap String (Int × Int) := {}
+  /-- The pairs `(x, y)` of variables where `x < y`: an index below an array parameter's length,
+  which no interval shows. -/
+  below : Std.HashSet (String × String) := {}
+  deriving Inhabited
+
+meta def Facts.getD (f : Facts) (x : String) (r : Int × Int) : Int × Int := f.ranges.getD x r
+
+/-- `f` where `x` is known to be in `r`. -/
+meta def Facts.insert (f : Facts) (x : String) (r : Int × Int) : Facts :=
+  { f with ranges := f.ranges.insert x r }
+
+/-- `f` without what it knows of `x`, for a write to it. -/
+meta def Facts.erase (f : Facts) (x : String) : Facts :=
+  { ranges := f.ranges.erase x, below := f.below.filter fun (a, b) => a != x && b != x }
+
+/-- `f` without what it knows of the variables not kept. -/
+meta def Facts.filter (f : Facts) (keep : String → Bool) : Facts :=
+  { ranges := f.ranges.filter fun x _ => keep x, below := f.below.filter fun (a, b) => keep a && keep b }
 
 meta structure FnState where
   src : CSource
@@ -112,6 +132,11 @@ meta structure FnState where
   /-- The steps of the `for` whose body this is, with the variables and facts of its line, where
   they are made at the end of the body and before each `continue` instead of in the line. -/
   steps : Option (Array Syntax × Std.HashMap Name Var × Facts) := none
+  /-- The facts where the innermost loop goes back to its top: at the end of its body and at each
+  `continue`, before a `for`'s steps. -/
+  edges : Array Facts := #[]
+  /-- The facts at each `break` of the innermost loop. -/
+  breaks : Array Facts := #[]
 
 meta abbrev PrintM := StateRefT PrintState TermElabM
 meta abbrev FnM := StateRefT FnState PrintM
@@ -339,6 +364,15 @@ meta partial def factVar? : E → Option (Ty × String)
   | .cast t s a => if t.holds s then factVar? a else none
   | _ => none
 
+/-- A variable whose value is at least `e`'s: `e` itself, or the bound of `strnlen` or of
+`b < n ? b : n`. -/
+meta partial def boundVar? (e : E) : Option String :=
+  match factVar? e, e with
+  | some (_, x), _ => some x
+  | none, .strnlen _ _ n => boundVar? n
+  | none, .cond _ (.cmp .lt _ b n) b' n' => if b == b' && n == n' then boundVar? n else none
+  | none, _ => none
+
 /-- `facts` where `c` is true, or false for `holds := false`. -/
 meta partial def assume (facts : Facts) (c : E) (holds : Bool) : Facts :=
   match c with
@@ -358,10 +392,14 @@ meta partial def assume (facts : Facts) (c : E) (holds : Bool) : Facts :=
     let below (facts : Facts) (a b : E) (ra rb : Int × Int) (k : Int) :=
       refine (refine facts a fun (l, h) => (l, min h (rb.2 - k))) b
         fun (l, h) => (max l (ra.1 + k), h)
+    let less (facts : Facts) (a b : E) : Facts :=
+      match factVar? a, boundVar? b with
+      | some (_, x), some y => if x == y then facts else { facts with below := facts.below.insert (x, y) }
+      | _, _ => facts
     match op with
-    | .lt => below facts a b ra rb 1
+    | .lt => less (below facts a b ra rb 1) a b
     | .le => below facts a b ra rb 0
-    | .gt => below facts b a rb ra 1
+    | .gt => less (below facts b a rb ra 1) b a
     | .ge => below facts b a rb ra 0
     | .eq => refine (refine facts a fun (l, h) => (max l rb.1, min h rb.2)) b
         fun (l, h) => (max l ra.1, min h ra.2)
@@ -372,11 +410,12 @@ meta partial def assume (facts : Facts) (c : E) (holds : Bool) : Facts :=
       drop (drop facts a rb) b ra
   | _ => facts
 
-meta def joinFacts (a b : Facts) : Facts :=
-  a.fold (init := {}) fun out x (l, h) =>
-    match b[x]? with
+meta def joinFacts (a b : Facts) : Facts where
+  ranges := a.ranges.fold (init := {}) fun out x (l, h) =>
+    match b.ranges[x]? with
     | some (l', h') => out.insert x (min l l', max h h')
     | none => out
+  below := a.below.filter b.below.contains
 
 /-- Whether `facts` show that the condition `c` is true, or false for `holds := false`, by the
 intervals of its operands. -/
@@ -529,8 +568,7 @@ meta def forget (xs : List String) : FnM Unit :=
 /-- Forgets what is known of everything a call may write besides its arguments. -/
 meta def forgetShared : FnM Unit := do
   let statics ← staticNames
-  let keep (x : String) (_ : Int × Int) : Bool := !statics.contains x && !x.startsWith "*"
-  modify fun s => { s with facts := s.facts.filter keep }
+  modify fun s => { s with facts := s.facts.filter fun x => !statics.contains x && !x.startsWith "*" }
 
 meta def declareName (s : Syntax) (x : String) : FnM String := do
   if reservedWords.contains x then refuse s s!"`{x}` is a word of C or its headers: rename it"
@@ -583,11 +621,14 @@ meta def innerScope (x : FnM α) : FnM α := do
   modify fun s => { s with vars := st.vars, visible := st.visible }
   return r
 
+/-- Records the facts here as where the innermost loop goes back to its top. -/
+meta def backEdge : FnM Unit := modify fun s => { s with edges := s.edges.push s.facts }
+
 meta def learn (x : String) (t : Ty) (e? : Option E) : FnM Unit :=
   modify fun s => { s with facts := match e? with
     | some e =>
       let r := rangeOf s.facts e
-      if r == tyRange t then s.facts.erase x else s.facts.insert x r
+      if r == tyRange t then s.facts.erase x else (s.facts.erase x).insert x r
     | none => s.facts.erase x }
 
 /-- The compound operator of the assignment `s`, if it is one. -/
@@ -602,12 +643,68 @@ meta def opOf? : String → Option CAst.Op
   | "<<" => some .shl | ">>" => some .shr | "&" => some .and | "^" => some .xor | "|" => some .or
   | _ => none
 
-/-- What is known at the top of every iteration of a loop: nothing of what it writes. -/
-meta def enterLoop (parts : Array Syntax) : FnM Unit := do
+/-- The ranges a loop's top is translated assuming the variables it writes keep, by C name, with
+each one's type. -/
+meta abbrev Kept := Std.HashMap String (Ty × Int × Int)
+
+/-- What is known at the top of every iteration of a loop: of what it writes, only what `kept`
+says. -/
+meta def enterLoop (parts : Array Syntax) (kept : Kept) : FnM Unit := do
   let xs := parts.flatMap assignedVars
   let vars ← xs.filterMapM lookup?
   forget (vars.toList.flatMap fun v => [v.c, "*" ++ v.c])
   if parts.any (containsKind ``eCall []) then forgetShared
+  modify fun s => { s with facts := kept.fold (fun f x (_, r) => f.insert x r) s.facts }
+
+/-- The ranges known before a loop of the variables `parts` of it write. -/
+meta def keptAtEntry (parts : Array Syntax) (except : Array Syntax) : FnM Kept := do
+  let facts := (← get).facts
+  let skip := except.flatMap assignedVars
+  let vars ← (parts.flatMap assignedVars |>.filter (!skip.contains ·)).filterMapM lookup?
+  return vars.foldl (init := {}) fun k v =>
+    [v.c, "*" ++ v.c].foldl (init := k) fun k x =>
+      match facts.ranges[x]? with
+      | some r => k.insert x (v.t, r)
+      | none => k
+
+/-- `kept`, each range widened to its type's bound on each side some fact of `edges` goes past. -/
+meta def widen (kept : Kept) (edges : Array Facts) : Kept :=
+  kept.fold (init := {}) fun out x (t, l, h) =>
+    let rs := edges.map (·.getD x (tyRange t))
+    let l := if rs.any (·.1 < l) then t.min else l
+    let h := if rs.any (·.2 > h) then t.max else h
+    if (l, h) == tyRange t then out else out.insert x (t, l, h)
+
+/-- `facts` after `s`, a `for`'s step, if it is one whose effect on them is known. -/
+meta partial def stepFacts (facts : Facts) : S → Option Facts
+  | .skip | .store .. | .set .. => some facts
+  | .assign x e | .decl _ _ x e => some ((facts.erase x).insert x (rangeOf facts e))
+  | .seq a b => do stepFacts (← stepFacts facts a) b
+  | .ite c a b => do
+    return joinFacts (← stepFacts (assume facts c true) a) (← stepFacts (assume facts c false) b)
+  | _ => none
+
+/-- Translates a loop with `x`, which is given what the loop's top keeps (see `enterLoop`) and
+gives the facts where the loop goes back to its top, after a `for`'s steps. A variable the loop
+writes keeps the range it has before the loop, on each side no such fact goes past: `x` is
+translated again from the state before it, keeping less, until none does. What is known after the
+loop is what its top keeps joined with what each `break` knows. -/
+meta partial def loopWith (parts : Array Syntax) (x : Kept → FnM (α × Array Facts))
+    (except : Array Syntax := #[]) : FnM α := do
+  let st ← get
+  let ps ← getThe PrintState
+  let rec go (kept : Kept) : FnM α := do
+    set st
+    modifyThe PrintState fun _ => ps
+    modify fun s => { s with edges := #[], breaks := #[] }
+    let (r, edges) ← x kept
+    let wider := widen kept edges
+    unless wider.size == kept.size && kept.fold (fun ok y r => ok && wider[y]? == some r) true do
+      return ← go wider
+    modify fun s => { s with
+      facts := s.breaks.foldl joinFacts s.facts, edges := st.edges, breaks := st.breaks }
+    return r
+  go (← keptAtEntry parts except)
 
 /-- Whether `s` writes nothing but its function's own variables, and makes no call that does. -/
 meta partial def pureS (statics : Std.HashSet String) (s : S) : Bool :=
@@ -822,7 +919,8 @@ meta partial def transCondE (s : Syntax) : FnM E := do
 /-- The index `i` into an array of `n`, in a type that holds it, and the test it needs, if any. -/
 meta partial def transIndex (s : Syntax) (n : CAst.Len) : FnM (E × Option E) := do
   let i := promote (← transE s)
-  let (l, h) := rangeOf (← get).facts i.e
+  let facts := (← get).facts
+  let (l, h) := rangeOf facts i.e
   -- A negative index is 0 in the core.
   let (i, l) : Typed × Int := if l ≥ 0 then (i, l) else
     (⟨.cond i.t (.cmp .lt i.t i.e (.lit i.t 0)) (.lit i.t 0) i.e, i.t⟩, 0)
@@ -832,7 +930,10 @@ meta partial def transIndex (s : Syntax) (n : CAst.Len) : FnM (E × Option E) :=
     return (i.e, some (.cmp .lt i.t i.e (.lit i.t n)))
   -- An array parameter's length is known only when the function runs. The index is not negative
   -- here, so it converts to `uint64_t` with its value, as `size_t` does on any target.
-  | .var len => return (i.e, some (.cmp .lt .u64 (conv i .u64) (conv ⟨.var .size len, .size⟩ .u64)))
+  | .var len =>
+    if l ≥ 0 && (factVar? i.e).any fun (_, x) => facts.below.contains (x, len) then
+      return (i.e, none)
+    return (i.e, some (.cmp .lt .u64 (conv i .u64) (conv ⟨.var .size len, .size⟩ .u64)))
 
 /-- The object `s` names: a variable, a member, an element or `*p`. -/
 meta partial def transPlace (s : Syntax) : FnM PlaceT := do
@@ -1464,8 +1565,12 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
       return pre
     let (pre, _) ← hoisting (transE e)
     return pre
-  | ``sBreak => return #[.brk]
-  | ``sContinue => return (← stepsHere).push .cont
+  | ``sBreak =>
+    modify fun st => { st with breaks := st.breaks.push st.facts }
+    return #[.brk]
+  | ``sContinue =>
+    backEdge
+    return (← stepsHere).push .cont
   | ``sReturn =>
     match optional? s[1], (← get).ret with
     | none, _ => return #[.ret none]
@@ -1491,23 +1596,28 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
     modify fun st => { st with
       facts := if a.exits then fb else if b.exits then fa else joinFacts fa fb }
     return pre.push (.ite c a b)
-  | ``sWhile =>
-    enterLoop #[s[2], s[4]]
+  | ``sWhile => loopWith #[s[2], s[4]] fun kept => do
+    enterLoop #[s[2], s[4]] kept
     let top := (← get).facts
     let (pre, c) ← hoisting (transCondE s[2])
     checkOrder s[2] pre [c]
     modify fun st => { st with facts := assume st.facts c true }
     let body ← withSteps none (transBlock s[4])
+    unless body.exits do backEdge
+    let edges := (← get).edges
     modify fun st => { st with facts := top }
-    if pre.isEmpty then return #[.while c body]
+    if pre.isEmpty then return (#[.while c body], edges)
     -- The calls in the condition are made at the top of each iteration.
-    return #[.while (.lit .bool 1) (seqOf (pre ++ #[.ite (.not c) .brk .skip, body]))]
-  | ``sDoWhile =>
-    enterLoop #[s[1], s[4]]
+    return (#[.while (.lit .bool 1) (seqOf (pre ++ #[.ite (.not c) .brk .skip, body]))], edges)
+  -- What the condition writes is not kept: it is translated with what the top knows.
+  | ``sDoWhile => (loopWith #[s[1], s[4]] (except := #[s[4]])) fun kept => do
+    enterLoop #[s[1], s[4]] kept
     let top := (← get).facts
     let outer := (← get).vars
     let visible := (← get).visible
     let body ← withSteps none (seqOf <$> transStmtM s[1])
+    unless body.exits do backEdge
+    let edges := (← get).edges
     modify fun st => { st with facts := top, vars := outer }
     -- The calls in the condition are made each time it is checked: after the body, where they
     -- may not reuse a name of the body's, or, as `continue` jumps to the check, at the top of each
@@ -1522,7 +1632,7 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
           [.assign first (.lit .bool 0)] (.seq (.ite (.not (.var .bool first)) check .skip) body))
       else pure (.while (.lit .bool 1) (.seq body check))
     modify fun st => { st with visible }
-    return #[loop]
+    return (#[loop], edges)
   | ``sFor => innerScope do
     let mut out := #[]
     let mut init := S.skip
@@ -1534,46 +1644,49 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
       if ss.size == 1 && (ss[0]! matches .decl .. | .assign ..) then init := ss[0]!
       else out := ss
     let steps := s[6].getSepArgs
-    let start := (← get).facts
-    enterLoop (#[s[4], s[8]] ++ steps)
-    if let some (v, lit) := forLowerBound? (optional? s[2]) (optional? s[4]) steps s[8] then
-      if let some v ← lookup? v.getId then
-        let (_, h) := tyRange v.t
-        let lo : Int := lit.isNatLit?.getD 0
-        modify fun st => { st with facts := st.facts.insert v.c (lo, h) }
-    let _ := start
-    let top := (← get).facts
-    -- Steps that are each one assignment C can make go in the `for`'s line. Others, a call that
-    -- writes something or an element whose index may be out of bounds, go at the end of the body
-    -- and before each of its `continue`s, as the core makes them (see `stepsHere`).
-    let before ← get
-    let stepS ← steps.mapM transAssignS
-    let simple := stepS.all fun
-      | #[.assign ..] | #[.store ..] | #[.set ..] => true
-      | _ => false
-    unless simple do set before
-    modify fun st => { st with facts := top }
-    let (pre, c) ← match optional? s[4] with
-      | some c => do
-        let (pre, e) ← hoisting (transCondE c)
-        checkOrder c pre [e]
-        pure (pre, e)
-      | none => pure (#[], .lit .bool 1)
-    modify fun st => { st with facts := assume st.facts c true }
-    -- The calls in the condition are made at the top of each iteration, after the steps.
-    let (test, checked) : E × (S → S) := if pre.isEmpty then (c, id)
-      else (.lit .bool 1, .seq (seqOf (pre.push (.ite (.not c) .brk .skip))))
-    if simple then
-      let body ← withSteps none (transBlock s[8])
+    let parts := #[s[4], s[8]] ++ steps
+    let (decls, first) := (out, init)
+    decls.append <$> loopWith parts fun kept => do
+      enterLoop parts kept
+      let top := (← get).facts
+      -- Steps that are each one assignment C can make go in the `for`'s line. Others, a call that
+      -- writes something or an element whose index may be out of bounds, go at the end of the body
+      -- and before each of its `continue`s, as the core makes them (see `stepsHere`).
+      let before ← get
+      let stepS ← steps.mapM transAssignS
+      let simple := stepS.all fun
+        | #[.assign ..] | #[.store ..] | #[.set ..] => true
+        | _ => false
+      unless simple do set before
       modify fun st => { st with facts := top }
-      return out.push (.for init test (stepS.toList.map (·[0]!)) (checked body))
-    let lowered := some (steps, (← get).vars, top)
-    let body ← innerScope <| withSteps lowered do
-      let body := seqOf (← transStmtM s[8])
-      if body.exits then return body
-      return seqOf (#[body] ++ (← stepsHere))
-    modify fun st => { st with facts := top }
-    return out.push (.for init test [] (checked body))
+      let (pre, c) ← match optional? s[4] with
+        | some c => do
+          let (pre, e) ← hoisting (transCondE c)
+          checkOrder c pre [e]
+          pure (pre, e)
+        | none => pure (#[], .lit .bool 1)
+      modify fun st => { st with facts := assume st.facts c true }
+      -- The calls in the condition are made at the top of each iteration, after the steps.
+      let (test, checked) : E × (S → S) := if pre.isEmpty then (c, id)
+        else (.lit .bool 1, .seq (seqOf (pre.push (.ite (.not c) .brk .skip))))
+      -- The steps are translated with what the top knows, and made where the loop goes back to it.
+      let after (edges : Array Facts) : Array Facts := edges ++ edges.map fun f =>
+        (stepS.foldlM (fun f (ss : Array S) => ss.foldlM stepFacts f) f).getD {}
+      if simple then
+        let body ← withSteps none (transBlock s[8])
+        unless body.exits do backEdge
+        let edges := after (← get).edges
+        modify fun st => { st with facts := top }
+        return (#[.for first test (stepS.toList.map (·[0]!)) (checked body)], edges)
+      let lowered := some (steps, (← get).vars, top)
+      let body ← innerScope <| withSteps lowered do
+        let body := seqOf (← transStmtM s[8])
+        if body.exits then return body
+        backEdge
+        return seqOf (#[body] ++ (← stepsHere))
+      let edges := after (← get).edges
+      modify fun st => { st with facts := top }
+      return (#[.for first test [] (checked body)], edges)
   | ``sSwitch => transSwitchS s
   | _ => refuse s "this statement is not supported"
 

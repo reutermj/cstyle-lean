@@ -63,8 +63,11 @@ The core defines what C leaves undefined, so the printed C says it:
 | A `for`'s steps are made after each iteration, also one ended by `continue` | Steps calling a function, or writing an element that may be out of bounds, at the end of the body and before each `continue` |
 
 A test that cannot fail is left out: the printer follows constants, masks, remainders, loop bounds
-and the conditions of `if` and `while`. Where one is left that you know is not needed, usually a
-bound kept in another variable, test the index against the array's length once, and return early.
+and the conditions of `if` and `while`. In a loop, a variable the loop writes keeps the bound it has
+before the loop on each side it never passes where the loop goes back to its top, as a counter that
+only moves down keeps its upper bound. An index below `strlen(a)` or `strnlen(a, n)` is below the
+length of an array parameter `a`. Where a test is left that you know is not needed, usually a bound
+kept in another variable, test the index against the array's length once, and return early.
 
 Signed overflow wraps, which needs `-fwrapv`. The kernel's `-fno-strict-overflow` implies it, and
 the `cc_library` of `cstyle_api` passes it.
