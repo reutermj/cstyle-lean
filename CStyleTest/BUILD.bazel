@@ -41,6 +41,7 @@ build_test(
     name = "basics_test",
     targets = [
         ":Basics",
+        ":CSemCerberus",
         ":Check",
         ":Conformance",
         ":Everyday",
@@ -1139,6 +1140,21 @@ lean_module(
     src = "PrintedChecks.lean",
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyleTest.PrintedChecks",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "CSemCerberus",
+    src = "CSemCerberus.lean",
+    meta_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    module = "CStyleTest.CSemCerberus",
     public_deps = [
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",

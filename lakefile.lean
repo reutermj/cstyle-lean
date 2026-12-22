@@ -38,6 +38,7 @@ lean_lib CStyleTest where
     `CStyleTest.Claim.Impl,
     `CStyleTest.Claim.Refinement,
     `CStyleTest.Conformance,
+    `CStyleTest.CSemCerberus,
     `CStyleTest.Counters,
     `CStyleTest.Counters.A,
     `CStyleTest.Counters.B,
