@@ -6,38 +6,38 @@ public import CStyle.PrintProof
 /-!
 The checked operations of `CStyle/Checked.lean` printed as C. Each is proved free of undefined
 behaviour under ISO C, so without `-fwrapv`, and to compute its Lean definition
-(`prove_printed`, which reports a function whose proof under ISO C does not go through: there is
-no report here). `main` prints a C program that calls the printed functions on the edge cases,
+(`prove_printed`, which reports a function whose proof under ISO C does not go through: each is
+under `#guard_msgs`, so a report fails the build). `main` writes a C program that calls the printed functions on the edge cases,
 the least value, -1, 0, the widths as shift counts, and compares each result with the core's
 operator: the Bazel test `checked_c_test` builds it without `-fwrapv`, with UBSan trapping.
 -/
 
 open CStyle.Ext.Api
 
-prove_printed div_or_zero_u32
-prove_printed div_or_zero_u64
-prove_printed div_or_zero_i32
-prove_printed div_or_zero_i64
-prove_printed rem_or_dividend_u32
-prove_printed rem_or_dividend_u64
-prove_printed rem_or_dividend_i32
-prove_printed rem_or_dividend_i64
-prove_printed shl_mod_u32
-prove_printed shl_mod_u64
-prove_printed shr_mod_u32
-prove_printed shr_mod_u64
-prove_printed shr_mod_i32
-prove_printed shr_mod_i64
-prove_printed wrap_add_i32
-prove_printed wrap_sub_i32
-prove_printed wrap_mul_i32
-prove_printed wrap_neg_i32
-prove_printed wrap_shl_i32
-prove_printed wrap_add_i64
-prove_printed wrap_sub_i64
-prove_printed wrap_mul_i64
-prove_printed wrap_neg_i64
-prove_printed wrap_shl_i64
+#guard_msgs in prove_printed div_or_zero_u32
+#guard_msgs in prove_printed div_or_zero_u64
+#guard_msgs in prove_printed div_or_zero_i32
+#guard_msgs in prove_printed div_or_zero_i64
+#guard_msgs in prove_printed rem_or_dividend_u32
+#guard_msgs in prove_printed rem_or_dividend_u64
+#guard_msgs in prove_printed rem_or_dividend_i32
+#guard_msgs in prove_printed rem_or_dividend_i64
+#guard_msgs in prove_printed shl_mod_u32
+#guard_msgs in prove_printed shl_mod_u64
+#guard_msgs in prove_printed shr_mod_u32
+#guard_msgs in prove_printed shr_mod_u64
+#guard_msgs in prove_printed shr_mod_i32
+#guard_msgs in prove_printed shr_mod_i64
+#guard_msgs in prove_printed wrap_add_i32
+#guard_msgs in prove_printed wrap_sub_i32
+#guard_msgs in prove_printed wrap_mul_i32
+#guard_msgs in prove_printed wrap_neg_i32
+#guard_msgs in prove_printed wrap_shl_i32
+#guard_msgs in prove_printed wrap_add_i64
+#guard_msgs in prove_printed wrap_sub_i64
+#guard_msgs in prove_printed wrap_mul_i64
+#guard_msgs in prove_printed wrap_neg_i64
+#guard_msgs in prove_printed wrap_shl_i64
 
 /-- The printed functions, as `c_source%` prints them: each body as written, with no test added. -/
 def printed : String := c_source% [div_or_zero_u32, div_or_zero_u64, div_or_zero_i32,
@@ -304,4 +304,7 @@ def program : String :=
     "int main(void)\n{\n  int failures = 0, cases = 0;\n" ++ String.join (parts.map (·.2)) ++
     "  printf(\"%d of %d cases differ\\n\", failures, cases);\n  return failures != 0;\n}\n"
 
-public def main : IO Unit := IO.print program
+/-- Writes the C program of `checked_c_test` to the path it is given. -/
+public def main : List String → IO UInt32
+  | [out] => do IO.FS.writeFile out program; return 0
+  | _ => do IO.eprintln "usage: checked_c_gen <file.c>"; return 1

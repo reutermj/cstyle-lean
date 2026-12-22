@@ -2,7 +2,7 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_lean//lean:defs.bzl", "lean_binary", "lean_module", "lean_test")
-load("//:defs.bzl", "cstyle_api", "cstyle_c_api", "cstyle_c_impl", "cstyle_c_source", "cstyle_c_structs")
+load("//:defs.bzl", "cstyle_api", "cstyle_c_api", "cstyle_c_impl", "cstyle_c_source", "cstyle_c_structs", "cstyle_program_output")
 
 lean_module(
     name = "Basics",
@@ -1181,11 +1181,10 @@ lean_binary(
     main = ":Checked",
 )
 
-genrule(
+cstyle_program_output(
     name = "checked_c_src",
-    outs = ["checked_c_test.c"],
-    cmd = "$(execpath :checked_c_gen) > $@",
-    tools = [":checked_c_gen"],
+    out = "checked_c_test.c",
+    tool = ":checked_c_gen",
 )
 
 # The checked operations as printed, against the core's operators on the edge cases: built without

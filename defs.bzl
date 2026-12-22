@@ -617,6 +617,26 @@ test comparing the two.""",
     },
 )
 
+def _cstyle_program_output_impl(ctx):
+    ctx.actions.run(
+        executable = ctx.executable.tool,
+        arguments = [ctx.outputs.out.path],
+        outputs = [ctx.outputs.out],
+        mnemonic = "CStyleWrite",
+        progress_message = "Generating %{output}",
+    )
+    return [DefaultInfo(files = depset([ctx.outputs.out]))]
+
+cstyle_program_output = rule(
+    implementation = _cstyle_program_output_impl,
+    doc = """The file `out` that the program `tool` writes, given its path as its one argument: such
+as a C test that a Lean program prints.""",
+    attrs = {
+        "out": attr.output(mandatory = True),
+        "tool": attr.label(executable = True, cfg = "exec", mandatory = True),
+    },
+)
+
 def cstyle_api(name, spec, srcs = None, deps = [], visibility = None, **kwargs):
     """An API (docs/writing-an-api.md): its C library, and the checks that let a reviewer skip its
     proofs.
