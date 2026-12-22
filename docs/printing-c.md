@@ -178,10 +178,12 @@ nh_status nh_claim_core(nh_device *device, nh_core **out)
 A conjunct about an element, `num_cores[0] <= 4`, is not one the printer's intervals hold, and is
 left out. The refinements are found where `c_source%` runs: in a module that does not import them,
 or before they are proved, the printer assumes nothing. Nor does it for an implementation that a
-function of its module calls, which may call it where the invariant does not hold. `c_source_info%`
-lists what each function assumes as its `holds`, and `prove_printed`, which states its theorem for
-every value of the static variables, does not prove a function that assumes it. The differential
-test makes its calls from the initial state, so the invariant holds at each.
+function of its module calls, which may call it where the invariant does not hold, nor for any of
+a module's implementations when the file exports another of its functions, as `c_source% [f, g]`
+exports the functions it names: C may call that one, and it keeps nothing. `c_source_info%` lists
+what each function assumes as its `holds`, and `prove_printed`, which states its theorem for every
+value of the static variables, does not prove a function that assumes it. The differential test
+makes its calls from the initial state, so the invariant holds at each.
 [CStyleTest/PrintedInvariant.lean](../CStyleTest/PrintedInvariant.lean) shows each case.
 
 ## Targets

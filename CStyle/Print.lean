@@ -136,6 +136,8 @@ meta structure PrintState where
   strnlens : Array Ty := #[]
   /-- The tests and values the printer adds where the core defines what C does not. -/
   guards : Array Guard := #[]
+  /-- The functions the file exports, which C calls: those `printFns` is given. -/
+  exported : Array CSource := #[]
   /-- What holds where each implementation of a module begins, by module (`invariantOf`). -/
   invariants : Std.HashMap Name (Array E) := {}
 
@@ -1849,17 +1851,20 @@ meta partial def transSwitchS (s : Syntax) : FnM (Array S) := do
 that read only `m`'s scalar static variables and constants. The invariant is one that `refines
 initially` proves of the static variables' initial values and the refinement of each
 implementation of `m` proves kept, here or in a module imported: then it holds before each call
-C makes, for nothing but those implementations writes the static variables. None otherwise. -/
+C makes, for nothing but those implementations writes the static variables. None otherwise, and
+none where the file exports a function of `m` that is not one of them, as `c_source% [f]` does:
+C may call it, and it keeps nothing. -/
 meta partial def invariantOf (m : Name) : PrintM (Array E) := do
   if let some es := (← get).invariants[m]? then return es
   let env ← getEnv
   let decls := sourcesOfModule env m
   let exports := decls.filter (·.kind == "implements")
   let proved := (refinementsProved env).filter (·.mod == m)
+  let others := (← get).exported.any fun e => e.mod == m && !exports.any (·.name == e.name)
   let kept (inv : Name) := exports.all fun e =>
     proved.any fun r => !r.initially && r.fn == e.name && r.inv == some inv
   let inv? := proved.findSome? fun r =>
-    if r.initially then r.inv.filter fun inv => !exports.isEmpty && kept inv else none
+    if r.initially then r.inv.filter fun inv => !exports.isEmpty && !others && kept inv else none
   -- `bool inv(void) { return c; }`.
   let c? : Option (CSource × Syntax) := do
     let src ← decls.find? fun (e : CSource) => e.kind == "function" && some e.name == inv?
@@ -2233,7 +2238,7 @@ meta def implementationsIn (ms : Array Syntax) : TermElabM (Array CSource) :=
 /-- Translates `srcs`, and what they call, as functions of the modules `mods`: what they read of
 the modules' static variables. -/
 meta def printFns (mods : Array Name) (srcs : Array CSource) : PrintM Unit := do
-  modify ({ · with mods })
+  modify ({ · with mods, exported := srcs })
   addStatics
   for src in srcs do
     unless (← get).callees.contains (src.mod, src.name) do discard <| transFn src

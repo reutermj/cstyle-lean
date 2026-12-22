@@ -168,3 +168,19 @@ info: `pc_step` printed as C is not proved, tested only: it assumes the invarian
 -/
 #guard_msgs in
 prove_printed pc_step
+
+/-! `c_source% [f]` exports the functions it names, which C then calls. One that is not an
+implementation keeps nothing, so with it the file assumes nothing of the module's invariant. -/
+
+void pc_break(void) {
+  n = 10;
+}
+
+/--
+error: cannot print `pc_step` as C: `hits [ n ]`: needs `n < 4u`, which the printer cannot show: test it first
+-/
+#guard_msgs in
+example := c_source% [pc_step, pc_break]
+
+-- The module's implementations alone keep it.
+example := c_source% [pc_step, pc_read]
