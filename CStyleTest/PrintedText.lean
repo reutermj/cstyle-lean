@@ -943,6 +943,19 @@ info: {"entries":[{"name":"owner_share","printed":true}],"externs":[],"functions
 #guard_msgs in
 #eval IO.print (c_source_info% [owner_share])
 
+-- A step that may write out of bounds is printed, and its test recorded, where it is made: once
+-- here, at the end of the body.
+uint32_t owner_steps(uint32_t n) {
+  uint32_t s = 0;
+  for (uint32_t i = 0; i < n; i += 1, owner[i] = 0) { s += 1; }
+  return s;
+}
+/--
+info: {"entries":[{"name":"owner_steps","printed":true}],"externs":[],"functions":[{"name":"owner_steps","static":false}],"guards":[{"construct":"owner [ i ]","function":"owner_steps","kind":"index","needs":"i < 64u"}],"printed":true}
+-/
+#guard_msgs in
+#eval IO.print (c_source_info% [owner_steps])
+
 -- Each function alone too: `ring_take` prints without `half`.
 /--
 info: {"entries":[{"name":"ring_take","printed":true},{"name":"half","printed":false,"refusal":{"construct":"float","function":"half","reason":"floating-point types are not supported"}}],"printed":false,"refusal":{"construct":"float","function":"half","reason":"floating-point types are not supported"}}

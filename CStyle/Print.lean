@@ -1712,11 +1712,15 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
       -- writes something or an element whose index may be out of bounds, go at the end of the body
       -- and before each of its `continue`s, as the core makes them (see `stepsHere`).
       let before ← get
+      let guards := (← getThe PrintState).guards
       let stepS ← steps.mapM transAssignS
       let simple := stepS.all fun
         | #[.assign ..] | #[.store ..] | #[.set ..] => true
         | _ => false
-      unless simple do set before
+      -- The guards of steps translated again where they are printed are recorded there.
+      unless simple do
+        set before
+        modifyThe PrintState fun st => { st with guards }
       modify fun st => { st with facts := top }
       let (pre, c) ← match optional? s[4] with
         | some c => do
