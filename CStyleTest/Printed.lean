@@ -161,6 +161,19 @@ implements void update(uint32_t i, int32_t j, uint8_t v) {
   table[j] = i;
 }
 
+/-! Preconditions, which the printer assumes in the function and checks at each call. -/
+uint32_t entry(uint32_t i, uint32_t step) {
+  assert(i < LEN && step > 0 && step <= 3);
+  return table[i] / step + table[(i + step) & 7];
+}
+
+export uint32_t entries<model *m>(uint32_t i, uint32_t j) { return i; }
+implements uint32_t entries(uint32_t i, uint32_t j) {
+  if (j == 0 || j > 3) return entry(i & 7, 1);
+  if (i >= LEN) return entry(i % LEN, j);
+  return entry(i, j) + entry(LEN - 1 - i, 4 - j);
+}
+
 /-! What a condition says of a variable holds until it is written: by a call, through a pointer,
 in a loop or in a branch. -/
 uint32_t jump(uint32_t by) { next += by; return next; }

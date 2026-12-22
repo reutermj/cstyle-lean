@@ -60,6 +60,8 @@ meta structure Callee where
   params : Array Var
   /-- It writes nothing its caller can see, and calls nothing that does. -/
   pure : Bool
+  /-- Its preconditions, over its parameters' names, which each call must be known to meet. -/
+  pre : Array E := #[]
   deriving Inhabited
 
 meta structure PrintState where
@@ -376,6 +378,32 @@ meta def joinFacts (a b : Facts) : Facts :=
     | some (l', h') => out.insert x (min l l', max h h')
     | none => out
 
+/-- Whether `facts` show that the condition `c` is true, or false for `holds := false`: by the
+intervals of its operands, or because assuming the opposite leaves a variable no value. -/
+meta partial def known (facts : Facts) (c : E) (holds : Bool) : Bool :=
+  let impossible (fs : Facts) := fs.fold (fun b _ (l, h) => b || l > h) false
+  match c with
+  | .not a => known facts a !holds
+  | .land a b =>
+    if holds then known facts a true && known (assume facts a true) b true
+    else known facts a false || known (assume facts a true) b false
+  | .lor a b =>
+    if holds then known facts a true || known (assume facts a false) b true
+    else known facts a false && known (assume facts a false) b false
+  | .cmp op _ a b =>
+    let op := if holds then op else match op with
+      | .lt => .ge | .le => .gt | .gt => .le | .ge => .lt | .eq => .ne | .ne => .eq
+    let ((al, ah), (bl, bh)) := (rangeOf facts a, rangeOf facts b)
+    let byRanges := match op with
+      | .lt => ah < bl | .le => ah ≤ bl | .gt => al > bh | .ge => al ≥ bh
+      | .eq => al == ah && bl == bh && al == bl | .ne => ah < bl || bh < al
+    -- An expression without effects equals itself.
+    let same := a == b && op matches .le | .ge | .eq
+    byRanges || same || impossible (assume facts c !holds)
+  | _ =>
+    let (l, h) := rangeOf facts c
+    (if holds then l > 0 || h < 0 else l == 0 && h == 0) || impossible (assume facts c !holds)
+
 /-! ### Expressions -/
 
 /-- An expression and its type. -/
@@ -457,6 +485,29 @@ meta partial def placeHasCall : CAst.Place → Bool
   | .index p _ i => placeHasCall p || hasCall i
 
 end
+
+/-- Whether `e` reads nothing but constants and the variables `xs`. -/
+meta partial def readsOnly (xs : Array String) : E → Bool
+  | .lit .. | .named .. => true
+  | .var _ x => xs.contains x
+  | .neg _ a | .compl _ a | .not a | .cast _ _ a => readsOnly xs a
+  | .bin _ _ a b | .cmp _ _ a b | .land a b | .lor a b => readsOnly xs a && readsOnly xs b
+  | .cond _ c a b => readsOnly xs c && readsOnly xs a && readsOnly xs b
+  | _ => false
+
+/-- `e`, which `readsOnly` accepts, with each variable `x` that `σ` maps replaced by `σ x`. -/
+meta partial def substE (σ : String → Option E) : E → E
+  | .var t x => (σ x).getD (.var t x)
+  | .neg t a => .neg t (substE σ a)
+  | .compl t a => .compl t (substE σ a)
+  | .not a => .not (substE σ a)
+  | .cast t s a => .cast t s (substE σ a)
+  | .bin op t a b => .bin op t (substE σ a) (substE σ b)
+  | .cmp op t a b => .cmp op t (substE σ a) (substE σ b)
+  | .land a b => .land (substE σ a) (substE σ b)
+  | .lor a b => .lor (substE σ a) (substE σ b)
+  | .cond t c a b => .cond t (substE σ c) (substE σ a) (substE σ b)
+  | e => e
 
 /-- The variable a place is in: `*p` for one reached through the pointer `p`. -/
 meta def _root_.CStyle.CAst.Place.root : CAst.Place → String
@@ -939,15 +990,23 @@ meta partial def transCall (s : Syntax) (dest : Option (Ty → Option CAst.Dest)
   if [`strlen, `strnlen].contains s[0].getId && (← sourceOf? s[0].getId).isNone then
     return some (← transStrnlen s)
   let f ← calleeOf s s[0].getId
-  let args := s[2].getSepArgs
+  let args ← transArgs f s[2].getSepArgs
+  -- Its preconditions, of the arguments, from what is known here.
+  let vals := (f.params.toList.zip args).filterMap fun
+    | (p, .val e) => some (p.c, e)
+    | _ => none
+  for c in f.pre do
+    let c' := substE (fun x => vals.lookup x) c
+    unless known (← get).facts c' true do
+      refuse s s!"`{f.c}` assumes `{c.text.1}`, and here that is `{c'.text.1}`, which the printer \
+        cannot show: test it before the call"
   if f.pure then
     -- Its parameters are scalars (`transFn`), each passed by value.
-    let es := (← transArgs f args).filterMap fun | .val e => some e | _ => none
+    let es := args.filterMap fun | .val e => some e | _ => none
     let some (t, _) := f.ret | return none
     return some ⟨.call t f.c es, t⟩
   -- Made before the statement. The elaborator refuses a call that writes something in an arm of
   -- `?:`, where it may not be made.
-  let args ← transArgs f args
   let d? := match dest, f.ret with
     | some d, some (t, _) => d t
     | _, _ => none
@@ -1394,6 +1453,8 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
   | ``sDecl => transDecls s[0]
   | ``sSimple => transAssignS s[0]
   | ``sExpr =>
+    -- The elaborator allows one only where `transFn` takes it, at the top of a function.
+    if (assertCond? s).isSome then refuse s "`assert` is a precondition only at the top of a function"
     let e := unparen s[0]
     if e.isOfKind ``eCall then
       let (pre, r) ← hoisting (transCall e (some fun _ => none))
@@ -1593,12 +1654,28 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
         let _ ← declareName d[4] len
       vars := vars.insert (.mkSimple v.c) v
     modify fun st => { st with ret, vars }
+    -- Its preconditions, the `assert`s it begins with, hold here: each call is checked to meet them.
+    let stmts := d[8][1].getArgs
+    let asserts := stmts.toList.takeWhile (assertCond? · |>.isSome)
+    if let some a := asserts.head? then
+      if src.kind == "implements" then
+        refuse a "a function C code calls cannot assume a precondition: nothing checks its callers"
+    let scalars := params.filterMap fun v => if v.kind == .scalar then some v.c else none
+    let mut pre := #[]
+    for a in asserts do
+      let some cs := assertCond? a | continue
+      let (hoisted, e) ← hoisting (transCondE cs)
+      unless hoisted.isEmpty && readsOnly scalars e do
+        refuse cs "a precondition reads only constants and the function's parameters that are \
+          numbers or `bool`"
+      pre := pre.push e
+      modify fun st => { st with facts := assume st.facts e true }
     -- A call of itself writes at least what its own pointers and static variables say; its
     -- callers learn more once it is translated.
-    let callee : Callee := { c, ret, params, pure := false }
+    let callee : Callee := { c, ret, params, pure := false, pre }
     modifyThe PrintState fun st => { st with callees := st.callees.insert key callee }
     let mut out := #[]
-    for t in d[8][1].getArgs do out := out ++ (← transStmtM t)
+    for t in stmts.extract asserts.length do out := out ++ (← transStmtM t)
     let body := seqOf out
     let statics ← staticNames
     -- One taking an array is called as a statement, `Arg.arr` passing the array.
@@ -1610,7 +1687,8 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
     let outs := params.toList.filter (·.kind == .out) |>.map ("*" ++ ·.c)
     let params := params.toList.map fun v => (if v.kind == .out then "*" ++ v.c else v.c, v.t)
     let isStatic := src.kind != "implements"
-    let fn : Fn := { name := c, sig, params, outs, ret := ret.map (·.1), static := isStatic, body }
+    let fn : Fn :=
+      { name := c, sig, params, outs, ret := ret.map (·.1), static := isStatic, body, pre := pre.toList }
     if (← getThe PrintState).fns.any (·.name == c) then
       refuse d[4] s!"two functions are named `{c}`"
     modifyThe PrintState fun st => { st with

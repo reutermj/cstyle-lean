@@ -2094,6 +2094,22 @@ meta def varTerm (x : Syntax) : MacroM Term :=
 
 meta partial def unparen (e : Syntax) : Syntax := if e.isOfKind ``eParen then unparen e[1] else e
 
+/-- The condition of `assert(c);`, the statement `s`. -/
+meta def assertCond? (s : Syntax) : Option Syntax := do
+  guard (s.isOfKind ``sExpr)
+  let e := unparen s[0]
+  guard (e.isOfKind ``eCall && e[0].getId == `assert)
+  let [c] := e[2].getSepArgs.toList | none
+  return c
+
+/-- An `assert` in the body `b` that is not one of the statements it begins with. -/
+meta partial def misplacedAssert? (b : Syntax) : Option Syntax :=
+  let rest := b[1].getArgs.toList.dropWhile (assertCond? · |>.isSome)
+  rest.findSome? go
+where
+  go (s : Syntax) : Option Syntax :=
+    if s.isOfKind ``eCall && s[0].getId == `assert then some s else s.getArgs.findSome? go
+
 /-- The variable a path of members, subscripts and dereferences starts from. -/
 meta partial def pathRoot? (e : Syntax) : Option Name :=
   match e.getKind with
@@ -3192,6 +3208,10 @@ meta partial def transStmt (ctx : Ctx) (s : TSyntax `cstmt) : MacroM (Array (TSy
       return pre.push (← returnWith ctx (← storedAs e v))
     | none => return #[← returnWith ctx (← `(()))]
   | ``sExpr =>
+    -- A precondition, which the core does not check, as C with `NDEBUG` does not; the printer
+    -- assumes it, and checks that each call meets it (see docs/printing-c.md).
+    if let some c := assertCond? raw then
+      return #[← `(doElem| let _ := $(← transCond ⟨c⟩))]
     match ← hoistCall? ctx raw[0] with
     | some (items, _) => return items
     | none =>
@@ -3571,6 +3591,13 @@ meta def transFun (d : Syntax) (handles : Array Name := #[]) : MacroM (Array (TS
   let name : Ident := ⟨d[4]⟩
   let params := d[6].getSepArgs
   let body := d[8][1].getArgs
+  if let some a := misplacedAssert? d[8] then
+    Macro.throwErrorAt a "`assert` states a precondition: only the statements a function begins \
+      with can be one"
+  for s in body do
+    if let some c := assertCond? s then
+      if containsKind ``eCall [] c then
+        Macro.throwErrorAt c "a precondition cannot call a function"
   let views := params.filterMap fun p =>
     if (optional? p[0]).isSome && (optional? p[2]).isSome then (optional? p[3]).map (·.getId) else none
   -- A member of a pointer passed to a call may be written through, which writes the pointer.

@@ -1496,3 +1496,108 @@ uint32_t nest_read(void)
 -/
 #guard_msgs in
 #eval IO.print (c_source% [nest_read])
+
+/-! Preconditions: the `assert`s a function begins with. The core does not check them, as C with
+`NDEBUG` does not; the printer assumes them in the function and checks that each call meets them. -/
+
+uint32_t owner_of(uint32_t slot) {
+  assert(slot < 64);
+  return owner[slot];
+}
+-- In Lean, `assert` does nothing.
+#guard owner_of (.replicate 80 5 : Array uint32_t) 70 == 5
+
+-- The index needs no test: the precondition bounds it, and each call meets it.
+uint32_t owners_at(uint32_t i, uint32_t j) {
+  if (j >= 64) return owner_of(i & 63);
+  return owner_of(i % 64) + owner_of(j);
+}
+
+/-- The functions `c_source% [f]` prints, without the declarations before them. -/
+meta def printedFns (src : String) : String :=
+  "\n\n".intercalate ((src.splitOn "\n\n").filter fun p => (p.splitOn "\n")[1]? == some "{")
+
+/--
+info: static uint32_t owner_of(uint32_t slot)
+{
+	// Every call ensures slot < 64u.
+	return owner[slot];
+}
+
+uint32_t owners_at(uint32_t i, uint32_t j)
+{
+	if (j >= 64u) {
+		return owner_of(i & 63u);
+	}
+	return owner_of(i % 64u) + owner_of(j);
+}
+-/
+#guard_msgs in
+#eval IO.print (printedFns (c_source% [owners_at]))
+
+-- A precondition relating two parameters holds where the caller's bounds order them.
+uint32_t span(uint32_t lo, uint32_t hi, bool open) {
+  assert(lo <= hi && open);
+  return hi - lo;
+}
+uint32_t spans(uint32_t n) {
+  if (n > 10) return 0;
+  return span(n, 20, true) + span(n % 4, n % 4, n < 11);
+}
+/--
+info: static uint32_t span(uint32_t lo, uint32_t hi, bool open)
+{
+	// Every call ensures lo <= hi && open.
+	return hi - lo;
+}
+
+uint32_t spans(uint32_t n)
+{
+	if (n > 10u) {
+		return 0u;
+	}
+	return span(n, 20u, true) + span(n % 4u, n % 4u, n < 11u);
+}
+-/
+#guard_msgs in
+#eval IO.print (printedFns (c_source% [spans]))
+
+uint32_t owner_unchecked(uint32_t i) { return owner_of(i); }
+/--
+error: cannot print `owner_unchecked` as C: `owner_of ( i )`: `owner_of` assumes `slot < 64u`, and here that is `i < 64u`, which the printer cannot show: test it before the call
+-/
+#guard_msgs in
+example := c_source% [owner_unchecked]
+
+-- C code calling it would not be checked.
+/--
+error: cannot print `owner_of` as C: `assert ( slot < 64 ) ;`: a function C code calls cannot assume a precondition: nothing checks its callers
+-/
+#guard_msgs in
+example := c_source% [owner_of]
+
+uint32_t owner_by_count(void) {
+  assert(count < 64);
+  return owner[count];
+}
+uint32_t owner_now(void) { return owner_by_count(); }
+/--
+error: cannot print `owner_by_count` as C: `count < 64`: a precondition reads only constants and the function's parameters that are numbers or `bool`
+-/
+#guard_msgs in
+example := c_source% [owner_now]
+
+/-- error: `assert` states a precondition: only the statements a function begins with can be one -/
+#guard_msgs in
+uint32_t late_assert(uint32_t i) {
+  uint32_t j = i + 1;
+  assert(j < 64);
+  return j;
+}
+
+/-- error: a precondition cannot call a function -/
+#guard_msgs in
+uint32_t calling_assert(uint32_t i) {
+  assert(owner_of(i) < 64);
+  return i;
+}

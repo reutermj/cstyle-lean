@@ -82,6 +82,44 @@ an array of a character type. ISO C allows `int8_t` and `uint8_t` to be other in
 printed C relies on their being `signed char` and `unsigned char`, as they are with GCC, Clang and
 the kernel (`s8`, `u8`).
 
+## Preconditions
+
+A function C code does not call, one printed `static`, may begin with `assert`s: its
+preconditions. The printer assumes them in the function, so a test they make needless is left out,
+and checks each call against them, by what it knows where the call is made, as it knows indexes.
+A call it cannot show meets them is refused, naming the precondition:
+
+```lean
+uint32_t owner_of(uint32_t slot) {
+  assert(slot < 64);
+  return owner[slot];
+}
+
+uint32_t owners_at(uint32_t i) { return owner_of(i % 64); }
+```
+
+prints `owner_of` without a test of `slot`, and the precondition as a comment:
+
+```c
+static uint32_t owner_of(uint32_t slot)
+{
+	// Every call ensures slot < 64u.
+	return owner[slot];
+}
+```
+
+and a call `owner_of(i)` with nothing known of `i` is refused, naming `slot < 64u` and what it is
+at the call, `i < 64u`. A precondition reads constants and parameters that are numbers or `bool`,
+and calls nothing. An implementation, or a function `c_source% [f]` names, cannot have one: nothing
+checks the C code that calls it. In Lean, and so in the proofs, `assert` does nothing, as C's does
+with `NDEBUG`: the printed C does what the Lean function does on every call it makes, the calls the
+printer checked. So `prove_printed`, which states its theorem for every argument, does not prove a
+function with a precondition.
+
+The printer shows a call meets a precondition from the intervals it knows the variables to be in
+and from an expression being equal to itself, not from relations between variables: `i < j` needs
+`i`'s greatest value below `j`'s least.
+
 ## Targets
 
 The same file builds for three targets, or C environments. Libc is allowed where there is one and
