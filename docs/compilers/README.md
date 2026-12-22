@@ -18,11 +18,10 @@ The programs behind the "GCC and Clang" table in [../core.md](../core.md#gcc-and
 - `fuzz.py --printed --cerberus --compcert IMAGE` also compares the printed C's semantics
   (`CStyle.CSem`) with two reference semantics of C, run in Docker, on each input the semantics
   covers: Cerberus (`cerberus --exec`), which follows ISO C, and CompCert's interpreter
-  (`ccomp -interp`), whose C wraps signed overflow as the semantics does. Where the semantics is
-  undefined, both must be too. Cerberus may also be undefined where the semantics has a value, but
-  only through signed overflow or a signed left shift of a negative or past its type, which the
-  semantics wraps. Any other answer, including a run an oracle fails or that times out, fails the
-  script, except Cerberus's known failure on the escape `\?` in a string, which it counts.
+  (`ccomp -interp`), whose C wraps signed overflow. Cerberus's answers must be those of the
+  semantics' ISO dialect, and CompCert's those of its `-fwrapv` one: the same value, or undefined in
+  both. Any other answer, including a run an oracle fails or that times out, fails the script,
+  except Cerberus's known failure on the escape `\?` in a string, which it counts.
   `fuzz.py --self-test` checks these rules on made-up answers; they are checked before every
   comparison too.
   - Cerberus's image is pinned in `fuzz.py` by digest. It is the newest its project published

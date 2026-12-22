@@ -104,7 +104,7 @@ CStyle/Termination.lean	1.765
 CStyle/Words.lean	40.226
 CStyle/WordsLaws.lean	37.897
 CStyleTest/Basics.lean	18.444
-CStyleTest/CSemCerberus.lean	24.290
+CStyleTest/CSemCerberus.lean	24.580
 CStyleTest/Check.lean	0.728
 CStyleTest/CheckFails.lean	1.198
 CStyleTest/CheckFails/Impl.lean	0.735
