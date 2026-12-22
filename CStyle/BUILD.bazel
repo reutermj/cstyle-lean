@@ -356,3 +356,16 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "Checked",
+    src = "Checked.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyle.Checked",
+    public_deps = [
+        "//:CStyle",
+        ":CSemLaws",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)

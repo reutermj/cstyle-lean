@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("@rules_lean//lean:defs.bzl", "lean_module", "lean_test")
+load("@rules_lean//lean:defs.bzl", "lean_binary", "lean_module", "lean_test")
 load("//:defs.bzl", "cstyle_api", "cstyle_c_api", "cstyle_c_impl", "cstyle_c_source", "cstyle_c_structs")
 
 lean_module(
@@ -43,6 +43,7 @@ build_test(
         ":Basics",
         ":CSemCerberus",
         ":Check",
+        ":Checked",
         ":Conformance",
         ":Everyday",
         ":Handles",
@@ -1160,4 +1161,45 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Checked",
+    src = "Checked.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Checked",
+    public_deps = [
+        "//CStyle:Checked",
+        "//CStyle:PrintProof",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_binary(
+    name = "checked_c_gen",
+    main = ":Checked",
+)
+
+genrule(
+    name = "checked_c_src",
+    outs = ["checked_c_test.c"],
+    cmd = "$(execpath :checked_c_gen) > $@",
+    tools = [":checked_c_gen"],
+)
+
+# The checked operations as printed, against the core's operators on the edge cases: built without
+# `-fwrapv`, so that a signed overflow would be undefined, and with UBSan trapping on it.
+cc_test(
+    name = "checked_c_test",
+    srcs = ["checked_c_test.c"],
+    copts = [
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fsanitize=undefined",
+        "-fsanitize-trap=undefined",
+    ],
 )

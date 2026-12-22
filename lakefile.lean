@@ -31,6 +31,7 @@ lean_lib CStyleTest where
     `CStyleTest.Basics,
     `CStyleTest.Check,
     `CStyleTest.CheckFails,
+    `CStyleTest.Checked,
     `CStyleTest.CheckFails.Impl,
     `CStyleTest.Claim,
     `CStyleTest.Claim.Proofs,
