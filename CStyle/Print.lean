@@ -657,10 +657,9 @@ meta def enterLoop (parts : Array Syntax) (kept : Kept) : FnM Unit := do
   modify fun s => { s with facts := kept.fold (fun f x (_, r) => f.insert x r) s.facts }
 
 /-- The ranges known before a loop of the variables `parts` of it write. -/
-meta def keptAtEntry (parts : Array Syntax) (except : Array Syntax) : FnM Kept := do
+meta def keptAtEntry (parts : Array Syntax) : FnM Kept := do
   let facts := (← get).facts
-  let skip := except.flatMap assignedVars
-  let vars ← (parts.flatMap assignedVars |>.filter (!skip.contains ·)).filterMapM lookup?
+  let vars ← (parts.flatMap assignedVars).filterMapM lookup?
   return vars.foldl (init := {}) fun k v =>
     [v.c, "*" ++ v.c].foldl (init := k) fun k x =>
       match facts.ranges[x]? with
@@ -685,12 +684,16 @@ meta partial def stepFacts (facts : Facts) : S → Option Facts
   | _ => none
 
 /-- Translates a loop with `x`, which is given what the loop's top keeps (see `enterLoop`) and
-gives the facts where the loop goes back to its top, after a `for`'s steps. A variable the loop
-writes keeps the range it has before the loop, on each side no such fact goes past: `x` is
-translated again from the state before it, keeping less, until none does. What is known after the
-loop is what its top keeps joined with what each `break` knows. -/
-meta partial def loopWith (parts : Array Syntax) (x : Kept → FnM (α × Array Facts))
-    (except : Array Syntax := #[]) : FnM α := do
+gives the facts at every place control goes back to the top from. A variable the loop writes keeps
+the range it has before the loop, on each side no such fact goes past: `x` is translated again from
+the state before it, keeping less, until none does. What is known after the loop is what `x` leaves
+known joined with what each `break` knows.
+
+This is sound only if those facts cover every way back to the top, each after everything that runs
+on the way: in a `while`, the end of the body and each `continue` (`backEdge`); in a `for`, the same
+after its steps; in a `do`-`while`, after its condition, where it holds, which runs after the end
+of the body and each `continue`. A new loop or jump has to say where its ways back are. -/
+meta partial def loopWith (parts : Array Syntax) (x : Kept → FnM (α × Array Facts)) : FnM α := do
   let st ← get
   let ps ← getThe PrintState
   let rec go (kept : Kept) : FnM α := do
@@ -704,7 +707,7 @@ meta partial def loopWith (parts : Array Syntax) (x : Kept → FnM (α × Array 
     modify fun s => { s with
       facts := s.breaks.foldl joinFacts s.facts, edges := st.edges, breaks := st.breaks }
     return r
-  go (← keptAtEntry parts except)
+  go (← keptAtEntry parts)
 
 /-- Whether `s` writes nothing but its function's own variables, and makes no call that does. -/
 meta partial def pureS (statics : Std.HashSet String) (s : S) : Bool :=
@@ -1610,21 +1613,29 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
     -- The calls in the condition are made at the top of each iteration.
     return (#[.while (.lit .bool 1) (seqOf (pre ++ #[.ite (.not c) .brk .skip, body]))], edges)
   -- What the condition writes is not kept: it is translated with what the top knows.
-  | ``sDoWhile => (loopWith #[s[1], s[4]] (except := #[s[4]])) fun kept => do
+  | ``sDoWhile => loopWith #[s[1], s[4]] fun kept => do
     enterLoop #[s[1], s[4]] kept
     let top := (← get).facts
     let outer := (← get).vars
     let visible := (← get).visible
     let body ← withSteps none (seqOf <$> transStmtM s[1])
     unless body.exits do backEdge
-    let edges := (← get).edges
-    modify fun st => { st with facts := top, vars := outer }
+    -- The condition is tested with what the end of the body and each `continue` know, and the loop
+    -- goes back to its top from after it, where it holds, with what its calls wrote forgotten.
+    let ends := (← get).edges
+    let atCheck := match ends.toList with
+      | f :: fs => fs.foldl joinFacts f
+      | [] => top
+    modify fun st => { st with facts := atCheck, vars := outer }
     -- The calls in the condition are made each time it is checked: after the body, where they
     -- may not reuse a name of the body's, or, as `continue` jumps to the check, at the top of each
     -- iteration after the first, in a block of their own.
     let (pre, c) ← hoisting (transCondE s[4])
     checkOrder s[4] pre [c]
     let check := seqOf (pre.push (.ite (.not c) .brk .skip))
+    let after := (← get).facts
+    let edges := if ends.isEmpty then #[] else #[assume after c true]
+    modify fun st => { st with facts := assume after c false }
     let loop ← if pre.isEmpty then pure (.doWhile body c)
       else if containsKind ``sContinue loopKinds s[1] then do
         let first ← declareName s "first"
@@ -1670,6 +1681,8 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
       let (test, checked) : E × (S → S) := if pre.isEmpty then (c, id)
         else (.lit .bool 1, .seq (seqOf (pre.push (.ite (.not c) .brk .skip))))
       -- The steps are translated with what the top knows, and made where the loop goes back to it.
+      -- So the facts before them are checked against the top too, though the top is reached only
+      -- after them: their tests were left out by what the top knows.
       let after (edges : Array Facts) : Array Facts := edges ++ edges.map fun f =>
         (stepS.foldlM (fun f (ss : Array S) => ss.foldlM stepFacts f) f).getD {}
       if simple then
