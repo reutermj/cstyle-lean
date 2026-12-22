@@ -94,10 +94,11 @@ first
 ```
 
 The source shows it with a test the printer follows (`i < 8 ? table[i] : 0`, `table[i & 7]`), with
-an `assert` its callers meet ([Preconditions](#preconditions)), with a function of
-[CStyle/Checked.lean](../CStyle/Checked.lean), or with an initializer. An index into an array
-parameter needs a constant, a mask or a `strnlen` bound, since the source cannot name the array's
-length. `CStyle/Checked.lean` is printed strict, and
+an `assert` its callers meet ([Preconditions](#preconditions)), for a static variable with the
+invariant of the module's refinements ([The refinement's invariant](#the-refinements-invariant)),
+with a function of [CStyle/Checked.lean](../CStyle/Checked.lean), or with an initializer. An index
+into an array parameter needs a constant, a mask or a `strnlen` bound, since the source cannot name
+the array's length. `CStyle/Checked.lean` is printed strict, and
 [CStyleTest/PrintedStrict.lean](../CStyleTest/PrintedStrict.lean) has each error and each way out.
 Two meanings of the core stay under strict printing. Signed overflow wraps: the printed C still
 relies on `-fwrapv` (`prove_printed` reports a function whose proof needs it). And `strlen(a)` is
@@ -154,6 +155,34 @@ function with a precondition.
 The printer shows a call meets a precondition from the intervals it knows the variables to be in
 and from an expression being equal to itself, not from relations between variables: `i < j` needs
 `i`'s greatest value below `j`'s least.
+
+## The refinement's invariant
+
+Where C calls an implementation, the invariant of its module's refinements holds
+([writing-an-api.md](writing-an-api.md#4-fast-implementation)): `refines
+initially` proves it of the static variables' initial values, each export's `refines` proves it
+kept, and nothing but those exports writes the static variables. Once all of them are proved with
+Lean's standard axioms, the printer assumes, where each implementation begins, the invariant's
+conjuncts that read only the module's scalar static variables and constants, as it assumes a
+precondition, and leaves out the tests they make needless. In the worked example,
+`num_devices <= 2` bounds the device index, so `next_core[d]` is printed without a test of `d`:
+
+```c
+nh_status nh_claim_core(nh_device *device, nh_core **out)
+{
+	// Every export keeps num_devices <= 2u, as its refinement proves.
+	uintptr_t id = (uintptr_t)device;
+	...
+```
+
+A conjunct about an element, `num_cores[0] <= 4`, is not one the printer's intervals hold, and is
+left out. The refinements are found where `c_source%` runs: in a module that does not import them,
+or before they are proved, the printer assumes nothing. Nor does it for an implementation that a
+function of its module calls, which may call it where the invariant does not hold. `c_source_info%`
+lists what each function assumes as its `holds`, and `prove_printed`, which states its theorem for
+every value of the static variables, does not prove a function that assumes it. The differential
+test makes its calls from the initial state, so the invariant holds at each.
+[CStyleTest/PrintedInvariant.lean](../CStyleTest/PrintedInvariant.lean) shows each case.
 
 ## Targets
 

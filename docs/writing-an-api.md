@@ -276,8 +276,11 @@ The proofs are proof helpers, part 3, and may be as technical as they need. The 
 function and the invariant are helpers too, though written in C: the theorems tie `abs` to the
 spec's initial model and to every call, and `inv` has to hold initially and be kept, so a wrong
 one fails the proof instead of weakening it, and nobody reviews them. Give the invariant only what
-the proof needs (here, that the model's arrays hold every device and core). Lemmas about the spec,
-such as one listing what a claim can do, serve the refinement proof as they serve the properties'.
+the proof needs (here, that the model's arrays hold every device and core). The printed C relies
+on the invariant too: it holds where an implementation begins, so `num_devices <= 2` leaves out the
+test of the device index ([printing C](printing-c.md#the-refinements-invariant)). Lemmas about the
+spec, such as one listing what a claim can do, serve the refinement proof as they serve the
+properties'.
 
 Example: [CStyleTest/Claim/Impl.lean](../CStyleTest/Claim/Impl.lean), proved in
 [CStyleTest/Claim/Refinement.lean](../CStyleTest/Claim/Refinement.lean).
