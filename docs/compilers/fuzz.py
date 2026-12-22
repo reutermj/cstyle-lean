@@ -43,7 +43,10 @@ escapes, some without room for the zero, and write and read them in bounds. The 
 compiled with `-funsigned-char`, as the kernel and ARM64 Linux have `char`, and `arrays` of `char`
 declare struct members and a local of a typedef of `char`. Functions of the kind `pre` call a helper
 that begins with `assert`s, its preconditions, with arguments that always meet them, so that GCC's
-`assert`, from `<assert.h>`, checks them, and the printer must show each call meets them.
+`assert`, from `<assert.h>`, checks them, and the printer must show each call meets them. Functions
+of the kind `loops` move counters up and down in loops with `break` and `continue` and index a local
+array with them, out of bounds too, and pass an array to a helper looping up to its `strlen`; they
+are compared only between the core and the printed C, as `structs` and `arrays` are.
 
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
@@ -492,9 +495,49 @@ def strings(i):
   return helpers, [('uint32_t', 'x'), ('uint32_t', 'y')], body
 
 
+def loops(i):
+  """A function whose loops move two counters up and down, by steps, assignments and tests, and index
+  a local array of 8 with them, in bounds and out, with `break` and `continue`, and a helper whose
+  `for` over an array parameter stops at its `strlen` and moves its index in the body too. What the
+  printer knows at a loop's top of what the loop writes, and after it, decides which indexes it
+  tests: (helpers, params, body)."""
+  pick = random.choice
+  t = pick(['uint32_t', 'int32_t', 'uint8_t', 'int16_t', 'uint64_t'])
+  helpers = (f'uint32_t f{i}_scan(const uint8_t s[], uint32_t d) {{ uint32_t k = 0; '
+             f'for (size_t q = 0; q {pick(["<", "<", "<="])} strlen(s); q += 1) {{ k = k * 3u + s[q]; '
+             f'{pick(["", "q += d;", "if (d > 1u) q += 1;"])} k += s[q]; }} return k; }}\n')
+  idx = ['j', 'k', 'j - 1', 'k + 1', 'j + k']
+  def step():
+    return pick([
+        lambda: f'j {pick(["+=", "-="])} {pick(["1", "2", "3"])};',
+        lambda: f'k {pick(["+=", "-="])} 1;',
+        lambda: f'j = ({t})(x % {pick(["8u", "9u", "12u"])});',
+        lambda: f'if (j > 0) {{ j -= 1; }}',
+        lambda: f'if (k < 7) {{ k += 1; }} else {{ k = 0; }}',
+        lambda: f'acc = acc * 5ull + (uint64_t)a[{pick(idx)}];',
+        lambda: f'a[{pick(idx)}] = (uint32_t)j + y;',
+        lambda: f'if ((acc + {pick(["1", "2", "3"])}) % 4ull == 0ull) {{ {pick(["break", "continue"])}; }}',
+        # The insertion sort's inner loop.
+        lambda: f'while (k > 0 && a[k - 1] > y % 8u) {{ a[k] = a[k - 1]; k -= 1; }}',
+    ])()
+  n = pick(['3u', '5u', '9u', '12u'])
+  stmts = ' '.join(step() for _ in range(random.choice([2, 3, 4, 5])))
+  loop = pick([
+      f'for (uint32_t it = 0; it < {n}; it += 1) {{ {stmts} }}',
+      f'uint32_t it = 0; while (it < {n}) {{ it += 1; {stmts} }}',
+      f'uint32_t it = 0; do {{ it += 1; {stmts} }} while (it < {n});',
+  ])
+  body = (f'uint32_t a[8] = {{ x, y, 3, 1, 4, 1, 5, 9 }}; uint64_t acc = 0; '
+          f'{t} j = ({t})(x % {pick(["4u", "8u", "9u"])}); {t} k = ({t})(y % 8u); '
+          f'uint8_t s[3] = {{ 1, 2, (uint8_t)(x | 1u) }}; '
+          f'{loop} acc = acc * 7ull + (uint64_t)a[{pick(idx)}]; '
+          f'return acc + (uint64_t)j * 3ull + (uint64_t)k + f{i}_scan(s, y % 3u);')
+  return helpers, [('uint32_t', 'x'), ('uint32_t', 'y')], body
+
+
 ARITH = list(INTS) + ['float', 'double']
 # Kinds compared only between the core and the printed C: C leaves what they do undefined.
-CORE_ONLY = {'structs', 'arrays'}
+CORE_ONLY = {'structs', 'arrays', 'loops'}
 BITS = {'uint8_t': 8, 'int8_t': 8, 'uint16_t': 16, 'int16_t': 16, 'uint32_t': 32, 'int32_t': 32,
         'uint64_t': 64, 'int64_t': 64, 'float': 32, 'double': 64}
 
@@ -595,7 +638,7 @@ def function(i):
   helpers it calls)."""
   kind = random.choice(['expr', 'expr', 'expr', 'bool', 'bits', 'float', 'store', 'bitstore',
                         'litstore', 'call', 'mixed', 'mixed', 'structs', 'structs', 'arrays',
-                        'arrays', 'strings', 'pre', 'pre'])
+                        'arrays', 'strings', 'pre', 'pre', 'loops'])
   helpers = ''
   fam = random.choice(FAMILIES)
   ts = [random.choice(fam) for _ in range(random.choice([1, 2, 2, 3]))]
@@ -648,6 +691,9 @@ def function(i):
   elif kind == 'pre':
     rt = 'uint64_t'
     helpers, params, body = pre(i, random.choice(list(INTS)))
+  elif kind == 'loops':
+    rt = 'uint64_t'
+    helpers, params, body = loops(i)
   else:
     m, rt, _ = random.choice(FIELDS)
     op = random.choice(['+=', '-=', '*=', '&=', '|=', '^=', '<<=', '='])
