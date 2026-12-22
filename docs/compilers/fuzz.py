@@ -41,7 +41,9 @@ compared only between the core and the printed C, not with GCC. Functions of the
 initialize local and static arrays of `char`, `int8_t` and `uint8_t` from string literals with
 escapes, some without room for the zero, and write and read them in bounds. The printed C is
 compiled with `-funsigned-char`, as the kernel and ARM64 Linux have `char`, and `arrays` of `char`
-declare struct members and a local of a typedef of `char`.
+declare struct members and a local of a typedef of `char`. Functions of the kind `pre` call a helper
+that begins with `assert`s, its preconditions, with arguments that always meet them, so that GCC's
+`assert`, from `<assert.h>`, checks them, and the printer must show each call meets them.
 
 The expressions keep to what C defines (with -fwrapv): shift counts below 8, division by nonzero
 literals, no floating value converted to an integer.
@@ -395,6 +397,66 @@ def arrays(i, t):
   return helpers, [(pt, p) for p in params], body
 
 
+def pre(i, t):
+  """A helper beginning with `assert`s, its preconditions, over an index `a` and a bound `b` of
+  type `t` and a `bool` `c`, which indexes a local array, shifts and divides by them without the
+  tests the preconditions make needless; and a function calling it with arguments that meet them by
+  masks, remainders, constants and enclosing `if`s, always, so that GCC's `assert` never fails:
+  (helpers, params, body)."""
+  k = random.choice([4, 8, 16])
+  signed = INTS[t][0] < 0
+  # The index's bound, its relation to `b`, and the flag, as atoms an `assert` joins with `&&`.
+  low = ['a >= 0'] if signed else []
+  atoms = low + [random.choice([f'a < {k}', f'!(a >= {k})', f'{k} > a']),
+                 random.choice(['a <= b', 'b >= a', '!(b < a)']),
+                 random.choice(['c', 'c || a < 2', '!(!c)', '!(!c && a >= 2)'])]
+  random.shuffle(atoms)
+  asserts, cur = [], []
+  for a in atoms:
+    cur.append(a)
+    if random.random() < .5:
+      asserts.append(' && '.join(cur))
+      cur = []
+  if cur:
+    asserts.append(' && '.join(cur))
+  body_g = ' '.join(f'assert({a});' for a in asserts)
+  vals = ', '.join(str(random.randint(0, 9)) for _ in range(random.choice([1, 3, k])))
+  helpers = (f'uint64_t f{i}_g({t} a, {t} b, bool c) {{ {body_g} {t} arr[{k}] = {{ {vals} }}; '
+             f'arr[a] ^= b; return (uint64_t)arr[a] * 3ull + ((uint64_t)1 << a) + '
+             f'(uint64_t)(b - a) + 100ull / ((uint64_t)a + 1ull) + (c ? 7ull : 0ull); }}\n')
+  # Whether the flag atom holds of `c` alone: then `c` must be true, unless `a < 2` too.
+  flag = next(a for a in atoms if 'c' in a)
+  def cast(e):
+    return f'({t})({e})'
+  def index(x):
+    """An index below 2 or below `k`, and whether it is below 2."""
+    small = random.random() < .3
+    m = 2 if small else k
+    if signed:
+      return cast(f'{x} & {m - 1}'), small
+    return random.choice([cast(f'{x} % {m}'), cast(f'{x} & {m - 1}'), str(random.randint(0, m - 1))]), small
+  def bound(y):
+    return random.choice([str(random.randint(k - 1, k + 5)),
+                          cast(f'({y} & 3) + {k}')])
+  def flag_arg(small):
+    # `c || a < 2` and `!(!c && a >= 2)` hold for a false `c` where the index is below 2.
+    if small and flag in ('c || a < 2', '!(!c && a >= 2)') and random.random() < .5:
+      return 'false'
+    return 'true'
+  def call():
+    a, small = index('px')
+    return f'f{i}_g({a}, {bound("py")}, {flag_arg(small)})'
+  stmts = [lambda: f'r += {call()};',
+           lambda: f'r ^= {call()} * 5ull;',
+           # The index met by the `if` around the call.
+           lambda: (f'if ({"px >= 0 && " if signed else ""}px < {k}) '
+                    f'{{ r += f{i}_g(px, {bound("py")}, true); }}'),
+           lambda: f'if (py >= {k}) {{ r += f{i}_g({index("px")[0]}, py, true); }}']
+  body = 'uint64_t r = 0; ' + ' '.join(random.choice(stmts)() for _ in range(random.choice([1, 2, 3])))
+  body += ' return r;'
+  return helpers, [(t, 'px'), (t, 'py')], body
+
+
 # Pieces of string literals and the bytes each stores. A `\x` escape is followed by a character
 # that is not a hex digit, which C would read as part of it.
 STR_PIECES = [(c, 1) for c in 'abcxyz AZ09.,?'] + [
@@ -533,7 +595,7 @@ def function(i):
   helpers it calls)."""
   kind = random.choice(['expr', 'expr', 'expr', 'bool', 'bits', 'float', 'store', 'bitstore',
                         'litstore', 'call', 'mixed', 'mixed', 'structs', 'structs', 'arrays',
-                        'arrays', 'strings'])
+                        'arrays', 'strings', 'pre', 'pre'])
   helpers = ''
   fam = random.choice(FAMILIES)
   ts = [random.choice(fam) for _ in range(random.choice([1, 2, 2, 3]))]
@@ -583,6 +645,9 @@ def function(i):
   elif kind == 'strings':
     rt = 'uint64_t'
     helpers, params, body = strings(i)
+  elif kind == 'pre':
+    rt = 'uint64_t'
+    helpers, params, body = pre(i, random.choice(list(INTS)))
   else:
     m, rt, _ = random.choice(FIELDS)
     op = random.choice(['+=', '-=', '*=', '&=', '|=', '^=', '<<=', '='])
@@ -984,8 +1049,8 @@ def main():
 
   # `strnlen` is POSIX's.
   c = ('#define _POSIX_C_SOURCE 200809L\n'
-       '#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
-       '#include <string.h>\n' + BITS_STRUCT)
+       '#include <assert.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n'
+       '#include <stdlib.h>\n#include <string.h>\n' + BITS_STRUCT)
   decls = []
   for rt, name, params, body, _, _, helpers in fs:
     decls.append(helpers + f'{rt} {name}({", ".join(f"{t} {v}" for t, v in params)}) {{ {body} }}\n')
