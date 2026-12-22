@@ -3,6 +3,7 @@
 
   docs/compilers/fuzz.py SEED COUNT [--printed [--cerberus [IMAGE]] [--compcert IMAGE]
                                     [--record FILE]] [--keep DIR]
+  docs/compilers/fuzz.py --self-test
 
 Run from the repository root, after `lake build`. Writes COUNT random functions, each returning one
 expression, storing them to a narrow variable or a bit field, storing a negated or parenthesized
@@ -46,6 +47,8 @@ literals, no floating value converted to an integer.
 """
 import argparse
 import collections
+import contextlib
+import io
 import os
 import random
 import re
@@ -746,6 +749,9 @@ def used_only(text):
   """The printed C `text` without the types and static variables it declares for other functions,
   which Cerberus would elaborate too: it fails on some, as on an array of unions initialized
   through a member."""
+  # `c_source% [f]` prints every declaration of the module, not only those `f` reaches; once it
+  # prints only those, this goes. A removal it should not make leaves C the oracles fail to
+  # compile, which `compare_oracles` counts as a difference.
   while True:
     decls = collections.defaultdict(list)
     for m in re.finditer(DECLS, text, re.M):
@@ -791,12 +797,14 @@ def run_oracle(image, command, out, cases):
 
 
 def cerberus_answer(text):
-  """What a run of `cerberus --exec --batch` says: the value printed, or `undefined`."""
+  """What a run of `cerberus --exec --batch` says: the value printed, or `undefined` and the kind
+  of undefined behaviour Cerberus names, as `undefined UB036_exceptional_condition`."""
   if m := re.match(r'(?:Time spent.*\n)?Defined \{.*?stdout: "(.*?)\\n"', text):
     return m[1]
   if re.match(r'(?:Time spent.*\n)?Undefined \{', text):
-    return 'undefined'
-  return 'error: ' + ' '.join(text.split())[:300]
+    m = re.search(r'ub: "(\w+)"', text)
+    return f'undefined {m[1] if m else "?"}'
+  return 'error: ' + (' '.join(text.split())[:300] or 'no output, as when the run times out')
 
 
 def compcert_answer(text):
@@ -804,17 +812,19 @@ def compcert_answer(text):
   if 'ERROR: Undefined behavior' in text:
     return 'undefined'
   lines = text.strip().splitlines()
-  return lines[0] if len(lines) == 1 else 'error: ' + ' '.join(text.split())[:300]
+  return lines[0] if len(lines) == 1 else 'error: ' + (' '.join(text.split())[:300] or 'no output')
 
 
 def oracle_results(fs, texts, sem, out, seed, cerberus, compcert):
   """The answers of Cerberus and of CompCert's interpreter, those whose image is given, on each
-  input of each printed function whose run the semantics covers: {name: {(i, k): answer}}."""
-  cases = []
+  input of each printed function whose run the semantics covers, {name: {(i, k): answer}}, and
+  the program each function was run as, {i: text}."""
+  cases, programs = [], {}
   for i in sorted(texts):
     inputs = [k for k, s in enumerate(sem.get(i, [])) if s not in ('outside', 'fuel')]
     if inputs:
-      open(os.path.join(out, f'oracle{seed}_{i}.c'), 'w').write(oracle_program(fs[i], texts[i], inputs))
+      programs[i] = oracle_program(fs[i], texts[i], inputs)
+      open(os.path.join(out, f'oracle{seed}_{i}.c'), 'w').write(programs[i])
       cases += [(i, k) for k in inputs]
   files = [(f'oracle{seed}_{i}.c', k) for i, k in cases]
   got = {}
@@ -824,43 +834,93 @@ def oracle_results(fs, texts, sem, out, seed, cerberus, compcert):
   if compcert:
     runs = run_oracle(compcert, 'ccomp -interp -quiet -DK=$1 $0', out, files)
     got['compcert'] = {c: compcert_answer(runs[p]) for c, p in zip(cases, files)}
-  return got
+  return got, programs
 
 
-def compare_oracles(fs, sem, oracles):
-  """Prints how the semantics' answers compare with the oracles': the number that differ.
+# The kinds of undefined behaviour Cerberus may find where the semantics has a value, since it
+# wraps them as `-fwrapv` does: signed overflow (C11 6.5p5), and a signed left shift of a negative
+# or past the type's range (6.5.7p4).
+ISO_ONLY = ['UB036_exceptional_condition', 'UB052a_negative_left_shift',
+            'UB052b_non_representable_left_shift']
+# A string literal with the escape `\?`, which the pinned Cerberus fails to decode, with this
+# message: the one failure of it on printed C that is known.
+ESCAPE = re.compile(r'"(?:[^"\\\n]|\\.)*\\\?')
+ESCAPE_FAILURE = 'decode_character_constant'
+
+
+def judge(name, want, got, program):
+  """How the answer `got` of the oracle `name` on a run of `program` compares with the
+  semantics' `want`: `same`, `iso` (undefined in ISO C only, through a kind of `ISO_ONLY`),
+  `failed` (Cerberus's known failure on `\\?`) or `differ`."""
+  if got == want or (want == 'undefined' and got.startswith('undefined ')):
+    return 'same'
+  if name == 'cerberus':
+    if got.removeprefix('undefined ') in ISO_ONLY and re.fullmatch(r'-?\d+', want):
+      return 'iso'
+    if got.startswith('error: ') and ESCAPE_FAILURE in got and ESCAPE.search(program):
+      return 'failed'
+  return 'differ'
+
+
+def compare_oracles(fs, sem, oracles, programs):
+  """Prints how the semantics' answers compare with the oracles' (see `judge`): the number that
+  differ.
 
   CompCert C wraps signed overflow, as the semantics does, so their answers must be the same.
-  Cerberus follows ISO C, where signed overflow is undefined: its value must be the semantics',
-  and where the semantics is undefined Cerberus must be too, but an input undefined in Cerberus
-  alone is counted, not a difference. A run the oracle fails, as Cerberus does on the escape `\\?`
-  in a string, is counted too: GCC and Clang compile the same C."""
+  Cerberus follows ISO C: its value must be the semantics', and where the semantics is undefined
+  Cerberus must be too. Where Cerberus alone is undefined, through signed overflow or a signed
+  left shift, the input is counted, not a difference; so is a run Cerberus fails on the
+  escape `\\?` in a string, which GCC and Clang compile. Any other answer is a difference."""
   differ = 0
   for name, answers in oracles.items():
-    same = iso_only = wrong = failed = 0
+    counts = collections.Counter()
     for (i, k), got in sorted(answers.items()):
       want = sem[i][k]
-      if want == got:
-        same += 1
-        continue
-      if name == 'cerberus' and got == 'undefined':
-        iso_only += 1
-        continue
-      if got.startswith('error: '):
-        failed += 1
-        what = 'FAILED'
-      else:
-        wrong += 1
-        what = 'DIFF'
-      f = fs[i]
-      print(f'{name.upper()} {what}', source(f),
-            f[4][k], 'semantics', want, name, got)
-    print(f'  semantics against {name}: {same} same, {wrong} differ' +
-          (f', {iso_only} undefined in ISO C only' if name == 'cerberus' else '') +
-          f', {failed} that {name} failed to run, of {len(answers)} inputs of '
-          f'{len({i for i, _ in answers})} functions')
-    differ += wrong
+      verdict = judge(name, want, got, programs[i])
+      counts[verdict] += 1
+      if verdict in ('differ', 'failed'):
+        f = fs[i]
+        print(f'{name.upper()} {"DIFF" if verdict == "differ" else "FAILED"}', source(f),
+              f[4][k], 'semantics', want, name, got)
+    print(f'  semantics against {name}: {counts["same"]} same, {counts["differ"]} differ' +
+          (f', {counts["iso"]} undefined in ISO C only, {counts["failed"]} that it failed to run '
+           'on `\\?`' if name == 'cerberus' else '') +
+          f', of {len(answers)} inputs of {len({i for i, _ in answers})} functions')
+    differ += counts['differ']
   return differ
+
+
+def self_test():
+  """Checks that `compare_oracles` counts as a difference each answer it must, on made-up ones."""
+  plain, escape = 'int32_t f0(int32_t x) { return x; }', 'static int8_t g[3] = "\\?";'
+  bad = 'error: cerberus: internal error: decode_character_constant, started like an octal constant'
+  cases = [  # oracle, semantics, oracle's answer, program, verdict
+      ('cerberus', '5', '5', plain, 'same'),
+      ('cerberus', 'undefined', 'undefined UB045a_division_by_zero', plain, 'same'),
+      ('cerberus', '5', 'undefined UB036_exceptional_condition', plain, 'iso'),
+      ('cerberus', '-5', 'undefined UB052a_negative_left_shift', plain, 'iso'),
+      ('cerberus', '0', 'undefined UB052b_non_representable_left_shift', plain, 'iso'),
+      ('cerberus', '5', bad, escape, 'failed'),
+      ('cerberus', '5', '6', plain, 'differ'),
+      ('cerberus', 'undefined', '6', plain, 'differ'),
+      ('cerberus', '5', 'undefined UB_CERB002a_out_of_bound_load', plain, 'differ'),
+      ('cerberus', 'outside', 'undefined UB036_exceptional_condition', plain, 'differ'),
+      ('cerberus', '5', bad, plain, 'differ'),
+      ('cerberus', '5', 'error: no output, as when the run times out', escape, 'differ'),
+      ('compcert', '5', '5', plain, 'same'),
+      ('compcert', 'undefined', 'undefined', plain, 'same'),
+      ('compcert', '5', 'undefined', plain, 'differ'),
+      ('compcert', '5', 'error: Stuck state', escape, 'differ'),
+  ]
+  for name, want, got, program, verdict in cases:
+    assert judge(name, want, got, program) == verdict, (name, want, got, verdict)
+  # Each case run through `compare_oracles` as an input of its own, with its own program.
+  f = ('int32_t', 'f0', [('int32_t', 'x')], 'return x;', [[k] for k in range(len(cases))], 'expr', '')
+  sem = {0: [c[1] for c in cases]}
+  for k, (name, _, got, program, verdict) in enumerate(cases):
+    with contextlib.redirect_stdout(io.StringIO()):
+      n = compare_oracles([f], sem, {name: {(0, k): got}}, {0: program})
+    assert n == (verdict == 'differ'), (name, got, verdict)
 
 
 def record(path, seed, fs, decls, answers):
@@ -876,10 +936,16 @@ def record(path, seed, fs, decls, answers):
           f'{path}`: do not edit. -/\n\nset_option linter.all false\n\n'
           f'namespace CStyleTest.{name}\n\n' +
           ''.join(decls[i] for i in ran) + '\nopen CStyle.Ext.Api\n\n' + SEM_RESULT +
-          '\n/-- Whether the semantics\' answer `s` agrees with Cerberus\'s `c`. Cerberus follows ISO C, in\n'
-          'which signed overflow and a left shift of a negative are undefined, and the semantics\n'
-          'wraps them as `-fwrapv` does: where Cerberus is undefined, the semantics may have a value. -/\n'
-          'def cerberus (s c : String) : Bool := s == c || c == "undefined"\n')
+          '\n/-- The undefined behaviour Cerberus may find where the semantics has a value: ISO C leaves\n'
+          'signed overflow and a signed left shift of a negative or past its type undefined, and the\n'
+          'semantics wraps them as `-fwrapv` does. -/\n'
+          'def isoOnly : List String := [\n' +
+          ',\n'.join(f'  "undefined {k}"' for k in ISO_ONLY) + ']\n\n'
+          '/-- Whether the semantics\' answer `s` agrees with Cerberus\'s `c`: the same value, undefined\n'
+          'in both, or a value where Cerberus finds one of `isoOnly`. -/\n'
+          'def cerberus (s c : String) : Bool :=\n'
+          '  s == c || (s == "undefined" && c.startsWith "undefined ") ||\n'
+          '    (isoOnly.contains c && s.toInt?.isSome)\n')
   for i in ran:
     f = fs[i]
     text += f'\ndef {f[1]}_ast : CStyle.CAst.Prog := c_ast% [{f[1]}]\n'
@@ -891,8 +957,8 @@ def record(path, seed, fs, decls, answers):
 
 def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-  ap.add_argument('seed', type=int)
-  ap.add_argument('count', type=int)
+  ap.add_argument('seed', type=int, nargs='?')
+  ap.add_argument('count', type=int, nargs='?')
   ap.add_argument('--keep', help='write the C and Lean files here, and keep them')
   ap.add_argument('--printed', action='store_true',
                   help='also compare the functions printed as C by c_source%%')
@@ -905,7 +971,16 @@ def main():
   ap.add_argument('--record', metavar='FILE',
                   help="with --cerberus, write the functions Cerberus ran and its answers to FILE "
                        'as a Lean test of the semantics')
+  ap.add_argument('--self-test', action='store_true',
+                  help='only check that the comparison with --cerberus and --compcert fails where '
+                       'it must, on made-up answers; it runs before every such comparison too')
   args = ap.parse_args()
+  if args.self_test:
+    self_test()
+    print('self-test passed')
+    return
+  if args.count is None:
+    ap.error('SEED and COUNT are needed')
   if (args.cerberus or args.compcert) and not args.printed:
     ap.error('--cerberus and --compcert need --printed')
   if args.record and not args.cerberus:
@@ -1012,8 +1087,9 @@ def main():
       print(f'  {n:5} {reason}')
     differ += wrong
     if args.cerberus or args.compcert:
-      oracles = oracle_results(fs, texts, sem, out, args.seed, args.cerberus, args.compcert)
-      wrong = compare_oracles(fs, sem, oracles)
+      self_test()
+      oracles, programs = oracle_results(fs, texts, sem, out, args.seed, args.cerberus, args.compcert)
+      wrong = compare_oracles(fs, sem, oracles, programs)
       # A difference is a bug to fix, not an answer to record.
       if args.record and not wrong:
         record(args.record, args.seed, fs, decls, oracles['cerberus'])

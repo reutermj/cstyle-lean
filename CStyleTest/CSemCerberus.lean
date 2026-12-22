@@ -189,10 +189,19 @@ def semResult : CStyle.CAst.Res (Option Int × List Int × CStyle.CAst.Globals) 
   | .fuel => "fuel"
   | .outside => "outside"
 
-/-- Whether the semantics' answer `s` agrees with Cerberus's `c`. Cerberus follows ISO C, in
-which signed overflow and a left shift of a negative are undefined, and the semantics
-wraps them as `-fwrapv` does: where Cerberus is undefined, the semantics may have a value. -/
-def cerberus (s c : String) : Bool := s == c || c == "undefined"
+/-- The undefined behaviour Cerberus may find where the semantics has a value: ISO C leaves
+signed overflow and a signed left shift of a negative or past its type undefined, and the
+semantics wraps them as `-fwrapv` does. -/
+def isoOnly : List String := [
+  "undefined UB036_exceptional_condition",
+  "undefined UB052a_negative_left_shift",
+  "undefined UB052b_non_representable_left_shift"]
+
+/-- Whether the semantics' answer `s` agrees with Cerberus's `c`: the same value, undefined
+in both, or a value where Cerberus finds one of `isoOnly`. -/
+def cerberus (s c : String) : Bool :=
+  s == c || (s == "undefined" && c.startsWith "undefined ") ||
+    (isoOnly.contains c && s.toInt?.isSome)
 
 def f2_ast : CStyle.CAst.Prog := c_ast% [f2]
 #guard cerberus (semResult (f2_ast.call .wrapv 10000 "f2" [(7), (127)])) "0"
@@ -243,9 +252,9 @@ def f25_ast : CStyle.CAst.Prog := c_ast% [f25]
 #guard cerberus (semResult (f25_ast.call .wrapv 10000 "f25" [(65535), (-31627), (65535)])) "255"
 
 def f26_ast : CStyle.CAst.Prog := c_ast% [f26]
-#guard cerberus (semResult (f26_ast.call .wrapv 10000 "f26" [(-2147483647)])) "undefined"
-#guard cerberus (semResult (f26_ast.call .wrapv 10000 "f26" [(2147483647)])) "undefined"
-#guard cerberus (semResult (f26_ast.call .wrapv 10000 "f26" [(1073741824)])) "undefined"
+#guard cerberus (semResult (f26_ast.call .wrapv 10000 "f26" [(-2147483647)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f26_ast.call .wrapv 10000 "f26" [(2147483647)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f26_ast.call .wrapv 10000 "f26" [(1073741824)])) "undefined UB036_exceptional_condition"
 #guard cerberus (semResult (f26_ast.call .wrapv 10000 "f26" [(5)])) "0"
 
 def f30_ast : CStyle.CAst.Prog := c_ast% [f30]
@@ -255,10 +264,10 @@ def f30_ast : CStyle.CAst.Prog := c_ast% [f30]
 #guard cerberus (semResult (f30_ast.call .wrapv 10000 "f30" [(251), (45)])) "162"
 
 def f33_ast : CStyle.CAst.Prog := c_ast% [f33]
-#guard cerberus (semResult (f33_ast.call .wrapv 10000 "f33" [(0), (127)])) "undefined"
-#guard cerberus (semResult (f33_ast.call .wrapv 10000 "f33" [(128), (-128)])) "undefined"
-#guard cerberus (semResult (f33_ast.call .wrapv 10000 "f33" [(3), (64)])) "undefined"
-#guard cerberus (semResult (f33_ast.call .wrapv 10000 "f33" [(128), (-128)])) "undefined"
+#guard cerberus (semResult (f33_ast.call .wrapv 10000 "f33" [(0), (127)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f33_ast.call .wrapv 10000 "f33" [(128), (-128)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f33_ast.call .wrapv 10000 "f33" [(3), (64)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f33_ast.call .wrapv 10000 "f33" [(128), (-128)])) "undefined UB052a_negative_left_shift"
 
 def f35_ast : CStyle.CAst.Prog := c_ast% [f35]
 #guard cerberus (semResult (f35_ast.call .wrapv 10000 "f35" [(16384), (16384)])) "49151"
@@ -280,9 +289,9 @@ def f39_ast : CStyle.CAst.Prog := c_ast% [f39]
 
 def f47_ast : CStyle.CAst.Prog := c_ast% [f47]
 #guard cerberus (semResult (f47_ast.call .wrapv 10000 "f47" [(6), (8), (-2147483647)])) "1"
-#guard cerberus (semResult (f47_ast.call .wrapv 10000 "f47" [(52), (2147483647), (1)])) "undefined"
+#guard cerberus (semResult (f47_ast.call .wrapv 10000 "f47" [(52), (2147483647), (1)])) "undefined UB036_exceptional_condition"
 #guard cerberus (semResult (f47_ast.call .wrapv 10000 "f47" [(9), (2106314154), (4)])) "1"
-#guard cerberus (semResult (f47_ast.call .wrapv 10000 "f47" [(0), (1), (2147483647)])) "undefined"
+#guard cerberus (semResult (f47_ast.call .wrapv 10000 "f47" [(0), (1), (2147483647)])) "undefined UB036_exceptional_condition"
 
 def f49_ast : CStyle.CAst.Prog := c_ast% [f49]
 #guard cerberus (semResult (f49_ast.call .wrapv 10000 "f49" [(255), (128), (0)])) "2040"
@@ -327,10 +336,10 @@ def f64_ast : CStyle.CAst.Prog := c_ast% [f64]
 #guard cerberus (semResult (f64_ast.call .wrapv 10000 "f64" [(255), (128)])) "0"
 
 def f65_ast : CStyle.CAst.Prog := c_ast% [f65]
-#guard cerberus (semResult (f65_ast.call .wrapv 10000 "f65" [(-2147483647), (2147483647)])) "undefined"
-#guard cerberus (semResult (f65_ast.call .wrapv 10000 "f65" [(3), (-2147483647)])) "undefined"
-#guard cerberus (semResult (f65_ast.call .wrapv 10000 "f65" [(-759643526), (5)])) "undefined"
-#guard cerberus (semResult (f65_ast.call .wrapv 10000 "f65" [(-2147483647), (-2147483647)])) "undefined"
+#guard cerberus (semResult (f65_ast.call .wrapv 10000 "f65" [(-2147483647), (2147483647)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f65_ast.call .wrapv 10000 "f65" [(3), (-2147483647)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f65_ast.call .wrapv 10000 "f65" [(-759643526), (5)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f65_ast.call .wrapv 10000 "f65" [(-2147483647), (-2147483647)])) "undefined UB036_exceptional_condition"
 
 def f79_ast : CStyle.CAst.Prog := c_ast% [f79]
 #guard cerberus (semResult (f79_ast.call .wrapv 10000 "f79" [(206), (255)])) "206"
@@ -359,7 +368,7 @@ def f91_ast : CStyle.CAst.Prog := c_ast% [f91]
 def f93_ast : CStyle.CAst.Prog := c_ast% [f93]
 #guard cerberus (semResult (f93_ast.call .wrapv 10000 "f93" [(173), (-99709769), (1073741824)])) "-1173451593"
 #guard cerberus (semResult (f93_ast.call .wrapv 10000 "f93" [(255), (-2147483647), (-175505358)])) "-1971978289"
-#guard cerberus (semResult (f93_ast.call .wrapv 10000 "f93" [(244), (-2147483647), (5)])) "undefined"
+#guard cerberus (semResult (f93_ast.call .wrapv 10000 "f93" [(244), (-2147483647), (5)])) "undefined UB036_exceptional_condition"
 #guard cerberus (semResult (f93_ast.call .wrapv 10000 "f93" [(128), (2147483647), (8)])) "2147483639"
 
 def f94_ast : CStyle.CAst.Prog := c_ast% [f94]
@@ -369,7 +378,7 @@ def f94_ast : CStyle.CAst.Prog := c_ast% [f94]
 #guard cerberus (semResult (f94_ast.call .wrapv 10000 "f94" [(4294967295), (0), (255)])) "0"
 
 def f95_ast : CStyle.CAst.Prog := c_ast% [f95]
-#guard cerberus (semResult (f95_ast.call .wrapv 10000 "f95" [(2147483647), (-9223372036854775807), (-9223372036854775807)])) "undefined"
+#guard cerberus (semResult (f95_ast.call .wrapv 10000 "f95" [(2147483647), (-9223372036854775807), (-9223372036854775807)])) "undefined UB036_exceptional_condition"
 #guard cerberus (semResult (f95_ast.call .wrapv 10000 "f95" [(9), (7), (4611686018427387904)])) "232"
 #guard cerberus (semResult (f95_ast.call .wrapv 10000 "f95" [(2147483647), (5), (1)])) "127"
 #guard cerberus (semResult (f95_ast.call .wrapv 10000 "f95" [(2147483647), (4611686018427387904), (-7308970760480903292)])) "1674686340"
@@ -382,15 +391,15 @@ def f99_ast : CStyle.CAst.Prog := c_ast% [f99]
 
 def f104_ast : CStyle.CAst.Prog := c_ast% [f104]
 #guard cerberus (semResult (f104_ast.call .wrapv 10000 "f104" [(127)])) "1016"
-#guard cerberus (semResult (f104_ast.call .wrapv 10000 "f104" [(-127)])) "undefined"
+#guard cerberus (semResult (f104_ast.call .wrapv 10000 "f104" [(-127)])) "undefined UB052a_negative_left_shift"
 #guard cerberus (semResult (f104_ast.call .wrapv 10000 "f104" [(6)])) "48"
-#guard cerberus (semResult (f104_ast.call .wrapv 10000 "f104" [(-128)])) "undefined"
+#guard cerberus (semResult (f104_ast.call .wrapv 10000 "f104" [(-128)])) "undefined UB052a_negative_left_shift"
 
 def f106_ast : CStyle.CAst.Prog := c_ast% [f106]
-#guard cerberus (semResult (f106_ast.call .wrapv 10000 "f106" [(152), (2147483647)])) "undefined"
+#guard cerberus (semResult (f106_ast.call .wrapv 10000 "f106" [(152), (2147483647)])) "undefined UB036_exceptional_condition"
 #guard cerberus (semResult (f106_ast.call .wrapv 10000 "f106" [(87), (6)])) "266"
 #guard cerberus (semResult (f106_ast.call .wrapv 10000 "f106" [(0), (2027565820)])) "-256"
-#guard cerberus (semResult (f106_ast.call .wrapv 10000 "f106" [(128), (1073741824)])) "undefined"
+#guard cerberus (semResult (f106_ast.call .wrapv 10000 "f106" [(128), (1073741824)])) "undefined UB036_exceptional_condition"
 
 def f107_ast : CStyle.CAst.Prog := c_ast% [f107]
 #guard cerberus (semResult (f107_ast.call .wrapv 10000 "f107" [(9223372036854775807), (4611686018427387904), (4)])) "2147483647"
@@ -406,9 +415,9 @@ def f110_ast : CStyle.CAst.Prog := c_ast% [f110]
 
 def f112_ast : CStyle.CAst.Prog := c_ast% [f112]
 #guard cerberus (semResult (f112_ast.call .wrapv 10000 "f112" [(8), (-2147483647), (5)])) "0"
-#guard cerberus (semResult (f112_ast.call .wrapv 10000 "f112" [(-9223372036854775807), (1225516057), (248570864)])) "undefined"
-#guard cerberus (semResult (f112_ast.call .wrapv 10000 "f112" [(-9223372036854775807), (1073741824), (1)])) "undefined"
-#guard cerberus (semResult (f112_ast.call .wrapv 10000 "f112" [(4611686018427387904), (2147483647), (-2147483647)])) "undefined"
+#guard cerberus (semResult (f112_ast.call .wrapv 10000 "f112" [(-9223372036854775807), (1225516057), (248570864)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f112_ast.call .wrapv 10000 "f112" [(-9223372036854775807), (1073741824), (1)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f112_ast.call .wrapv 10000 "f112" [(4611686018427387904), (2147483647), (-2147483647)])) "undefined UB036_exceptional_condition"
 
 def f114_ast : CStyle.CAst.Prog := c_ast% [f114]
 #guard cerberus (semResult (f114_ast.call .wrapv 10000 "f114" [(-33)])) "32"
@@ -483,10 +492,10 @@ def f151_ast : CStyle.CAst.Prog := c_ast% [f151]
 #guard cerberus (semResult (f151_ast.call .wrapv 10000 "f151" [(6)])) "1"
 
 def f153_ast : CStyle.CAst.Prog := c_ast% [f153]
-#guard cerberus (semResult (f153_ast.call .wrapv 10000 "f153" [(-128), (101)])) "undefined"
-#guard cerberus (semResult (f153_ast.call .wrapv 10000 "f153" [(127), (128)])) "undefined"
-#guard cerberus (semResult (f153_ast.call .wrapv 10000 "f153" [(64), (130)])) "undefined"
-#guard cerberus (semResult (f153_ast.call .wrapv 10000 "f153" [(64), (128)])) "undefined"
+#guard cerberus (semResult (f153_ast.call .wrapv 10000 "f153" [(-128), (101)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f153_ast.call .wrapv 10000 "f153" [(127), (128)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f153_ast.call .wrapv 10000 "f153" [(64), (130)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f153_ast.call .wrapv 10000 "f153" [(64), (128)])) "undefined UB036_exceptional_condition"
 
 def f158_ast : CStyle.CAst.Prog := c_ast% [f158]
 #guard cerberus (semResult (f158_ast.call .wrapv 10000 "f158" [(607351069), (1)])) "7848329958"
@@ -549,9 +558,9 @@ def f176_ast : CStyle.CAst.Prog := c_ast% [f176]
 #guard cerberus (semResult (f176_ast.call .wrapv 10000 "f176" [(-128), (-128)])) "-12"
 
 def f178_ast : CStyle.CAst.Prog := c_ast% [f178]
-#guard cerberus (semResult (f178_ast.call .wrapv 10000 "f178" [(28), (255)])) "undefined"
-#guard cerberus (semResult (f178_ast.call .wrapv 10000 "f178" [(2), (255)])) "undefined"
-#guard cerberus (semResult (f178_ast.call .wrapv 10000 "f178" [(255), (194)])) "undefined"
+#guard cerberus (semResult (f178_ast.call .wrapv 10000 "f178" [(28), (255)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f178_ast.call .wrapv 10000 "f178" [(2), (255)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f178_ast.call .wrapv 10000 "f178" [(255), (194)])) "undefined UB052a_negative_left_shift"
 #guard cerberus (semResult (f178_ast.call .wrapv 10000 "f178" [(0), (37)])) "8"
 
 def f183_ast : CStyle.CAst.Prog := c_ast% [f183]
@@ -633,10 +642,10 @@ def f219_ast : CStyle.CAst.Prog := c_ast% [f219]
 #guard cerberus (semResult (f219_ast.call .wrapv 10000 "f219" [(0), (232)])) "0"
 
 def f220_ast : CStyle.CAst.Prog := c_ast% [f220]
-#guard cerberus (semResult (f220_ast.call .wrapv 10000 "f220" [(10)])) "undefined"
-#guard cerberus (semResult (f220_ast.call .wrapv 10000 "f220" [(6)])) "undefined"
-#guard cerberus (semResult (f220_ast.call .wrapv 10000 "f220" [(-128)])) "undefined"
-#guard cerberus (semResult (f220_ast.call .wrapv 10000 "f220" [(-128)])) "undefined"
+#guard cerberus (semResult (f220_ast.call .wrapv 10000 "f220" [(10)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f220_ast.call .wrapv 10000 "f220" [(6)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f220_ast.call .wrapv 10000 "f220" [(-128)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f220_ast.call .wrapv 10000 "f220" [(-128)])) "undefined UB052a_negative_left_shift"
 
 def f221_ast : CStyle.CAst.Prog := c_ast% [f221]
 #guard cerberus (semResult (f221_ast.call .wrapv 10000 "f221" [(4), (255)])) "255"
@@ -693,10 +702,10 @@ def f252_ast : CStyle.CAst.Prog := c_ast% [f252]
 #guard cerberus (semResult (f252_ast.call .wrapv 10000 "f252" [(64), (0), (-128)])) "127"
 
 def f253_ast : CStyle.CAst.Prog := c_ast% [f253]
-#guard cerberus (semResult (f253_ast.call .wrapv 10000 "f253" [(183), (2)])) "undefined"
-#guard cerberus (semResult (f253_ast.call .wrapv 10000 "f253" [(255), (0)])) "undefined"
-#guard cerberus (semResult (f253_ast.call .wrapv 10000 "f253" [(255), (0)])) "undefined"
-#guard cerberus (semResult (f253_ast.call .wrapv 10000 "f253" [(86), (3)])) "undefined"
+#guard cerberus (semResult (f253_ast.call .wrapv 10000 "f253" [(183), (2)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f253_ast.call .wrapv 10000 "f253" [(255), (0)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f253_ast.call .wrapv 10000 "f253" [(255), (0)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f253_ast.call .wrapv 10000 "f253" [(86), (3)])) "undefined UB052a_negative_left_shift"
 
 def f257_ast : CStyle.CAst.Prog := c_ast% [f257]
 #guard cerberus (semResult (f257_ast.call .wrapv 10000 "f257" [(255)])) "251"
@@ -783,10 +792,10 @@ def f316_ast : CStyle.CAst.Prog := c_ast% [f316]
 #guard cerberus (semResult (f316_ast.call .wrapv 10000 "f316" [(0), (4294967295), (4294967295)])) "4294967295"
 
 def f320_ast : CStyle.CAst.Prog := c_ast% [f320]
-#guard cerberus (semResult (f320_ast.call .wrapv 10000 "f320" [(4715476865388257622), (1073741824)])) "undefined"
-#guard cerberus (semResult (f320_ast.call .wrapv 10000 "f320" [(4611686018427387904), (2147483647)])) "undefined"
-#guard cerberus (semResult (f320_ast.call .wrapv 10000 "f320" [(4611686018427387904), (2147483647)])) "undefined"
-#guard cerberus (semResult (f320_ast.call .wrapv 10000 "f320" [(4611686018427387904), (-624765236)])) "undefined"
+#guard cerberus (semResult (f320_ast.call .wrapv 10000 "f320" [(4715476865388257622), (1073741824)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f320_ast.call .wrapv 10000 "f320" [(4611686018427387904), (2147483647)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f320_ast.call .wrapv 10000 "f320" [(4611686018427387904), (2147483647)])) "undefined UB036_exceptional_condition"
+#guard cerberus (semResult (f320_ast.call .wrapv 10000 "f320" [(4611686018427387904), (-624765236)])) "undefined UB036_exceptional_condition"
 
 def f321_ast : CStyle.CAst.Prog := c_ast% [f321]
 #guard cerberus (semResult (f321_ast.call .wrapv 10000 "f321" [(76), (128)])) "131"
@@ -802,7 +811,7 @@ def f322_ast : CStyle.CAst.Prog := c_ast% [f322]
 
 def f324_ast : CStyle.CAst.Prog := c_ast% [f324]
 #guard cerberus (semResult (f324_ast.call .wrapv 10000 "f324" [(-128), (3)])) "198"
-#guard cerberus (semResult (f324_ast.call .wrapv 10000 "f324" [(127), (-108)])) "undefined"
+#guard cerberus (semResult (f324_ast.call .wrapv 10000 "f324" [(127), (-108)])) "undefined UB052a_negative_left_shift"
 #guard cerberus (semResult (f324_ast.call .wrapv 10000 "f324" [(-30), (1)])) "66"
 #guard cerberus (semResult (f324_ast.call .wrapv 10000 "f324" [(127), (64)])) "4224"
 
@@ -813,8 +822,8 @@ def f333_ast : CStyle.CAst.Prog := c_ast% [f333]
 #guard cerberus (semResult (f333_ast.call .wrapv 10000 "f333" [(-27354)])) "91"
 
 def f334_ast : CStyle.CAst.Prog := c_ast% [f334]
-#guard cerberus (semResult (f334_ast.call .wrapv 10000 "f334" [(28), (-128)])) "undefined"
-#guard cerberus (semResult (f334_ast.call .wrapv 10000 "f334" [(0), (-78)])) "undefined"
+#guard cerberus (semResult (f334_ast.call .wrapv 10000 "f334" [(28), (-128)])) "undefined UB052a_negative_left_shift"
+#guard cerberus (semResult (f334_ast.call .wrapv 10000 "f334" [(0), (-78)])) "undefined UB052a_negative_left_shift"
 #guard cerberus (semResult (f334_ast.call .wrapv 10000 "f334" [(128), (64)])) "0"
 #guard cerberus (semResult (f334_ast.call .wrapv 10000 "f334" [(0), (64)])) "0"
 
@@ -1029,9 +1038,9 @@ def f441_ast : CStyle.CAst.Prog := c_ast% [f441]
 #guard cerberus (semResult (f441_ast.call .wrapv 10000 "f441" [(0), (128)])) "1"
 
 def f445_ast : CStyle.CAst.Prog := c_ast% [f445]
-#guard cerberus (semResult (f445_ast.call .wrapv 10000 "f445" [(9223372036854775807)])) "undefined"
+#guard cerberus (semResult (f445_ast.call .wrapv 10000 "f445" [(9223372036854775807)])) "undefined UB036_exceptional_condition"
 #guard cerberus (semResult (f445_ast.call .wrapv 10000 "f445" [(9)])) "1"
-#guard cerberus (semResult (f445_ast.call .wrapv 10000 "f445" [(9223372036854775807)])) "undefined"
+#guard cerberus (semResult (f445_ast.call .wrapv 10000 "f445" [(9223372036854775807)])) "undefined UB036_exceptional_condition"
 #guard cerberus (semResult (f445_ast.call .wrapv 10000 "f445" [(8)])) "0"
 
 def f451_ast : CStyle.CAst.Prog := c_ast% [f451]
