@@ -498,14 +498,20 @@ def strings(i):
 def loops(i):
   """A function whose loops move two counters up and down, by steps, assignments and tests, and index
   a local array of 8 with them, in bounds and out, with `break` and `continue`, and a helper whose
-  `for` over an array parameter stops at its `strlen` and moves its index in the body too. What the
-  printer knows at a loop's top of what the loop writes, and after it, decides which indexes it
-  tests: (helpers, params, body)."""
+  `for` over an array parameter stops at its `strlen` and moves its index in the body too; and a
+  `do`-`while` whose condition calls a helper that writes the static variable the body indexes with,
+  after the body keeps it within bounds, and counts the iterations in another; the function sets
+  both first, so that each call starts from the same state. What the printer
+  knows at a loop's top of what the loop writes, and after it, decides which indexes it tests:
+  (helpers, params, body)."""
   pick = random.choice
   t = pick(['uint32_t', 'int32_t', 'uint8_t', 'int16_t', 'uint64_t'])
   helpers = (f'uint32_t f{i}_scan(const uint8_t s[], uint32_t d) {{ uint32_t k = 0; '
              f'for (size_t q = 0; q {pick(["<", "<", "<="])} strlen(s); q += 1) {{ k = k * 3u + s[q]; '
-             f'{pick(["", "q += d;", "if (d > 1u) q += 1;"])} k += s[q]; }} return k; }}\n')
+             f'{pick(["", "q += d;", "if (d > 1u) q += 1;"])} k += s[q]; }} return k; }}\n'
+             f'static uint32_t w{i};\nstatic uint32_t n{i};\n'
+             f'bool f{i}_poll(void) {{ w{i} += {pick(["6u", "100u"])}; n{i} += 1u; '
+             f'return n{i} < {pick(["2u", "5u"])}; }}\n')
   idx = ['j', 'k', 'j - 1', 'k + 1', 'j + k']
   def step():
     return pick([
@@ -531,6 +537,9 @@ def loops(i):
           f'{t} j = ({t})(x % {pick(["4u", "8u", "9u"])}); {t} k = ({t})(y % 8u); '
           f'uint8_t s[3] = {{ 1, 2, (uint8_t)(x | 1u) }}; '
           f'{loop} acc = acc * 7ull + (uint64_t)a[{pick(idx)}]; '
+          f'w{i} = x % 4u; n{i} = 0u; uint32_t r = 0; '
+          f'do {{ acc = acc * 3ull + (uint64_t)a[w{i}]; w{i} = r % {pick(["2u", "4u"])}; r += 1u; }} '
+          f'while (f{i}_poll()); '
           f'return acc + (uint64_t)j * 3ull + (uint64_t)k + f{i}_scan(s, y % 3u);')
   return helpers, [('uint32_t', 'x'), ('uint32_t', 'y')], body
 
@@ -1108,9 +1117,13 @@ def main():
     calls = []
     for a in argss:
       # In Lean, a function takes the static variables it uses before its parameters: `structs`
-      # reads `ut{i}`, `strings` `g{i}`.
-      head = {'structs': f'{name} ut{i}', 'strings': f'{name} g{i}'}.get(fs[i][5], name)
+      # reads `ut{i}`, `strings` `g{i}`. `loops` writes `w{i}` and `n{i}`, which it returns after its
+      # result.
+      head = {'structs': f'{name} ut{i}', 'strings': f'{name} g{i}',
+              'loops': f'{name} w{i} n{i}'}.get(fs[i][5], name)
       call = f'({head} {" ".join(lean_arg(t, v) for (t, _), v in zip(params, a))})'
+      if fs[i][5] == 'loops':
+        call += '.1'
       calls.append(f'(if {call} then "1" else "0")' if rt == 'bool' else
                    f'toString {call}.toBits' if rt == 'double' else f'toString {call}')
     evals.append(f'#eval "R {i} " ++ " ".intercalate [{", ".join(calls)}]\n')
