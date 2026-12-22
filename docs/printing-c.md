@@ -79,17 +79,18 @@ needs neither a test from the printer nor `-fwrapv`.
 
 ### Strict printing
 
-`c_source_info%` lists each test and value of the table's first four rows the printer adds, as
-`guards`: the function, the construct, the kind (`index`, `divisor`, `division overflow`,
-`shift count`, `uninitialized`) and what C needs there, such as `i < 8u`. The bench's printed
-kernels have theirs counted in [bench/printing.md](../bench/printing.md).
+`c_source_info%` lists each test and value of the table's first four rows the printer adds, and
+each bound of `strnlen` it reduces to the array's length ([What it supports](#what-it-supports)),
+as `guards`: the function, the construct, the kind (`index`, `divisor`, `division overflow`,
+`shift count`, `strnlen bound`, `uninitialized`) and what C needs there, such as `i < 8u`. The
+bench's printed kernels have theirs counted in [bench/printing.md](../bench/printing.md).
 
 With `set_option printed.strict true` where a function is declared, `c_source%` adds none of them:
 each is an error naming what C needs, and the printed C is the source's.
 
 ```
 cannot print `elem` as C: `table [ i ]`: needs `i < 8u`, which the printer cannot show: test it
-first, or call a function of `CStyle.Checked`
+first
 ```
 
 The source shows it with a test the printer follows (`i < 8 ? table[i] : 0`, `table[i & 7]`), with
@@ -98,8 +99,10 @@ an `assert` its callers meet ([Preconditions](#preconditions)), with a function 
 parameter needs a constant, a mask or a `strnlen` bound, since the source cannot name the array's
 length. `CStyle/Checked.lean` is printed strict, and
 [CStyleTest/PrintedStrict.lean](../CStyleTest/PrintedStrict.lean) has each error and each way out.
-Signed overflow is not among them: the printed C still relies on `-fwrapv` (`prove_printed` reports
-a function whose proof needs it).
+Two meanings of the core stay under strict printing. Signed overflow wraps: the printed C still
+relies on `-fwrapv` (`prove_printed` reports a function whose proof needs it). And `strlen(a)` is
+printed reading at most the array, where C's reads on to a zero: the printer knows nothing of an
+array's elements, so the source could never show the zero, and the printed C is defined either way.
 
 A union's bytes outside the member stored keep their value, which ISO C does not promise: after any
 store to a member, C11 (6.2.6.1p7) leaves the bytes of other members that lie outside it
@@ -237,7 +240,8 @@ printed C compiles it with `-funsigned-char`, so that it would fail if the C rel
 would read on past its end to find a zero. They are printed as a call of a function the file
 defines for the array's element type, which reads no more elements than it is given, and so needs
 no libc: `strlen(s)` for an array parameter `char s[]` is `cstyle_strnlen_int8(s, s_len)`, and
-`strnlen(s, n)` for `char s[8]` is `cstyle_strnlen_int8(s, n < 8ul ? n : 8ul)`.
+`strnlen(s, n)` for `char s[8]` is `cstyle_strnlen_int8(s, n < 8ul ? n : 8ul)`, or
+`cstyle_strnlen_int8(s, n)` where `n` is known to be at most 8.
 
 A bit field's type in C is the compiler's choice: one narrower than `int` promotes to `int`, as in
 the core, and under GCC a wider one has a type of its own width, in which `+` and `<<` wrap there.

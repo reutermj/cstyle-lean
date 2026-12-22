@@ -20,7 +20,8 @@ is tested, a shift count masked, a divisor compared with 0. Interval facts from 
 around an operation leave out the tests that cannot fail. `c_source_info%` lists each test it
 adds. Under `set_option printed.strict true` where a function is declared, it adds none: each is
 an error naming what C needs there, which the source then tests, proves with an `assert` its
-callers meet, or spells as a function of `CStyle.Checked`.
+callers meet, or spells as a function of `CStyle.Checked`. `strlen` stays as the core reads it,
+at most the array: the source cannot show the zero C's would stop at.
 
 A construct whose C would not mean what the core says is an error that names it.
 -/
@@ -72,20 +73,29 @@ relies on the core's meaning for. -/
 meta structure Guard where
   fn : String
   construct : String
-  /-- `index`, `divisor`, `division overflow`, `shift count` or `uninitialized`. -/
+  /-- `index`, `divisor`, `division overflow`, `shift count`, `strnlen bound` or
+  `uninitialized`. -/
   kind : String
   /-- What C needs to hold there, as C; `none` for a variable not given a value where it is
   declared. -/
   needs : Option String
+  /-- The array parameter whose length `needs` is about, which the source cannot name. -/
+  unnamed : Option String := none
   deriving Inhabited
 
 /-- Why strict printing refuses the construct `g` is about: what the source must show. -/
 meta def Guard.reason (g : Guard) : String :=
-  match g.needs with
-  | some c => s!"needs `{c}`, which the printer cannot show: test it first, or call a function \
-      of `CStyle.Checked`"
-  | none => "needs a value where it is declared: C leaves the variable indeterminate, and the core \
-      reads 0"
+  let checked := ["divisor", "division overflow", "shift count"].contains g.kind
+  match g.needs, g.unnamed with
+  | some c, some a =>
+    let way := if g.kind == "index" then "index it with a constant, a mask or a bound from \
+      `strnlen`" else "call `strlen`, which reads at most the array"
+    s!"needs `{c}`, but the source cannot name the length of `{a}`: {way}"
+  | some c, none =>
+    s!"needs `{c}`, which the printer cannot show: test it first\
+      {if checked then ", or call a function of `CStyle.Checked`" else ""}"
+  | none, _ => "needs a value where it is declared: C leaves the variable indeterminate, and the \
+      core reads 0"
 
 meta structure PrintState where
   /-- The modules printed. -/
@@ -216,11 +226,13 @@ it, so the message quotes it. -/
 meta def refuse (s : Syntax) (why : String) : FnM α := do
   throwRefusal { fn := toString (← get).src.name, construct := stxText s, reason := why }
 
-/-- Records the guard of `kind` the printer adds to `s`, where C needs `needs`. -/
-meta def guard (s : Syntax) (kind : String) (needs : Option String) : FnM Unit := do
+/-- Records the guard of `kind` the printer adds to `s`, where C needs `needs`, about the length
+of the array parameter `unnamed` if given. -/
+meta def guard (s : Syntax) (kind : String) (needs : Option String) (unnamed : Option String := none) :
+    FnM Unit := do
   let fn := toString (← get).src.name
   modifyThe PrintState fun st =>
-    { st with guards := st.guards.push { fn, construct := stxText s, kind, needs } }
+    { st with guards := st.guards.push { fn, construct := stxText s, kind, needs, unnamed } }
 
 meta def seqOf (ss : Array S) : S :=
   if ss.isEmpty then .skip else ss.pop.foldr (fun a b => .seq a b) ss.back!
@@ -980,7 +992,7 @@ meta partial def transIndex (e s : Syntax) (n : CAst.Len) : FnM (E × Option E) 
   | .var len =>
     if l ≥ 0 && (factVar? i.e).any fun (_, x) => facts.below.contains (x, len) then
       return (i.e, none)
-    guard e "index" (some s!"{i.e.text.1} < {len}")
+    guard e "index" (some s!"{i.e.text.1} < {len}") (unnamed := stxText e[0])
     return (i.e, some (.cmp .lt .u64 (conv i .u64) (conv ⟨.var .size len, .size⟩ .u64)))
 
 /-- The object `s` names: a variable, a member, an element or `*p`. -/
@@ -1120,11 +1132,22 @@ meta partial def transStrnlen (s : Syntax) : FnM Typed := do
   let len : E := match n with
     | .const k => .lit .size k
     | .var x => .var .size x
+  -- C's `strnlen` may read `n` elements, which the core keeps to the array: a bound the printer
+  -- cannot show is at most its length is reduced to it.
   let bound ← if args.size == 1 then pure len else do
     let b ← transValue args[1]! .size
-    pure (match b.const?, n with
-      | some v, .const k => .lit .size (min v k)
-      | _, _ => .cond .size (.cmp .lt .size b len) b len)
+    let needs := (E.cmp .le .size b len).text.1
+    match b.const?, n with
+    | some v, .const k =>
+      if v > k then guard s "strnlen bound" (some needs)
+      pure (.lit .size (min v k))
+    | _, .const k =>
+      if (rangeOf (← get).facts b).2 ≤ k then pure b else
+        guard s "strnlen bound" (some needs)
+        pure (.cond .size (.cmp .lt .size b len) b len)
+    | _, .var _ =>
+      guard s "strnlen bound" (some needs) (unnamed := stxText a)
+      pure (.cond .size (.cmp .lt .size b len) b len)
   modifyThe PrintState fun st =>
     if st.strnlens.contains pl.t then st else { st with strnlens := st.strnlens.push pl.t }
   return ⟨.strnlen pl.t pl.p bound, .size⟩
