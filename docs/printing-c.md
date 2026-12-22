@@ -72,6 +72,11 @@ kept in another variable, test the index against the array's length once, and re
 Signed overflow wraps, which needs `-fwrapv`. The kernel's `-fno-strict-overflow` implies it, and
 the `cc_library` of `cstyle_api` passes it.
 
+Code can instead call a function of [CStyle/Checked.lean](../CStyle/Checked.lean) for the meaning it
+relies on, `div_or_zero_i32(a, b)` or `wrap_add_i32(a, b)` ([choices](core.md#choices)), which is
+printed as written: its body is the test, and computes signed results in unsigned arithmetic, so it
+needs neither a test from the printer nor `-fwrapv`.
+
 A union's bytes outside the member stored keep their value, which ISO C does not promise: after any
 store to a member, C11 (6.2.6.1p7) leaves the bytes of other members that lie outside it
 unspecified. GCC and Clang keep them, and the kernel relies on that too; the printed C relies on it

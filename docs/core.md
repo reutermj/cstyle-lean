@@ -230,6 +230,19 @@ from wrapping hardware:
 | Reading a local before assigning it | 0 |
 | Reading through `NULL` | 0; a write does nothing |
 
+Code that relies on one of the integer meanings can say so with a function of
+[CStyle/Checked.lean](../CStyle/Checked.lean), `import CStyle.Checked`, whose C is defined
+everywhere in ISO C, so that the printed C is the call rather than a test the printer adds or
+`-fwrapv`. Each is proved to be the core's operator, and its printed C free of undefined behaviour
+under ISO C:
+
+| Function, for `T` of `u32`, `u64`, `i32`, `i64` | The core's | Its C |
+|---|---|---|
+| `div_or_zero_T(a, b)` | `a / b` | `b == 0 ? 0 : a / b`; signed, `-1` divides by wrapping negation |
+| `rem_or_dividend_T(a, b)` | `a % b` | `b == 0 ? a : a % b`; signed, `-1` gives 0 |
+| `shl_mod_T(a, n)`, unsigned; `shr_mod_T(a, n)` | `a << n`, `a >> n` | `a << (n & 31)`, `& 63` for 64 bits |
+| `wrap_add_T`, `wrap_sub_T`, `wrap_mul_T`, `wrap_neg_T`, `wrap_shl_T`, signed | `a + b`, `a - b`, `a * b`, `-a`, `a << n` | `(int32_t)((uint32_t)a + (uint32_t)b)`, keeping the low bits as above |
+
 Unspecified in C, fixed here:
 
 | C leaves unspecified | The core |
