@@ -289,20 +289,23 @@ the machine code of the printed C are the translation of its syntax to a small p
 translation is checked by a kernel-checked theorem per function where `prove_printed` can prove
 one, and tested for all; the printing and the compiler are trusted.
 
-The small program has a semantics, `CStyle/CSem.lean`: what C, with `-fwrapv`, does with it, where
-anything C leaves undefined is `.ub`. It covers integers, `bool`, handles and fixed arrays of them;
-a program reaching a struct, a union, a bit field, a string or an array parameter, a struct used
-whole included, runs to `.outside`, and the tests below compare those by the C alone. It runs, and
-`c_ast%` gives the program `c_source%` prints as a Lean value, so it can be run on any arguments:
+The small program has a semantics, `CStyle/CSem.lean`: what C does with it, where anything C leaves
+undefined is `.ub`, in one of two dialects: ISO C's (`.iso`), where a signed result outside its
+type is undefined, and that of C compiled with `-fwrapv` (`.wrapv`), where it wraps. It covers
+integers, `bool`, handles and fixed arrays of them; a program reaching a struct, a union, a bit
+field, a string or an array parameter, a struct used whole included, runs to `.outside`, and the
+tests below compare those by the C alone. It runs, and `c_ast%` gives the program `c_source%`
+prints as a Lean value, so it can be run on any arguments:
 
 ```lean
-#eval (c_ast% Net.Implementation).call 1000 "ring_take" [3]   -- fuel, function, arguments
+-- dialect, fuel, function, arguments
+#eval (c_ast% Net.Implementation).call .iso 1000 "ring_take" [3]
 ```
 
 `prove_printed f` states and proves `f.printed`: for every value of its parameters and of the
 static variables, the program `c_source%` prints for `f` (`c_fn% f`) never does anything C leaves
-undefined, and returns what the implementation returns, writes what it writes through its pointers
-and leaves the static variables as it does:
+undefined with `-fwrapv`, and returns what the implementation returns, writes what it writes
+through its pointers and leaves the static variables as it does:
 
 ```lean
 public import CStyle.PrintProof   -- not part of `CStyle`, which every C-style file loads

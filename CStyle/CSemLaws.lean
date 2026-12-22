@@ -438,13 +438,14 @@ theorem ofInt_natCast_toNat' (x : BitVec m) : BitVec.ofInt w ↑x.toNat = x.setW
 /-! An operator computes in a type at least as wide as `int`, which `decide` checks. Rewriting the
 test in place instead makes the kernel recheck its `Decidable` instance against the whole run. -/
 
-theorem E.arith_ok (h : arithOk t = true) : E.arith op t x y = .ofOption (op.eval t x y) := by
+theorem E.arith_ok (h : arithOk t = true) :
+    E.arith .wrapv op t x y = .ofOption (op.eval t x y) := by
   simp [E.arith, h]
 
-theorem E.neg_ok (h : arithOk t = true) : E.unary false t v = .ok (t.wrap (-v)) := by
+theorem E.neg_ok (h : arithOk t = true) : E.unary .wrapv false t v = .ok (t.wrap (-v)) := by
   simp [E.unary, h]
 
-theorem E.compl_ok (h : arithOk t = true) : E.unary true t v = .ok (t.wrap (-v - 1)) := by
+theorem E.compl_ok (h : arithOk t = true) : E.unary d true t v = .ok (t.wrap (-v - 1)) := by
   simp [E.unary, h]
 
 /-- A scalar's type passes `E.scalar`, which `decide` checks. -/

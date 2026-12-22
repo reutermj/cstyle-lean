@@ -18,8 +18,8 @@ does.
 
 With --printed, also prints each function the core accepts as C (`c_source%`), compiles that with
 GCC and UBSan and, when `clang` is on PATH, with Clang at -O1, and compares the results of each with
-the core's, and those of the printed program as its semantics (`CStyle.CSem`) runs it. A function
-the printer rejects is counted.
+the core's, and those of the printed program as its semantics (`CStyle.CSem`) runs it, with
+`-fwrapv`. A function the printer rejects is counted.
 
 Functions of the kind `structs` use structs, arrays of them, pointers to them, members passed by
 `&`, and unions and arrays of them read through another member than the one written, with indexes
@@ -646,7 +646,7 @@ def elaborate(path, parts):
 
 def sem_calls(f):
   """The Lean that runs the printed function `f` by the semantics on each of its inputs."""
-  return ', '.join(f'semResult ((c_ast% [{f[1]}]).call 10000 "{f[1]}" [{", ".join(f"({v})" for v in a)}])'
+  return ', '.join(f'semResult ((c_ast% [{f[1]}]).call .wrapv 10000 "{f[1]}" [{", ".join(f"({v})" for v in a)}])'
                    for a in f[4])
 
 

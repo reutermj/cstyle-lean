@@ -12,9 +12,9 @@ public import CStyle.CSemLaws
 
 `prove_printed f` states and proves `f.printed`: for every value of `f`'s parameters and of the
 static variables, every fuel, and whatever its callees do, the program `c_source%` prints for `f`
-(`c_fn% f`) never reaches undefined behaviour in C, and if it ends it returns what `f`'s Lean
-definition returns, leaves in each `*p` what it writes there, and leaves the static variables as it
-does. For an implementation, `f`'s Lean definition is `f.impl`.
+(`c_fn% f`), compiled with `-fwrapv`, never reaches undefined behaviour in C, and if it ends it
+returns what `f`'s Lean definition returns, leaves in each `*p` what it writes there, and leaves the
+static variables as it does. For an implementation, `f`'s Lean definition is `f.impl`.
 
 The semantics is `CStyle.CSem`, and the proof `csem_prove` (see `CStyle.CSemLaws`), which the
 kernel checks with Lean's standard axioms only. It covers functions without loops, calls, arrays
@@ -251,7 +251,7 @@ open PrintProof Ext.Api in
     /-- The C that `c_source%` prints for this function is never undefined, and if it ends it does
     what the Lean function does. -/
     public theorem $name ($calls : CStyle.CAst.Calls) ($fuel : Nat) $binders* $otherBinders* :
-        (CStyle.CAst.Fn.run $calls $fuel (c_fn% $f) [$args,*] $(← globalsTerm false)).agrees
+        (CStyle.CAst.Fn.run .wrapv $calls $fuel (c_fn% $f) [$args,*] $(← globalsTerm false)).agrees
           ($res, [$outs,*], $(← globalsTerm true)) := by
       $tac:tactic)
   -- A proof that fails leaves no theorem and no error: the function is reported, as tested only.

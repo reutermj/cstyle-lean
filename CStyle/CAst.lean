@@ -75,7 +75,8 @@ def Ty.wrap (t : Ty) (v : Int) : Int :=
     let m := v % (2 ^ t.bits : Int)
     if t.signed && m > t.max then m - 2 ^ t.bits else m
 
-/-- Arithmetic operators. Signed ones wrap, which C compilers do with `-fwrapv`. -/
+/-- Arithmetic operators. Signed ones wrap in `Op.eval`, which C compilers do with `-fwrapv`; under
+ISO C, `CStyle.CSem` makes a signed result outside its type undefined. -/
 inductive Op where
   | add | sub | mul
   /-- Undefined for a zero divisor, and for the least value of a signed type divided by -1. -/

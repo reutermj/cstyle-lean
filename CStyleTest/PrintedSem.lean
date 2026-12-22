@@ -47,7 +47,7 @@ def G0 : Globals := G ⟨#[]⟩ 0 0 ⟨#[]⟩
 /-- Whether calling `f` with `args` from `g` returns `r`, writes `outs` and leaves `g'`. -/
 def runs (f : String) (args : List Int) (g : Globals) (r : Option Int) (outs : List Int)
     (g' : Globals) : Bool :=
-  P.call 100000 f args g == .ok (r, outs, g')
+  P.call .wrapv 100000 f args g == .ok (r, outs, g')
 
 /-- Whether `p` holds for every static state and every element of `xs`. -/
 def everywhere (xs : List α) (p : Arr UInt32 → Int16 → UInt32 → Arr UInt8 → α → Bool) : Bool :=
@@ -116,42 +116,78 @@ def pairs (xs : List α) (ys : List β) : List (α × β) := xs.flatMap fun x =>
 def one (ps : List (String × Ty)) (b : S) (g : Globals := {}) : Prog :=
   ⟨[⟨"f", "", ps, [], some .i32, false, b⟩], g⟩
 
+/-- What calling `p`'s `f` with `args` gives, the same in both dialects. -/
+def both (p : Prog) (args : List Int) : Option (Res (Option Int × List Int × Globals)) :=
+  let r := p.call .wrapv 10 "f" args
+  if p.call .iso 10 "f" args = r then some r else none
+
 -- An index the printer left unchecked, and the least `int` divided by -1.
-#guard (one [("i", .u32)] (.ret (some (.index .u32 "a" (.const 2) (.var .u32 "i"))))
-  { arrs := [("a", .u32, [5, 6])] }).call 10 "f" [2] == .ub
-#guard (one [("a", .i32), ("b", .i32)]
-  (.ret (some (.bin .div .i32 (.var .i32 "a") (.var .i32 "b"))))).call 10 "f" [-2147483648, -1] ==
-  .ub
+#guard both (one [("i", .u32)] (.ret (some (.index .u32 "a" (.const 2) (.var .u32 "i"))))
+  { arrs := [("a", .u32, [5, 6])] }) [2] == some .ub
+#guard both (one [("a", .i32), ("b", .i32)]
+  (.ret (some (.bin .div .i32 (.var .i32 "a") (.var .i32 "b"))))) [-2147483648, -1] == some .ub
 -- A constant outside its type, which C would give another type.
-#guard (one [] (.ret (some (.lit .i32 3000000000)))).call 10 "f" [] == .ub
+#guard both (one [] (.ret (some (.lit .i32 3000000000)))) [] == some .ub
 -- Arithmetic narrower than `int`, which C never does.
-#guard (one [("a", .u8)] (.ret (some (.bin .add .u8 (.var .u8 "a") (.lit .u8 1))))).call
-  10 "f" [255] == .ub
+#guard both (one [("a", .u8)] (.ret (some (.bin .add .u8 (.var .u8 "a") (.lit .u8 1))))) [255] ==
+  some .ub
 -- A loop that does not end runs out of fuel.
-#guard (one [] (.while (.lit .bool 1) .skip)).call 1000 "f" [] == .fuel
+#guard (one [] (.while (.lit .bool 1) .skip)).call .wrapv 1000 "f" [] == .fuel
 -- What a block declares ends with it.
-#guard (one [] (.seq (.decl .i32 "int" "x" (.lit .i32 1)) (.seq (.ite (.lit .bool 1)
-    (.decl .i32 "int" "x" (.lit .i32 2)) .skip) (.ret (some (.var .i32 "x")))))).call 10 "f" [] ==
-  .ok (some 1, [], {})
+#guard both (one [] (.seq (.decl .i32 "int" "x" (.lit .i32 1)) (.seq (.ite (.lit .bool 1)
+    (.decl .i32 "int" "x" (.lit .i32 2)) .skip) (.ret (some (.var .i32 "x")))))) [] ==
+  some (.ok (some 1, [], {}))
 -- A value stored to a variable, and one returned, are converted to the declared type.
-#guard (one [("a", .i32)] (.seq (.decl .u8 "uint8_t" "x" (.var .i32 "a"))
-  (.ret (some (.var .u8 "x"))))).call 10 "f" [300] == .ok (some 44, [], {})
+#guard both (one [("a", .i32)] (.seq (.decl .u8 "uint8_t" "x" (.var .i32 "a"))
+  (.ret (some (.var .u8 "x"))))) [300] == some (.ok (some 44, [], {}))
 -- An operand whose type is not its operator's, which C would convert first: `a / 2u` divides
 -- `(uint32_t)a`, which the program must say.
-#guard (one [("a", .i32)] (.ret (some (.bin .div .u32 (.var .i32 "a") (.lit .u32 2))))).call 10
-  "f" [-1] == .ub
-#guard (Prog.call ⟨[⟨"f", "", [("a", .i32)], [], some .u32, false,
-    .ret (some (.bin .div .u32 (.cast .u32 .i32 (.var .i32 "a")) (.lit .u32 2)))⟩], {}⟩ 10 "f"
-  [-1]) == .ok (some 2147483647, [], {})
+#guard both (one [("a", .i32)] (.ret (some (.bin .div .u32 (.var .i32 "a") (.lit .u32 2))))) [-1] ==
+  some .ub
+#guard both ⟨[⟨"f", "", [("a", .i32)], [], some .u32, false,
+    .ret (some (.bin .div .u32 (.cast .u32 .i32 (.var .i32 "a")) (.lit .u32 2)))⟩], {}⟩ [-1] ==
+  some (.ok (some 2147483647, [], {}))
 -- A variable read as another type than it is declared with.
-#guard (one [("a", .u8)] (.ret (some (.var .i32 "a")))).call 10 "f" [1] == .ub
-#guard (one [("a", .i64)] (.ret (some (.var .i64 "a")))).call 10 "f" [-1] == .ok (some (-1), [], {})
-#guard (one [("a", .u8)] (.ret (some (.var .u8 "a")))).call 10 "f" [-1] == .ok (some 255, [], {})
+#guard both (one [("a", .u8)] (.ret (some (.var .i32 "a")))) [1] == some .ub
+#guard both (one [("a", .i64)] (.ret (some (.var .i64 "a")))) [-1] == some (.ok (some (-1), [], {}))
+#guard both (one [("a", .u8)] (.ret (some (.var .u8 "a")))) [-1] == some (.ok (some 255, [], {}))
 -- Two pointers to one variable.
-#guard (Prog.call ⟨[⟨"f", "", [("a", .i32)], [], some .i32, false,
+#guard both ⟨[⟨"f", "", [("a", .i32)], [], some .i32, false,
     .seq (.call none "g" [.ref "a", .ref "a"]) (.ret (some (.var .i32 "a")))⟩,
-  ⟨"g", "", [("*p", .i32), ("*q", .i32)], ["*p", "*q"], none, true, .skip⟩], {}⟩ 10 "f" [1]) ==
-  .ub
+  ⟨"g", "", [("*p", .i32), ("*q", .i32)], ["*p", "*q"], none, true, .skip⟩], {}⟩ [1] == some .ub
+
+/-! A signed result outside its type: undefined under ISO C, wrapped with `-fwrapv`. -/
+
+/-- `a op b` in `int32_t`, under ISO C and with `-fwrapv`. -/
+def op32 (op : Op) (a b : Int) : Res (Option Int × List Int × Globals) ×
+    Res (Option Int × List Int × Globals) :=
+  let p := one [("a", .i32), ("b", .i32)] (.ret (some (.bin op .i32 (.var .i32 "a")
+    (.var .i32 "b"))))
+  (p.call .iso 10 "f" [a, b], p.call .wrapv 10 "f" [a, b])
+
+#guard op32 .add 2147483647 1 == (.ub, .ok (some (-2147483648), [], {}))
+#guard op32 .add 2147483646 1 == (.ok (some 2147483647, [], {}), .ok (some 2147483647, [], {}))
+#guard op32 .sub (-2147483648) 1 == (.ub, .ok (some 2147483647, [], {}))
+#guard op32 .mul 65536 32768 == (.ub, .ok (some (-2147483648), [], {}))
+#guard op32 .mul (-65536) 32768 ==
+  (.ok (some (-2147483648), [], {}), .ok (some (-2147483648), [], {}))
+-- `<<` of a negative value, and into the sign bit.
+#guard op32 .shl (-1) 1 == (.ub, .ok (some (-2), [], {}))
+#guard op32 .shl 1 31 == (.ub, .ok (some (-2147483648), [], {}))
+#guard op32 .shl 1 30 == (.ok (some 1073741824, [], {}), .ok (some 1073741824, [], {}))
+-- A count outside `[0, 32)` is undefined in both.
+#guard op32 .shl 1 32 == (.ub, .ub)
+-- Unsigned arithmetic wraps in both.
+#guard both (one [("a", .u32)] (.ret (some (.cast .i32 .u32 (.bin .add .u32 (.var .u32 "a")
+  (.lit .u32 1)))))) [4294967295] == some (.ok (some 0, [], {}))
+-- `-` of the least `int`.
+#guard (one [("a", .i32)] (.ret (some (.neg .i32 (.var .i32 "a"))))).call .iso 10 "f"
+  [-2147483648] == .ub
+#guard (one [("a", .i32)] (.ret (some (.neg .i32 (.var .i32 "a"))))).call .wrapv 10 "f"
+  [-2147483648] == .ok (some (-2147483648), [], {})
+-- `~`, which does not overflow.
+#guard both (one [("a", .i32)] (.ret (some (.compl .i32 (.var .i32 "a"))))) [-2147483648] ==
+  some (.ok (some 2147483647, [], {}))
 
 /-! A struct or union used as a whole value, which the semantics does not hold, is outside it:
 neither an integer nor undefined. -/
@@ -164,6 +200,6 @@ PP sr(PP p) { return p; }
 int32_t sg(void) { PP q = gp; gp = q; return 1; }
 PP se(void) { return ps[0]; }
 
-#guard (c_ast% [sr]).call 10 "sr" [123456789012] == .outside
-#guard (c_ast% [sg]).call 10 "sg" [] == .outside
-#guard (c_ast% [se]).call 10 "se" [] == .outside
+#guard (c_ast% [sr]).call .wrapv 10 "sr" [123456789012] == .outside
+#guard (c_ast% [sg]).call .wrapv 10 "sg" [] == .outside
+#guard (c_ast% [se]).call .wrapv 10 "se" [] == .outside

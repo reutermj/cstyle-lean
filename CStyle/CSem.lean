@@ -5,12 +5,15 @@ public import CStyle.CAst
 /-!
 # What the printed C programs do
 
-An executable semantics of `CStyle.CAst`: what C, compiled with `-fwrapv`, does with a program of
-it. Values are integers, each within its type. An operation C leaves undefined (an index out of
-bounds, a zero divisor, the least `int` divided by -1, a shift count outside `[0, N)`) is `.ub`, as
-is anything a C compiler would reject (an unknown variable, arithmetic narrower than `int`), so a
-theorem that a run is never `.ub` says the C is defined. A constant outside its type is `.ub` too:
-C would give it another type.
+An executable semantics of `CStyle.CAst`: what C does with a program of it, in one of two
+dialects (`Dialect`): ISO C's, where a signed result outside its type is undefined, or that of C
+compiled with `-fwrapv`, where it wraps. Values are integers, each within its type. An operation C
+leaves undefined (an index out of bounds, a zero divisor, the least `int` divided by -1, a shift
+count outside `[0, N)`, and under ISO a signed overflow) is `.ub`, as is anything a C compiler would
+reject (an unknown variable, arithmetic narrower than `int`), so a theorem that a run is never `.ub`
+says the C is defined. A constant outside its type is `.ub` too: C would give it another type.
+Conversions to a signed type are modulo 2^N in both dialects: ISO C leaves them
+implementation-defined, and GCC and Clang define them so.
 
 Each variable, parameter, array and result has the type the program declares, and a value stored
 to it, passed to it or returned is converted to that type, as C converts it: a translation that
@@ -168,13 +171,39 @@ def inBounds (i : Int) (n : Nat) (xs : List Int) : Bool := 0 ≤ i && i < n && i
 promoting, so a program that asks it to is not C's. -/
 def arithOk (t : Ty) : Bool := 32 ≤ t.bits && t != .bool
 
-/-- `x op y` computed in `t`. -/
-def E.arith (op : Op) (t : Ty) (x y : Int) : Res Int :=
-  if arithOk t then .ofOption (op.eval t x y) else .ub
+/-- What a signed result outside its type is. -/
+inductive Dialect where
+  /-- Undefined, as ISO C says: for `+`, `-`, `*` and unary `-` (C11 6.5p5), and for `<<` of a
+  negative value or one whose result is outside the type (6.5.7p4). -/
+  | iso
+  /-- The result modulo 2^N, as C compilers make it with `-fwrapv`. -/
+  | wrapv
+  deriving DecidableEq, Repr, Inhabited
 
-/-- `-v` (`compl := false`) or `~v` computed in `t`. -/
-def E.unary (compl : Bool) (t : Ty) (v : Int) : Res Int :=
-  if arithOk t then pure (t.wrap (if compl then -v - 1 else -v)) else .ub
+/-- Whether ISO C leaves `x op y`, computed in `t`, undefined where `-fwrapv` wraps it: the exact
+result is outside the signed type `t`. A shift count outside `[0, N)` is undefined in both, and
+`Op.eval` checks it. -/
+def Op.overflows (op : Op) (t : Ty) (x y : Int) : Bool :=
+  let outside (v : Int) := v < t.min || t.max < v
+  t.signed && match op with
+    | .add => outside (x + y)
+    | .sub => outside (x - y)
+    | .mul => outside (x * y)
+    | .shl => x < 0 || 0 ≤ y && y < t.bits && outside (x * 2 ^ y.toNat)
+    | _ => false
+
+/-- `x op y` computed in `t`. -/
+def E.arith (d : Dialect) (op : Op) (t : Ty) (x y : Int) : Res Int :=
+  if !arithOk t then .ub
+  else if d = .iso && op.overflows t x y then .ub
+  else .ofOption (op.eval t x y)
+
+/-- `-v` (`compl := false`) or `~v` computed in `t`. Under ISO C, `-` of the least value of a
+signed type is undefined. -/
+def E.unary (d : Dialect) (compl : Bool) (t : Ty) (v : Int) : Res Int :=
+  if !arithOk t then .ub
+  else if d = .iso && !compl && t.signed && v = t.min then .ub
+  else pure (t.wrap (if compl then -v - 1 else -v))
 
 /-- The type an expression has: the one it is annotated with, `bool` for a truth value. -/
 def E.ty : E → Ty
@@ -202,7 +231,7 @@ def Len.eval : Len → Res Nat
 
 mutual
 
-def E.eval (calls : Calls) (σ : Store) : E → Res Int
+def E.eval (d : Dialect) (calls : Calls) (σ : Store) : E → Res Int
   | .lit t v _ | .named _ t v => E.const t v
   | .var t x => do
     E.scalar t
@@ -212,48 +241,48 @@ def E.eval (calls : Calls) (σ : Store) : E → Res Int
   | .index t a n i => do
     E.scalar t
     let n ← n.eval
-    let i ← E.eval calls σ i
+    let i ← E.eval d calls σ i
     let (t', xs) ← .ofOption (σ.getArr a)
     E.check (t' == t)
     if inBounds i n xs then pure xs[i.toNat]! else .ub
   | .neg t a => do
     E.check (a.ty == t)
-    E.unary false t (← E.eval calls σ a)
+    E.unary d false t (← E.eval d calls σ a)
   | .compl t a => do
     E.check (a.ty == t)
-    E.unary true t (← E.eval calls σ a)
+    E.unary d true t (← E.eval d calls σ a)
   | .not a => do
     E.check (a.ty == .bool)
-    return if (← E.eval calls σ a) = 0 then 1 else 0
+    return if (← E.eval d calls σ a) = 0 then 1 else 0
   | .bin op t a b => do
     -- A shift's count has a type of its own.
     E.check (a.ty == t && (op matches .shl | .shr || b.ty == t))
-    let x ← E.eval calls σ a
-    let y ← E.eval calls σ b
-    E.arith op t x y
+    let x ← E.eval d calls σ a
+    let y ← E.eval d calls σ b
+    E.arith d op t x y
   | .cmp op t a b => do
     E.check (a.ty == t && b.ty == t)
-    let x ← E.eval calls σ a
-    let y ← E.eval calls σ b
+    let x ← E.eval d calls σ a
+    let y ← E.eval d calls σ b
     return if op.eval x y then 1 else 0
   | .land a b => do
     E.check (a.ty == .bool && b.ty == .bool)
-    if (← E.eval calls σ a) = 0 then return 0
-    return if (← E.eval calls σ b) = 0 then 0 else 1
+    if (← E.eval d calls σ a) = 0 then return 0
+    return if (← E.eval d calls σ b) = 0 then 0 else 1
   | .lor a b => do
     E.check (a.ty == .bool && b.ty == .bool)
-    if (← E.eval calls σ a) ≠ 0 then return 1
-    return if (← E.eval calls σ b) = 0 then 0 else 1
+    if (← E.eval d calls σ a) ≠ 0 then return 1
+    return if (← E.eval d calls σ b) = 0 then 0 else 1
   | .cond t c a b => do
     E.scalar t
     E.check (a.ty == t && b.ty == t)
-    if (← E.eval calls σ c) ≠ 0 then E.eval calls σ a else E.eval calls σ b
+    if (← E.eval d calls σ c) ≠ 0 then E.eval d calls σ a else E.eval d calls σ b
   | .cast t s a => do
     E.check (a.ty == s)
-    return t.wrap (← E.eval calls σ a)
+    return t.wrap (← E.eval d calls σ a)
   | .call t f args => do
     E.scalar t
-    let vs ← E.evalList calls σ args
+    let vs ← E.evalList d calls σ args
     -- A call in an expression has no effect, and a result.
     match ← calls f vs σ.g with
     | (some v, [], g) => if g = σ.g then pure v else .ub
@@ -261,18 +290,18 @@ def E.eval (calls : Calls) (σ : Store) : E → Res Int
   | .load .. | .field .. | .zero _ | .init .. | .strnlen .. => .outside
 termination_by e => sizeOf e
 
-def E.evalList (calls : Calls) (σ : Store) : List E → Res (List Int)
+def E.evalList (d : Dialect) (calls : Calls) (σ : Store) : List E → Res (List Int)
   | [] => pure []
   | e :: es => do
-    let v ← E.eval calls σ e
-    return v :: (← E.evalList calls σ es)
+    let v ← E.eval d calls σ e
+    return v :: (← E.evalList d calls σ es)
 termination_by es => sizeOf es
 
 end
 
 /-- What a call passes: a value, or the value of the variable it points to. -/
-def Arg.eval (calls : Calls) (σ : Store) : Arg → Res Int
-  | .val e => e.eval calls σ
+def Arg.eval (d : Dialect) (calls : Calls) (σ : Store) : Arg → Res Int
+  | .val e => e.eval d calls σ
   | .ref x => .ofOption (σ.get x)
   | .addr _ | .arr .. => .outside
 
@@ -285,7 +314,8 @@ inductive Flow where
   deriving DecidableEq, Repr, Inhabited
 
 /-- Whether a condition holds. -/
-def cond (calls : Calls) (c : E) (σ : Store) : Res Bool := do return (← c.eval calls σ) ≠ 0
+def cond (d : Dialect) (calls : Calls) (c : E) (σ : Store) : Res Bool := do
+  return (← c.eval d calls σ) ≠ 0
 
 /-- A loop: while `test` holds, the body, then `step`. Each iteration takes a unit of fuel. -/
 def loop (test : Store → Res Bool) (body : Store → Res (Flow × Store))
@@ -328,39 +358,39 @@ def inBlock (σ : Store) (x : Res (Flow × Store)) : Res (Flow × Store) := do
 mutual
 
 /-- Runs a statement: where it leaves, and the variables after it. -/
-def S.exec (calls : Calls) (fuel : Nat) : S → Store → Res (Flow × Store)
+def S.exec (d : Dialect) (calls : Calls) (fuel : Nat) : S → Store → Res (Flow × Store)
   | .skip, σ => pure (.normal, σ)
   | .seq a b, σ => do
-    let (fl, σ) ← S.exec calls fuel a σ
+    let (fl, σ) ← S.exec d calls fuel a σ
     match fl with
-    | .normal => S.exec calls fuel b σ
+    | .normal => S.exec d calls fuel b σ
     | fl => pure (fl, σ)
   | .decl t _ x e, σ => do
     E.scalar t
-    return (.normal, σ.push x t (← e.eval calls σ))
+    return (.normal, σ.push x t (← e.eval d calls σ))
   | .declArr t _ x n es, σ => do
     E.scalar t
-    let vs ← E.evalList calls σ es
+    let vs ← E.evalList d calls σ es
     if vs.length ≤ n then return (.normal, σ.pushArr x t (vs ++ List.replicate (n - vs.length) 0))
     else .ub
   | .assign x e, σ => do
-    let v ← e.eval calls σ
+    let v ← e.eval d calls σ
     return (.normal, ← .ofOption (σ.set x v))
   | .store t a n i e, σ => do
     E.scalar t
     let n ← n.eval
-    let i ← i.eval calls σ
-    let v ← e.eval calls σ
+    let i ← i.eval d calls σ
+    let v ← e.eval d calls σ
     let (t, xs) ← .ofOption (σ.getArr a)
     if inBounds i n xs then return (.normal, ← .ofOption (σ.setArr a (xs.set i.toNat (t.wrap v))))
     else .ub
-  | .call d f args, σ => do
+  | .call dst f args, σ => do
     -- Two pointers to one variable would alias, which the copies in and out do not model.
     if !(args.filterMap fun | .ref x => some x | _ => none).Nodup then .ub
-    let vs ← args.mapM (Arg.eval calls σ)
+    let vs ← args.mapM (Arg.eval d calls σ)
     let (r, outs, g) ← calls f vs σ.g
     let σ ← .ofOption (writeBack { σ with g } args outs)
-    match d, r with
+    match dst, r with
     | none, _ => return (.normal, σ)
     | some (.var x), some v => return (.normal, ← .ofOption (σ.set x v))
     | some (.decl t _ x), some v => do
@@ -370,59 +400,59 @@ def S.exec (calls : Calls) (fuel : Nat) : S → Store → Res (Flow × Store)
     | some (.place _), some _ => .outside
     | some _, none => .ub
   | .ite c a b, σ => do
-    if ← cond calls c σ then inBlock σ (S.exec calls fuel a σ)
-    else inBlock σ (S.exec calls fuel b σ)
+    if ← cond d calls c σ then inBlock σ (S.exec d calls fuel a σ)
+    else inBlock σ (S.exec d calls fuel b σ)
   | .while c body, σ =>
-    loop (cond calls c) (fun σ => inBlock σ (S.exec calls fuel body σ)) pure fuel σ
+    loop (cond d calls c) (fun σ => inBlock σ (S.exec d calls fuel body σ)) pure fuel σ
   | .doWhile body c, σ =>
-    doLoop (fun σ => inBlock σ (S.exec calls fuel body σ)) (cond calls c) fuel σ
+    doLoop (fun σ => inBlock σ (S.exec d calls fuel body σ)) (cond d calls c) fuel σ
   | .for init c steps body, σ => inBlock σ do
-    let (_, σ') ← S.exec calls fuel init σ
-    loop (cond calls c) (fun σ => inBlock σ (S.exec calls fuel body σ))
-      (S.execSteps calls fuel steps) fuel σ'
-  | .switch e cases d, σ => do
-    let v ← e.eval calls σ
-    let r ← match ← S.execCases calls fuel v cases σ with
+    let (_, σ') ← S.exec d calls fuel init σ
+    loop (cond d calls c) (fun σ => inBlock σ (S.exec d calls fuel body σ))
+      (S.execSteps d calls fuel steps) fuel σ'
+  | .switch e cases dflt, σ => do
+    let v ← e.eval d calls σ
+    let r ← match ← S.execCases d calls fuel v cases σ with
       | some r => pure r
-      | none => match d with
-        | some b => S.exec calls fuel b σ
+      | none => match dflt with
+        | some b => S.exec d calls fuel b σ
         | none => pure (.normal, σ)
     return (if r.1 = .brk then .normal else r.1, r.2.close σ)
   | .set .., _ | .declStr .., _ => .outside
   | .brk, σ => pure (.brk, σ)
   | .cont, σ => pure (.cont, σ)
   | .ret none, σ => pure (.ret none, σ)
-  | .ret (some e), σ => do return (.ret (some (← e.eval calls σ)), σ)
+  | .ret (some e), σ => do return (.ret (some (← e.eval d calls σ)), σ)
 termination_by s => sizeOf s
 
 /-- A `for`'s steps. -/
-def S.execSteps (calls : Calls) (fuel : Nat) : List S → Store → Res Store
+def S.execSteps (d : Dialect) (calls : Calls) (fuel : Nat) : List S → Store → Res Store
   | [], σ => pure σ
   | s :: ss, σ => do
-    let (_, σ) ← S.exec calls fuel s σ
-    S.execSteps calls fuel ss σ
+    let (_, σ) ← S.exec d calls fuel s σ
+    S.execSteps d calls fuel ss σ
 termination_by ss => sizeOf ss
 
 /-- The body of the first case with `v` among its labels, if one has. -/
-def S.execCases (calls : Calls) (fuel : Nat) (v : Int) :
+def S.execCases (d : Dialect) (calls : Calls) (fuel : Nat) (v : Int) :
     List (List E × S) → Store → Res (Option (Flow × Store))
   | [], _ => pure none
   | (ls, b) :: rest, σ => do
-    if v ∈ (← E.evalList calls σ ls) then return some (← S.exec calls fuel b σ)
-    else S.execCases calls fuel v rest σ
+    if v ∈ (← E.evalList d calls σ ls) then return some (← S.exec d calls fuel b σ)
+    else S.execCases d calls fuel v rest σ
 termination_by cs => sizeOf cs
 
 end
 
 /-- What the function `f` does when called with `args` (for a pointer parameter, the value it
 points to) and the static variables `g`: see `Calls`. -/
-def Fn.run (calls : Calls) (fuel : Nat) (f : Fn) (args : List Int) (g : Globals) :
+def Fn.run (d : Dialect) (calls : Calls) (fuel : Nat) (f : Fn) (args : List Int) (g : Globals) :
     Res (Option Int × List Int × Globals) := do
   -- A struct or union passed or returned whole is not a value the semantics holds.
   if f.params.any (·.2.isAgg) || f.ret.any (·.isAgg) then .outside
   if args.length ≠ f.params.length then .ub
   let σ : Store := { g, vars := f.params.zipWith (fun (x, t) v => (x, t, t.wrap v)) args }
-  let (fl, σ') ← S.exec calls fuel f.body σ
+  let (fl, σ') ← S.exec d calls fuel f.body σ
   let outs ← f.outs.mapM fun x => Res.ofOption (σ'.get x)
   match fl, f.ret with
   | .normal, _ | .ret none, _ => return (none, outs, σ'.g)
@@ -438,16 +468,17 @@ structure Prog where
 
 /-- What the functions of `fns` do, run with `fuel`; `ext` answers for the others. Each call takes
 a unit of fuel. -/
-def Prog.calls (fns : List Fn) (ext : Calls) : Nat → Calls
+def Prog.calls (d : Dialect) (fns : List Fn) (ext : Calls) : Nat → Calls
   | 0 => fun _ _ _ => .fuel
   | n + 1 => fun f args g => match fns.find? (·.name = f) with
-    | some fn => fn.run (Prog.calls fns ext n) n args g
+    | some fn => fn.run d (Prog.calls d fns ext n) n args g
     | none => ext f args g
 
 /-- Calls the function `f` of `p` with `args`, from static variables `g`: with no platform. -/
-def Prog.call (p : Prog) (fuel : Nat) (f : String) (args : List Int) (g : Globals := p.globals) :
+def Prog.call (p : Prog) (d : Dialect) (fuel : Nat) (f : String) (args : List Int)
+    (g : Globals := p.globals) :
     Res (Option Int × List Int × Globals) :=
-  Prog.calls p.fns (fun _ _ _ => .ub) (fuel + 1) f args g
+  Prog.calls d p.fns (fun _ _ _ => .ub) (fuel + 1) f args g
 
 end CStyle.CAst
 
