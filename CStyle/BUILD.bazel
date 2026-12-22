@@ -342,3 +342,16 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "CSemIso",
+    src = "CSemIso.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyle.CSemIso",
+    precompile = PRECOMPILE,
+    public_deps = [
+        ":CSem",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
