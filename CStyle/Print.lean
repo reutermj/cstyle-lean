@@ -378,10 +378,9 @@ meta def joinFacts (a b : Facts) : Facts :=
     | some (l', h') => out.insert x (min l l', max h h')
     | none => out
 
-/-- Whether `facts` show that the condition `c` is true, or false for `holds := false`: by the
-intervals of its operands, or because assuming the opposite leaves a variable no value. -/
+/-- Whether `facts` show that the condition `c` is true, or false for `holds := false`, by the
+intervals of its operands. -/
 meta partial def known (facts : Facts) (c : E) (holds : Bool) : Bool :=
-  let impossible (fs : Facts) := fs.fold (fun b _ (l, h) => b || l > h) false
   match c with
   | .not a => known facts a !holds
   | .land a b =>
@@ -399,10 +398,10 @@ meta partial def known (facts : Facts) (c : E) (holds : Bool) : Bool :=
       | .eq => al == ah && bl == bh && al == bl | .ne => ah < bl || bh < al
     -- An expression without effects equals itself.
     let same := a == b && op matches .le | .ge | .eq
-    byRanges || same || impossible (assume facts c !holds)
+    byRanges || same
   | _ =>
     let (l, h) := rangeOf facts c
-    (if holds then l > 0 || h < 0 else l == 0 && h == 0) || impossible (assume facts c !holds)
+    if holds then l > 0 || h < 0 else l == 0 && h == 0
 
 /-! ### Expressions -/
 
@@ -1453,8 +1452,6 @@ meta partial def transStmtM (s : Syntax) : FnM (Array S) := do
   | ``sDecl => transDecls s[0]
   | ``sSimple => transAssignS s[0]
   | ``sExpr =>
-    -- The elaborator allows one only where `transFn` takes it, at the top of a function.
-    if (assertCond? s).isSome then refuse s "`assert` is a precondition only at the top of a function"
     let e := unparen s[0]
     if e.isOfKind ``eCall then
       let (pre, r) ← hoisting (transCall e (some fun _ => none))
@@ -1664,8 +1661,9 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
     let mut pre := #[]
     for a in asserts do
       let some cs := assertCond? a | continue
-      let (hoisted, e) ← hoisting (transCondE cs)
-      unless hoisted.isEmpty && readsOnly scalars e do
+      -- The elaborator refuses a call in one.
+      let e ← transCondE cs
+      unless readsOnly scalars e do
         refuse cs "a precondition reads only constants and the function's parameters that are \
           numbers or `bool`"
       pre := pre.push e

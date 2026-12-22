@@ -305,3 +305,28 @@ error: `&x` is passed to `add_to` twice, which writes through one of them: argum
 -/
 #guard_msgs (substring := true) in
 uint32_t overlapping_arguments(void) { uint32_t x = 0; return add_to(&x, &x); }
+
+/-! Preconditions: only the `assert`s a function begins with, each of one condition calling
+nothing. -/
+
+/-- error: `assert` states a precondition: only the statements a function begins with can be one -/
+#guard_msgs in
+uint32_t late_assert(uint32_t i) {
+  uint32_t j = i + 1;
+  assert(j < 64);
+  return j;
+}
+
+/-- error: a precondition cannot call a function -/
+#guard_msgs in
+uint32_t calling_assert(uint32_t i) {
+  assert(bump() < 64);
+  return i;
+}
+
+/-- error: `assert` takes one condition -/
+#guard_msgs in
+uint32_t two_conditions(uint32_t i) {
+  assert(i < 64, i > 0);
+  return i;
+}

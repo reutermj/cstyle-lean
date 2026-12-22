@@ -2094,17 +2094,21 @@ meta def varTerm (x : Syntax) : MacroM Term :=
 
 meta partial def unparen (e : Syntax) : Syntax := if e.isOfKind ``eParen then unparen e[1] else e
 
-/-- The condition of `assert(c);`, the statement `s`. -/
-meta def assertCond? (s : Syntax) : Option Syntax := do
+/-- The call `assert(...)`, if the statement `s` is one. -/
+meta def assertCall? (s : Syntax) : Option Syntax := do
   guard (s.isOfKind ``sExpr)
   let e := unparen s[0]
   guard (e.isOfKind ``eCall && e[0].getId == `assert)
-  let [c] := e[2].getSepArgs.toList | none
+  return e
+
+/-- The condition of `assert(c);`, the statement `s`. -/
+meta def assertCond? (s : Syntax) : Option Syntax := do
+  let [c] := (← assertCall? s)[2].getSepArgs.toList | none
   return c
 
 /-- An `assert` in the body `b` that is not one of the statements it begins with. -/
 meta partial def misplacedAssert? (b : Syntax) : Option Syntax :=
-  let rest := b[1].getArgs.toList.dropWhile (assertCond? · |>.isSome)
+  let rest := b[1].getArgs.toList.dropWhile (assertCall? · |>.isSome)
   rest.findSome? go
 where
   go (s : Syntax) : Option Syntax :=
@@ -3595,7 +3599,8 @@ meta def transFun (d : Syntax) (handles : Array Name := #[]) : MacroM (Array (TS
     Macro.throwErrorAt a "`assert` states a precondition: only the statements a function begins \
       with can be one"
   for s in body do
-    if let some c := assertCond? s then
+    if let some a := assertCall? s then
+      let some c := assertCond? s | Macro.throwErrorAt a "`assert` takes one condition"
       if containsKind ``eCall [] c then
         Macro.throwErrorAt c "a precondition cannot call a function"
   let views := params.filterMap fun p =>

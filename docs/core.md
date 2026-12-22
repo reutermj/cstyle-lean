@@ -151,6 +151,7 @@ restriction.
 | The empty statement `;`, `goto`, labels | Not accepted | Restriction |
 | Reaching the end of a non-`void` function | An error | Restriction: undefined in C if the value is used |
 | A local read before it is assigned | Zero | Choice: undefined in C |
+| `assert(c);`, a function's preconditions | Nothing, as C with `NDEBUG`: the condition is elaborated but not checked. The printer assumes it and checks each call meets it (see [printing-c.md](printing-c.md#preconditions)) | Choice: C without `NDEBUG` aborts where `c` is false, and needs `<assert.h>`. Only as the statements a function begins with, with one condition calling no function: restriction |
 
 ## Declarations
 

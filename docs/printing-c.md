@@ -294,6 +294,7 @@ rejects:
 | A call that writes something in an arm of `?:` | `c ? bump() : 0` |
 | A read beside a call of what the call writes: through `&x`, a pointer or an array it is passed, a member's array included, in another member of a union, or as a static variable; also in an index of where the call's result is stored | `s + bump()`, `a[j] = inc(&j);` |
 | Pointer arguments that overlap, where the function writes through one | `add_to(&x, &x)` |
+| A precondition: an `assert` after a function's first other statement, one without exactly one condition, or one calling a function | `x += 1; assert(x < 8);`, `assert(bump() < 8);` |
 
 The last three matter to the printed C itself. It makes a call that writes something before the
 statement it is in, where the core makes it in turn, left to right: so the call must not be where it

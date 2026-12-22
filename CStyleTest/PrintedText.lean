@@ -1587,17 +1587,98 @@ error: cannot print `owner_by_count` as C: `count < 64`: a precondition reads on
 #guard_msgs in
 example := c_source% [owner_now]
 
-/-- error: `assert` states a precondition: only the statements a function begins with can be one -/
-#guard_msgs in
-uint32_t late_assert(uint32_t i) {
-  uint32_t j = i + 1;
-  assert(j < 64);
-  return j;
+-- A call meets `a < 4 || a == 9` by either side.
+uint32_t small_or_nine(uint32_t a) {
+  assert(a < 4 || a == 9);
+  return a;
+}
+uint32_t or_calls(uint32_t i) {
+  if (i > 3) return small_or_nine(9);
+  return small_or_nine(i);
+}
+/--
+info: static uint32_t small_or_nine(uint32_t a)
+{
+	// Every call ensures a < 4u || a == 9u.
+	return a;
 }
 
-/-- error: a precondition cannot call a function -/
-#guard_msgs in
-uint32_t calling_assert(uint32_t i) {
-  assert(owner_of(i) < 64);
-  return i;
+uint32_t or_calls(uint32_t i)
+{
+	if (i > 3u) {
+		return small_or_nine(9u);
+	}
+	return small_or_nine(i);
 }
+-/
+#guard_msgs in
+#eval IO.print (printedFns (c_source% [or_calls]))
+uint32_t or_refused(uint32_t i) { return small_or_nine(i % 10); }
+/--
+error: cannot print `or_refused` as C: `small_or_nine ( i % 10 )`: `small_or_nine` assumes `a < 4u || a == 9u`, and here that is `i % 10u < 4u || i % 10u == 9u`, which the printer cannot show: test it before the call
+-/
+#guard_msgs in
+example := c_source% [or_refused]
+
+-- Conditions that must be false: under `!`, `a >= 4`, and both sides of `||`, or `b` where
+-- `a >= 4`.
+uint32_t not_big(uint32_t a, bool b) {
+  assert(!(a >= 4) && !(a > 9 || a == 0) && !(a >= 4 && b));
+  return a;
+}
+uint32_t not_calls(uint32_t i) {
+  return not_big(3, true) + not_big(i % 3 + 1, i > 2);
+}
+/--
+info: static uint32_t not_big(uint32_t a, bool b)
+{
+	// Every call ensures !(a >= 4u) && !(a > 9u || a == 0u) && !(a >= 4u && b).
+	return a;
+}
+
+uint32_t not_calls(uint32_t i)
+{
+	return not_big(3u, true) + not_big(i % 3u + 1u, i > 2u);
+}
+-/
+#guard_msgs in
+#eval IO.print (printedFns (c_source% [not_calls]))
+uint32_t not_at_four(void) { return not_big(4, false); }
+/--
+error: cannot print `not_at_four` as C: `not_big ( 4 , false )`: `not_big` assumes `!(a >= 4u) && !(a > 9u || a == 0u) && !(a >= 4u && b)`, and here that is `!(4u >= 4u) && !(4u > 9u || 4u == 0u) && !(4u >= 4u && false)`, which the printer cannot show: test it before the call
+-/
+#guard_msgs in
+example := c_source% [not_at_four]
+uint32_t not_at_zero(void) { return not_big(0, false); }
+/--
+error: cannot print `not_at_zero` as C: `not_big ( 0 , false )`: `not_big` assumes `!(a >= 4u) && !(a > 9u || a == 0u) && !(a >= 4u && b)`, and here that is `!(0u >= 4u) && !(0u > 9u || 0u == 0u) && !(0u >= 4u && false)`, which the printer cannot show: test it before the call
+-/
+#guard_msgs in
+example := c_source% [not_at_zero]
+
+-- `!(a >= 4 && b)` holds where `b` is false, whatever `a`.
+uint32_t not_both(uint32_t a, bool b) {
+  assert(!(a >= 4 && b));
+  return a;
+}
+uint32_t not_both_calls(uint32_t i) { return not_both(i, false) + not_both(i & 3, true); }
+/--
+info: static uint32_t not_both(uint32_t a, bool b)
+{
+	// Every call ensures !(a >= 4u && b).
+	return a;
+}
+
+uint32_t not_both_calls(uint32_t i)
+{
+	return not_both(i, false) + not_both(i & 3u, true);
+}
+-/
+#guard_msgs in
+#eval IO.print (printedFns (c_source% [not_both_calls]))
+uint32_t not_both_refused(uint32_t i) { return not_both(i, true); }
+/--
+error: cannot print `not_both_refused` as C: `not_both ( i , true )`: `not_both` assumes `!(a >= 4u && b)`, and here that is `!(i >= 4u && true)`, which the printer cannot show: test it before the call
+-/
+#guard_msgs in
+example := c_source% [not_both_refused]
