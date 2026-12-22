@@ -123,7 +123,7 @@ example := c_source% [str_bound]
 
 size_t str_wide(void) { char s[4] = {0}; return strnlen(s, 9); }
 /--
-error: cannot print `str_wide` as C: `strnlen ( s , 9 )`: needs `9ul <= 4ul`, which the printer cannot show: test it first
+error: cannot print `str_wide` as C: `strnlen ( s , 9 )`: the bound 9 is above the length 4 of `s`, past which C's `strnlen` may read: give a bound of at most 4
 -/
 #guard_msgs in
 example := c_source% [str_wide]

@@ -4527,7 +4527,8 @@ register_option printed.strict : Bool := {
   defValue := false
   descr := "`c_source%` refuses each function declared here wherever it would add a test or a value \
     for what the core defines and C does not (an index out of bounds, a divisor of zero, a shift \
-    count of the width or more, a variable not given a value), naming what the source must show"
+    count of the width or more, a `strnlen` bound past the array, a variable not given a value), \
+    naming what the source must show"
 }
 end
 

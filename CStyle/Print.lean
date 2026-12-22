@@ -81,11 +81,14 @@ meta structure Guard where
   needs : Option String
   /-- The array parameter whose length `needs` is about, which the source cannot name. -/
   unnamed : Option String := none
+  /-- Why strict printing refuses it, where `needs` is false and no test can show it. -/
+  never : Option String := none
   deriving Inhabited
 
 /-- Why strict printing refuses the construct `g` is about: what the source must show. -/
 meta def Guard.reason (g : Guard) : String :=
   let checked := ["divisor", "division overflow", "shift count"].contains g.kind
+  if let some why := g.never then why else
   match g.needs, g.unnamed with
   | some c, some a =>
     let way := if g.kind == "index" then "index it with a constant, a mask or a bound from \
@@ -228,11 +231,11 @@ meta def refuse (s : Syntax) (why : String) : FnM α := do
 
 /-- Records the guard of `kind` the printer adds to `s`, where C needs `needs`, about the length
 of the array parameter `unnamed` if given. -/
-meta def guard (s : Syntax) (kind : String) (needs : Option String) (unnamed : Option String := none) :
-    FnM Unit := do
+meta def guard (s : Syntax) (kind : String) (needs : Option String) (unnamed : Option String := none)
+    (never : Option String := none) : FnM Unit := do
   let fn := toString (← get).src.name
   modifyThe PrintState fun st =>
-    { st with guards := st.guards.push { fn, construct := stxText s, kind, needs, unnamed } }
+    { st with guards := st.guards.push { fn, construct := stxText s, kind, needs, unnamed, never } }
 
 meta def seqOf (ss : Array S) : S :=
   if ss.isEmpty then .skip else ss.pop.foldr (fun a b => .seq a b) ss.back!
@@ -1139,7 +1142,9 @@ meta partial def transStrnlen (s : Syntax) : FnM Typed := do
     let needs := (E.cmp .le .size b len).text.1
     match b.const?, n with
     | some v, .const k =>
-      if v > k then guard s "strnlen bound" (some needs)
+      if v > k then
+        guard s "strnlen bound" (some needs) (never := s!"the bound {v} is above the length {k} of \
+          `{stxText a}`, past which C's `strnlen` may read: give a bound of at most {k}")
       pure (.lit .size (min v k))
     | _, .const k =>
       if (rangeOf (← get).facts b).2 ≤ k then pure b else
@@ -1876,11 +1881,15 @@ meta partial def transFn (src : CSource) : PrintM Callee := do
     let callee : Callee := { c, ret, params, pure := false, pre }
     modifyThe PrintState fun st => { st with callees := st.callees.insert key callee }
     let mut out := #[]
+    -- The guards recorded from here on are this function's, and those of the functions it calls
+    -- that are translated on the way.
+    let guardsBefore := (← getThe PrintState).guards.size
     for t in stmts.extract asserts.length do out := out ++ (← transStmtM t)
     let body := seqOf out
     -- Strict, the printed C is the source's, with no guards: the source shows what each needs.
     if src.strict then
-      if let some g := (← getThe PrintState).guards.find? (·.fn == toString src.name) then
+      let guards := (← getThe PrintState).guards.extract guardsBefore
+      if let some g := guards.find? (·.fn == toString src.name) then
         throwRefusal { fn := g.fn, construct := g.construct, reason := g.reason }
     let statics ← staticNames
     -- One taking an array is called as a statement, `Arg.arr` passing the array.

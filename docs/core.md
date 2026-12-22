@@ -258,8 +258,10 @@ traps, or requires a proof that the index is in bounds is not decided; until it 
 behaviour, recorded here rather than relied on.
 
 Implementations need not rely on these meanings: under `printed.strict`, `c_source%` refuses a
-function wherever its printed C would test an index, a divisor or a shift count, or give a variable
-its zero, naming what C needs there ([printing-c.md](printing-c.md#strict-printing)).
+function wherever its printed C would test an index, a divisor or a shift count, keep a `strnlen`
+bound to the array, or give a variable its zero, naming what C needs there
+([printing-c.md](printing-c.md#strict-printing)). `strlen(a)` of an array stays read at most to
+the array's end, as the core reads it (see the same section).
 
 ## GCC and Clang
 
