@@ -38,7 +38,7 @@ needs `public import CStyle`.
 
 ## Using it
 
-Requires Lean v4.36.0.
+Requires Lean v4.37.0.
 
 **Lake** (`lakefile.toml`):
 
