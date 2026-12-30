@@ -68,6 +68,8 @@ lean_lib CStyleTest where
     `CStyleTest.Loops,
     `CStyleTest.Models,
     `CStyleTest.OutParams,
+    `CStyleTest.PinFails,
+    `CStyleTest.Pins,
     `CStyleTest.PlainC,
     `CStyleTest.Pointers,
     `CStyleTest.Printed,

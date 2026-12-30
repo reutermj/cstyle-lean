@@ -439,11 +439,11 @@ open CStyle.Ext.Api
 ```
 
 Its forms below, model parameters, `export`, `extern` with a model, `implements`, `#property`,
-`#witness`, `refines`, `#check_api`, `c_header%` and `c_glue%`, exist where it is open, as within a
-`section` or with `open CStyle.Ext.Api in` for one command. Elsewhere the file is plain C:
-`a < b > (c)` is two comparisons, `implements` and `refines` are names, and `extern` means what C
-says. The pattern's forms that are not C there are errors saying to open it. While it is open,
-`refines` is a keyword, so no C name may be `refines`.
+`#witness`, `#pins`, `refines`, `#check_api`, `#check_pins`, `c_header%` and `c_glue%`, exist where
+it is open, as within a `section` or with `open CStyle.Ext.Api in` for one command. Elsewhere the
+file is plain C: `a < b > (c)` is two comparisons, `implements` and `refines` are names, and
+`extern` means what C says. The pattern's forms that are not C there are errors saying to open it.
+While it is open, `refines` is a keyword, so no C name may be `refines`.
 
 ## Model parameters
 
@@ -569,6 +569,36 @@ Lean `while` loop, defined by its fixed point, which the kernel cannot unfold, s
 `rfl` get stuck on one. `c_eval` first runs each loop one iteration at a time, by
 `Loop.forIn_eq_of_monadTail`, taking each `if` the kernel decides, and then has the kernel decide
 the rest. A witness that returns `false` is an error.
+
+A property that says too little is proved as easily as a good one. `#pins` states that a function's
+properties say enough, that no other function satisfies them:
+
+```lean
+uint32_t clamp(uint32_t x) {
+  if (x > 10) return 10;
+  return x;
+}
+
+#pins clamp from prop_clamp_keeps_small, prop_clamp_limits by ...
+```
+
+It declares `clamp.pinned`: every `g` that satisfies both properties in `clamp`'s place has
+`g x = clamp x` for all `x`. Without `prop_clamp_limits` that is false, as `g` could leave large
+numbers alone, and no proof exists. A property may call the function through others.
+
+- `#pins f when c from p` is about the arguments that the C function `c`, which takes `f`'s
+  parameters and returns `bool`, accepts: those a caller may pass.
+- `#pins f upto s from p` leaves a choice open: `s` takes the two results, each with what was
+  written through pointers after it, and says whether they are the same for a caller.
+- An array parameter `T x[]` is pinned for the arrays `malloc` gives.
+- A function that calls itself cannot be replaced, so a property that reaches `f` through one is
+  an error.
+
+`#check_pins Net.Claim.Properties except g, h` fails unless every function and constant that a
+`prop_…` function of the modules calls is pinned, or is an exception, which a reviewer reads. It
+also fails for pins that rely on each other in a circle, as two functions could then be wrong
+together, and for exceptions that are not needed. See
+[CStyleTest/Pins.lean](CStyleTest/Pins.lean).
 
 [CStyleTest/Claim/Properties.lean](CStyleTest/Claim/Properties.lean) proves
 `prop_claims_are_exclusive` and its witness, with the lemmas in

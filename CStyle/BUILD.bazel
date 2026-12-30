@@ -371,3 +371,25 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "Pins",
+    src = "Pins.lean",
+    meta_deps = [
+        ":Check",
+        ":Property",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Basic",
+    ],
+    module = "CStyle.Pins",
+    precompile = PRECOMPILE,
+    public_deps = [
+        ":Check",
+        ":Property",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Basic",
+    ],
+    visibility = ["//:__subpackages__"],
+)

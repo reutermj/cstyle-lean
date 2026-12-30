@@ -17,7 +17,8 @@ Opinions beyond C are extensions, each enabled by an `open`:
 
 - `open CStyle.Ext.Api`: the four-part API pattern (model parameters and `f<m>(x)` calls,
   `export`, `extern` with a body as a platform model, `implements`, `refines`, `#property`,
-  `#witness`, `#check_api`, `c_header%`, `c_glue%`). See [writing-an-api.md](writing-an-api.md).
+  `#witness`, `#pins`, `#check_api`, `#check_pins`, `c_header%`, `c_glue%`). See
+  [writing-an-api.md](writing-an-api.md).
 - `open CStyle.Ext.Lean`: Lean interop (`lean struct`, `lean union`, `c!(...)`).
 
 `c_path%`, `c_update%` and `c_first%` need no `open`: the translation of the core produces them.

@@ -16,3 +16,4 @@ public import CStyle.CSem
 public import CStyle.Print
 public import CStyle.Refines
 public import CStyle.Check
+public import CStyle.Pins

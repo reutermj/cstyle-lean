@@ -60,6 +60,7 @@ build_test(
         ":Loops",
         ":Models",
         ":OutParams",
+        ":Pins",
         ":Pointers",
         ":PrintedChecks",
         ":PrintedModules",
@@ -1245,6 +1246,31 @@ lean_module(
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",
         "//CStyle:PrintProof",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "PinFails",
+    src = "PinFails.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.PinFails",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Pins",
+    src = "Pins.lean",
+    all_deps = [":PinFails"],
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Pins",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
     ],
     visibility = ["//:__subpackages__"],
 )

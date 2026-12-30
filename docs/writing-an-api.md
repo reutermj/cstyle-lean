@@ -53,7 +53,7 @@ open CStyle.Ext.Api
 ```
 
 Without it the file is plain C: model parameters, `export`, `implements`, `#property`, `#witness`,
-`refines` and `#check_api` are errors that say to open it, and `a < b > (c)` is two comparisons.
+`#pins`, `refines`, `#check_api` and `#check_pins` are errors that say to open it, and `a < b > (c)` is two comparisons.
 
 ## 1. API and spec in one declaration
 
@@ -172,6 +172,12 @@ needs one.
 
 Example: [CStyleTest/Claim/Properties.lean](../CStyleTest/Claim/Properties.lean), with a
 second property, that a successful claim hands out a core that is not `NULL`.
+
+`#property` proves that the spec does what the properties say, not that they say enough: a spec
+with a mistake may satisfy them all. [`#pins`](../README.md#properties) proves that they leave no
+other function, and `#check_pins` that everything the properties call is pinned as well, but for the
+exceptions it lists. Pin the functions whose behaviour the properties are meant to fix entirely.
+A property that promises little on purpose, such as `prop_claims_are_exclusive`, pins nothing.
 
 ## 3. Proof helpers
 
@@ -300,6 +306,8 @@ What a C developer reviews, because no machine can:
 5. **Properties**: are they the right promises, with nothing missing that callers rely on? Are the
    early returns so strong that a property says nothing? Each needs a witness that reaches its
    final return.
+   Where `#check_pins` runs, read its exceptions, and the functions after `when` and `upto`: for
+   the rest, nothing is missing.
 
 What they can skip, because the build checks it:
 
