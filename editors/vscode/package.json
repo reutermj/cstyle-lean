@@ -1,0 +1,19 @@
+{
+  "name": "cstyle-lean",
+  "displayName": "C-style Lean",
+  "description": "Highlights C in Lean files that use cstyle-lean as C is highlighted.",
+  "version": "0.1.0",
+  "publisher": "reutermj",
+  "repository": "https://github.com/reutermj/rbe-experiment",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "grammars": [
+      {
+        "scopeName": "cstyle.injection",
+        "path": "./syntaxes/cstyle.tmLanguage.json",
+        "injectTo": ["source.lean4"]
+      }
+    ]
+  }
+}

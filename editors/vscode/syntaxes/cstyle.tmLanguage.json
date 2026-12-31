@@ -1,0 +1,265 @@
+{
+  "scopeName": "cstyle.injection",
+  "injectionSelector": "L:source.lean4 -comment -string -meta.cstyle",
+  "patterns": [
+    {
+      "include": "#typedef"
+    },
+    {
+      "include": "#function"
+    },
+    {
+      "include": "#record"
+    },
+    {
+      "include": "#global"
+    },
+    {
+      "include": "#interop"
+    }
+  ],
+  "repository": {
+    "function": {
+      "name": "meta.cstyle.function",
+      "begin": "^(?=(?!(?:theorem|lemma|def|abbrev|example|instance|structure|inductive|class|open|import|public|private|protected|meta|section|namespace|end|variable|universe|axiom|opaque|deriving|attribute|set_option|syntax|macro|macro_rules|elab|notation|initialize|module|noncomputable|partial|unsafe|mutual|local|scoped|termination_by|decreasing_by|refines|by|where|with|at|in|using)\\b)(?:(?:export|implements|extern|static|inline|const|struct|union|enum|lean|signed|unsigned)\\s+)*[A-Za-z_]\\w*[\\s*]+[A-Za-z_]\\w*(?:<[^()]*>)?\\()",
+      "end": "(?<=\\})|;",
+      "patterns": [
+        {
+          "include": "#block"
+        },
+        {
+          "include": "#c"
+        }
+      ]
+    },
+    "typedef": {
+      "name": "meta.cstyle.typedef",
+      "begin": "^(typedef)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.typedef.c"
+        }
+      },
+      "end": ";",
+      "patterns": [
+        {
+          "include": "#members"
+        },
+        {
+          "include": "#comments"
+        },
+        {
+          "match": "\\b([A-Za-z_]\\w*)(?=\\s*;)",
+          "name": "entity.name.type.c"
+        },
+        {
+          "include": "#c"
+        }
+      ]
+    },
+    "record": {
+      "name": "meta.cstyle.record",
+      "begin": "^(?=(?:lean\\s+)?(?:struct|union|enum)\\b[^(]*$)",
+      "end": ";",
+      "patterns": [
+        {
+          "include": "#members"
+        },
+        {
+          "include": "#c"
+        }
+      ]
+    },
+    "global": {
+      "name": "meta.cstyle.global",
+      "begin": "^(?=(?:static|const|extern)\\s)",
+      "end": ";",
+      "patterns": [
+        {
+          "include": "#block"
+        },
+        {
+          "include": "#c"
+        }
+      ]
+    },
+    "interop": {
+      "name": "meta.cstyle.interop",
+      "begin": "\\b(c!)(\\()",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.lean4"
+        }
+      },
+      "end": "\\)",
+      "patterns": [
+        {
+          "include": "#parens"
+        },
+        {
+          "include": "#c"
+        }
+      ]
+    },
+    "parens": {
+      "begin": "\\(",
+      "end": "\\)",
+      "patterns": [
+        {
+          "include": "#parens"
+        },
+        {
+          "include": "#c"
+        }
+      ]
+    },
+    "block": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#block"
+        },
+        {
+          "include": "#c"
+        }
+      ]
+    },
+    "members": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#members"
+        },
+        {
+          "include": "#comments"
+        },
+        {
+          "match": "\\b(?!(?:return|if|else|for|while|do|switch|case|default|break|continue|goto|sizeof|const|static|extern|inline|export|implements|typedef|struct|union|enum|lean|signed|unsigned|volatile)\\b)([A-Za-z_]\\w*)(?=\\s*(?:\\[[^\\]]*\\]\\s*)*(?::\\s*\\d+\\s*)?;)",
+          "name": "variable.other.property.c"
+        },
+        {
+          "include": "#c"
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-dash.lean4",
+          "match": "--.*$"
+        },
+        {
+          "name": "comment.block.lean4",
+          "begin": "/-",
+          "end": "-/"
+        }
+      ]
+    },
+    "c": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "name": "string.quoted.double.c",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.c",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.c",
+          "match": "'(?:\\\\.[0-9a-fA-F]*|[^'\\\\])'"
+        },
+        {
+          "name": "constant.numeric.c",
+          "match": "\\b(?:0[xX][0-9a-fA-F]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)[uUlLfF]*\\b"
+        },
+        {
+          "name": "constant.language.c",
+          "match": "\\b(?:NULL|true|false)\\b"
+        },
+        {
+          "match": "\\b(struct|union|enum)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.c"
+            },
+            "2": {
+              "name": "entity.name.type.c"
+            }
+          }
+        },
+        {
+          "name": "storage.type.c",
+          "match": "\\b(?:struct|union|enum|lean)\\b"
+        },
+        {
+          "name": "keyword.operator.sizeof.c",
+          "match": "\\bsizeof\\b"
+        },
+        {
+          "name": "keyword.control.c",
+          "match": "\\b(?:return|if|else|for|while|do|switch|case|default|break|continue|goto)\\b"
+        },
+        {
+          "name": "storage.modifier.c",
+          "match": "\\b(?:const|static|extern|inline|export|implements|volatile|__attribute__)\\b"
+        },
+        {
+          "name": "storage.type.built-in.primitive.c",
+          "match": "\\b(?:void|bool|char|short|int|long|float|double|signed|unsigned)\\b"
+        },
+        {
+          "name": "entity.name.type.c",
+          "match": "\\b(?:u?int(?:8|16|32|64|ptr)_t|s?size_t|ptrdiff_t)\\b"
+        },
+        {
+          "match": "(\\.|->)([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.separator.c"
+            },
+            "2": {
+              "name": "variable.other.property.c"
+            }
+          }
+        },
+        {
+          "name": "entity.name.function.c",
+          "match": "\\b[A-Za-z_]\\w*(?=(?:<[^<>();]*>)?\\()"
+        },
+        {
+          "name": "entity.name.function.c",
+          "match": "\\b[A-Za-z_]\\w*(?=<&[^()]*(?:\\([^()]*\\)[^()]*)*>\\()"
+        },
+        {
+          "name": "entity.name.type.c",
+          "match": "\\b[A-Za-z_]\\w*(?=\\s+\\**[A-Za-z_]\\w*)"
+        },
+        {
+          "match": "(?<=sizeof\\()([A-Za-z_]\\w*)",
+          "name": "entity.name.type.c"
+        },
+        {
+          "match": "(?<=\\()([A-Za-z_]\\w*_t)(?=\\s*\\**\\))",
+          "name": "entity.name.type.c"
+        },
+        {
+          "name": "variable.other.constant.c",
+          "match": "\\b[A-Z][A-Z0-9_]+\\b"
+        },
+        {
+          "name": "keyword.operator.c",
+          "match": "->|<<=?|>>=?|&&|\\|\\||[=!<>+\\-*/%&|^]=|[=<>!+*/%&|^~?:]|-"
+        }
+      ]
+    }
+  }
+}

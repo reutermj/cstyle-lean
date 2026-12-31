@@ -943,6 +943,10 @@ one.
 - `Array uint32_t` stores each element in its own machine word. Tighter arrays (`ByteArray`) are
   future work.
 
+## Editors
+
+[editors/vscode](editors/vscode) is a VS Code extension that highlights the C in these files as C.
+
 ## Development
 
 ```sh
