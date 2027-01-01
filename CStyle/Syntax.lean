@@ -367,7 +367,7 @@ attribute [scoped cdecl_parser high] ApiRule.dLinked
 end Ext.Api
 
 namespace ApiRule
-/-- `#header cas_server { typedef struct cas_server cas_server; ... }`: the struct, which each
+/-- `#header kv_store { typedef struct kv_store kv_store; ... }`: the struct, which each
 provider decides, and the prototypes of its calls (see `CStyle.Provide`). -/
 scoped syntax (name := header) (priority := high) "#header " ident "{" cdecl* "}" : command
 end ApiRule
@@ -1302,11 +1302,11 @@ meta def cDecl? (f : Syntax) (suffix : Name) : Lean.Elab.Term.TermElabM (Option 
 
 /-! ### Headers' structs
 
-`#header cas_server { ... }` (`CStyle.Provide`) declares a struct that each provider decides, and
-the prototypes of its calls: the class `cas_server`, of the types that have these calls. A function
-naming the struct is about any such type: it takes the type, `__cas_server`, and its calls as
-hidden parameters, `{__cas_server : Type} [cas_server __cas_server]`, and the struct's name in it
-means that type. `typedef cas_server ac_server;` in a second header is C's: the same struct, with
+`#header kv_store { ... }` (`CStyle.Provide`) declares a struct that each provider decides, and
+the prototypes of its calls: the class `kv_store`, of the types that have these calls. A function
+naming the struct is about any such type: it takes the type, `__kv_store`, and its calls as
+hidden parameters, `{__kv_store : Type} [kv_store __kv_store]`, and the struct's name in it
+means that type. `typedef kv_store kv_cache;` in a second header is C's: the same struct, with
 more calls. So each header has a root, the first of them, and a function takes one type for all
 headers of a root, with the calls of those it names and those its callees take. -/
 
@@ -1337,9 +1337,15 @@ meta def header? (env : Environment) (n : Name) : Option CHeader := (headerExt.g
 meta def isHeaderCall (env : Environment) (n : Name) : Bool :=
   (headerExt.getState env).any fun _ h => h.calls.any (·.1 == n)
 
-/-- The hidden parameter for the struct of the headers of `root`. -/
+/-- The hidden parameter for the struct of the headers of `root`: one name, with the dots of `root`, so
+that `a.b` and `a_b` have two. -/
 meta def headerVar (root : Name) : Name :=
-  .mkSimple s!"__{"_".intercalate (root.components.map (·.toString (escape := false)))}"
+  .mkSimple s!"__{root.toString (escape := false)}"
+
+/-- The first header of those whose hidden parameter is `x` (`headerVar`), if it is one. -/
+meta def structOfVar? (env : Environment) (x : Name) : Option CHeader :=
+  ((headerExt.getState env).toList.find? fun (n, h) => h.name == h.root && n == h.name &&
+    headerVar h.root == x).map (·.2)
 
 /-- The parameters of `f` that are references. A function's own are declared before it, for its
 recursive calls. -/
@@ -1913,11 +1919,9 @@ meta def checkProvided (f : Syntax) (k : Nat) (hs : Array CHeader) (e : Term) :
   if let some own := (← getLCtx).findFromUserName? (headerVar root) then
     unless ← Lean.Meta.isDefEq ty own.toExpr do
       -- Another header's struct is a hidden parameter too.
-      let other? ← if ty.isFVar then do
-          let x ← ty.fvarId!.getUserName
-          pure ((headerExt.getState (← getEnv)).toList.find? (headerVar ·.2.root == x))
+      let other? ← if ty.isFVar then pure (structOfVar? (← getEnv) (← ty.fvarId!.getUserName))
         else pure none
-      let shown := (other?.map fun (_, h) => m!"{h.root}").getD m!"{ty}"
+      let shown := (other?.map fun h => m!"{h.name}").getD m!"{ty}"
       throwError "this function is about any `{root}`, so what it passes to `{f.getId}` here has to be \
         its own `{root}`, not a `{shown}`"
   else
@@ -5042,6 +5046,29 @@ meta partial def unmadeStruct? (vars : Array Name) (s : Syntax) : Option (Syntax
     else none
   here <|> s.getArgs.findSome? (unmadeStruct? vars)
 
+/-- The variables of `d` that are structs of headers, whose types are `vars`, or pointers to one: those
+that it declares once, so that no other variable has the name. -/
+meta partial def structVars (vars : Array Name) (d : Syntax) : Array Name :=
+  let all := declared d
+  all.filterMap fun (x, own) => if own && (all.filter (·.1 == x)).size == 1 then some x else none
+where
+  declared (s : Syntax) : Array (Name × Bool) :=
+    let own (t : Syntax) := t.isOfKind ``tyName && vars.contains t[0].getId
+    if s.isOfKind ``cparam then
+      if (optional? s[3]).isSome then #[(s[3][0].getId, own s[1] && s[3][1].getNumArgs == 0)] else #[]
+    else if s.isOfKind ``cvardecl then
+      s[2].getSepArgs.map fun x => (x[1].getId, own s[1] && x[2].getNumArgs == 0)
+    else s.getArgs.foldl (fun acc a => acc ++ declared a) #[]
+
+/-- The first of the variables `xs`, structs of headers or pointers to one, that `s` compares. -/
+meta partial def comparedStruct? (xs : Array Name) (s : Syntax) : Option Syntax :=
+  let here := if s.getNumArgs == 3 && ["==", "!="].contains (s[1].getAtomVal.trimAscii.toString) then
+      [s[0], s[2]].find? fun a =>
+        let a := unparen a
+        a.isOfKind ``eVar && xs.contains a[0].getId
+    else none
+  here <|> s.getArgs.findSome? (comparedStruct? xs)
+
 /-- The header whose struct the function `f` names in its body alone, if there is one: a call of it
 does not say of which provider it is. -/
 meta def hiddenHeader? (f : Syntax) : Lean.Elab.Term.TermElabM (Option CHeader) := do
@@ -5070,8 +5097,16 @@ meta def headerUse (d : Syntax) : Lean.Elab.Command.CommandElabM (Syntax × Head
     throwErrorAt f "functions calling each other, declared by a prototype, cannot be about a \
       header's struct: `{f.getId}` names `{named[0]!.name}`"
   let roots := named.map (·.root)
+  if let .str _ s := f.getId then
+    if s.startsWith "prop_" || s.startsWith "witness_" then
+      if let some r := roots.find? (· != roots[0]!) then
+        throwErrorAt f "a rule is about the providers of one struct, and `{f.getId}` names two, \
+          `{roots[0]!}` and `{r}`: it could be proved of no type"
   if let some (x, why) := unmadeStruct? (roots.map headerVar) d' then
     throwErrorAt x "`{x.getId}` is of a header's struct, which each provider decides: {why}"
+  if let some x := comparedStruct? (structVars (roots.map headerVar) d') d'[8] then
+    throwErrorAt x "`{(unparen x)[0].getId}` is of a header's struct, which each provider decides: it \
+      cannot be compared, nor a pointer to it: compare what its header's calls say of it"
   let mut headers := named
   let mut calls := #[]
   for g in calleesIn d[8] do

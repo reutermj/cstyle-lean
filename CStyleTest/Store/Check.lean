@@ -6,8 +6,12 @@ import all CStyleTest.Store.Cache
 import all CStyleTest.Store.Slot
 import all CStyleTest.Store.Table
 import all CStyleTest.Store.Proofs
+import all CStyleTest.Store.Conditions
+import all CStyleTest.Store.Hidden
+import all CStyleTest.Store.Static
 import all CStyleTest.Store.Trusting
 import all CStyleTest.Store.Unproved
+import all CStyleTest.Store.Values
 
 /-! What `#check_api` says of rules about any store: that each is proved of some type, or of each type
 it is claimed of. -/
@@ -42,22 +46,22 @@ error: the rules of `slot` are proved only of values where `slot_is_possible` is
 #check_api CStyleTest.Store, CStyleTest.Store.Proofs of slot
 
 /--
-error: `slot` was provided with another condition, `slot_is_possible`
+error: the rules of `slot` are proved only of values where `slot_is_possible` is true: say so, `slot where slot_is_possible`
 -/
 #guard_msgs in
 #check_api CStyleTest.Store, CStyleTest.Store.Proofs of slot where prop_ok_is_zero
 
 /--
-error: `table` was provided without a condition: its rules are about every value of it. Leave out `where slot_is_possible`
+error: no rule here is about values of `table` where `slot_is_possible` is true: leave out `where slot_is_possible`
 -/
 #guard_msgs in
 #check_api CStyleTest.Store, CStyleTest.Store.Proofs of table where slot_is_possible
 
 /--
-error: `uint32_t` provides no header
+error: `uint8_t` provides no header
 -/
 #guard_msgs in
-#check_api CStyleTest.Store, CStyleTest.Store.Proofs of uint32_t
+#check_api CStyleTest.Store, CStyleTest.Store.Proofs of uint8_t
 
 /--
 error: these modules have no property about a header's struct, to be proved of a type
@@ -148,3 +152,65 @@ error: the API's checks fail:
 -/
 #guard_msgs in
 #check_api CStyleTest.Store.Cache of guessing
+
+/-! The condition is the one that the theorem assumes, whatever header the rule names. -/
+
+/--
+error: the API's checks fail:
+  `prop_view_counts` is proved of `slot` only where `slot_is_possible` is true: say so, `#check_api … of slot where slot_is_possible`
+-/
+#guard_msgs in
+#check_api CStyleTest.Store.Hidden
+/--
+error: the rules of `slot` are proved only of values where `slot_is_possible` is true: say so, `slot where slot_is_possible`
+-/
+#guard_msgs in
+#check_api CStyleTest.Store.Hidden of slot
+#check_api CStyleTest.Store.Hidden of slot where slot_is_possible
+
+-- One type with two: both are said.
+/--
+error: the rules of `level` are proved only of values where `is_high` is true: say so, `level where is_high`
+-/
+#guard_msgs in
+#check_api CStyleTest.Store.Conditions of level where is_low
+#check_api CStyleTest.Store.Conditions of level where is_low, level where is_high
+
+/-! Rules that are `static` are checked as others are. -/
+
+/--
+error: the API's checks fail:
+  `prop_not_proved` is about any `kv_store`, and proved of none: it needs `#property prop_not_proved of T`
+  `witness_not_run` is about any `kv_store`, and proved of none: it needs `#witness witness_not_run of T`
+-/
+#guard_msgs in
+#check_api CStyleTest.Store.Static
+/--
+error: the API's checks fail:
+  `prop_not_proved` is not proved of `table`: it needs `#property prop_not_proved of table`
+  `witness_not_run` is about any `kv_store`, and proved of none: it needs `#witness witness_not_run of T`
+-/
+#guard_msgs in
+#check_api CStyleTest.Store.Static of table
+
+/-! Of a function about any store, the ordinary functions in it need pins. -/
+
+/--
+error: the properties may say too little:
+  `twice`, which `prop_twice_is_even` relies on, has no `#pins twice`
+-/
+#guard_msgs in
+#check_pins CStyleTest.Store.Static
+#check_pins CStyleTest.Store.Static except twice
+
+-- The rules of `CStyleTest.Store.Values` that are false, one with a theorem written by hand.
+/--
+error: the API's checks fail:
+  `prop_any_limit` is not proved of `dial`: it needs `#property prop_any_limit of dial`
+  `prop_first_does_not_matter` is about `names`, which `dial` does not provide
+  `prop_first_is_small` is not proved of `dial`: it needs `#property prop_first_is_small of dial`
+  `prop_new_reads_start` is not proved of `dial`: it needs `#property prop_new_reads_start of dial`
+  `prop_settings_are_small` is about `server`, which `dial` does not provide
+-/
+#guard_msgs in
+#check_api CStyleTest.Store.Values of dial where dial_ok

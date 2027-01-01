@@ -676,10 +676,15 @@ be, by a C function that takes one and returns `bool`:
 ```
 
 `#property p of slot` then has the hypothesis `possible : slot_is_possible store = true` for each
-`kv_store` that `p` takes. As that makes each rule say less, [`#check_api`](#checking-an-api) fails
+`kv_store` that `p` takes: for what the rule calls a `kv_store`, not for a `slot` or another value that
+happens to have the same type. As that makes each rule say less, [`#check_api`](#checking-an-api) fails
 unless it repeats the condition, `of slot where slot_is_possible`.
 
-Not supported: in a prototype, an array of the struct, a pointer to a pointer to it, or returning a
+A witness is run with one provider: it shows that some store reaches the end of a rule, not that each
+does. For one where it does not, the rule may say nothing.
+
+Not supported: a rule about two headers' structs; `==` on the struct or a pointer to it; `#pins` of a
+function about any provider; a `static` condition; in a prototype, an array of the struct, a pointer to a pointer to it, or returning a
 pointer to it; the struct as a member, or in a `typedef` or constant outside its header; a local of it
 without a value from a call; functions that call each other through prototypes naming it; function
 pointers.
@@ -890,7 +895,9 @@ API's C library, its header and its implementation printed as C, and runs the ch
 
 A rule about a [header's](#headers) struct has to be proved of some provider. `#check_api Rules, Proofs
 of slot where slot_is_possible, table` fails unless each such rule is proved of each type listed. A
-provider's condition has to be there as it was provided, so the check shows what the proofs assume.
+condition that a proof assumes has to be there, so the check shows it. A type with a condition for each of
+two structs is listed twice, `of level where is_low, level where is_high`. Of a witness, one provider is
+enough.
 
 ## How it differs from C
 

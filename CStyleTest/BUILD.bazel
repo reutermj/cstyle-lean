@@ -1322,6 +1322,12 @@ lean_module(
         ":Store/Proofs",
         ":Store/Slot",
         ":Store/Table",
+        ":Store/Trusting",
+        ":Store/Unproved",
+        ":Store/Conditions",
+        ":Store/Hidden",
+        ":Store/Static",
+        ":Store/Values",
     ],
     meta_deps = ["@rules_lean//lean/stdlib:Init"],
     module = "CStyleTest.Store.Check",
@@ -1390,6 +1396,87 @@ lean_module(
     module = "CStyleTest.Store.Table",
     public_deps = [
         ":Store/Cache",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Store/Trusting",
+    src = "Store/Trusting.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Store.Trusting",
+    public_deps = [
+        ":Store/Unproved",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Store/Unproved",
+    src = "Store/Unproved.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Store.Unproved",
+    public_deps = [
+        ":Store/Slot",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Store/Conditions",
+    src = "Store/Conditions.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Store.Conditions",
+    public_deps = [
+        ":Store",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Store/Hidden",
+    src = "Store/Hidden.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Store.Hidden",
+    public_deps = [
+        ":Store/Slot",
+        ":Store/Table",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Store/Static",
+    src = "Store/Static.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Store.Static",
+    public_deps = [
+        ":Store/Slot",
+        ":Store/Table",
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Store/Values",
+    src = "Store/Values.lean",
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Store.Values",
+    public_deps = [
+        ":Store/Slot",
+        ":Store/Table",
         "//:CStyle",
         "@rules_lean//lean/stdlib:Init",
     ],

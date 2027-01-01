@@ -2440,6 +2440,10 @@ C does not have. A `lean struct` or `lean union` has its members looked up by Le
 meta def checkHasMembers (base : Expr) (f : Ident) : TermElabM Unit := do
   let ty ← instantiateMVars (← inferType base)
   let m := f.getId.eraseMacroScopes
+  if let .fvar x := ty then
+    if let some h := structOfVar? (← getEnv) (← x.getUserName) then
+      throwErrorAt f "`{m}` is no member: each provider decides what is in a `{h.name}`, and only the \
+        header's calls say of it"
   if (← fixedArrayOf? base).isSome || (← isCArrayParam base) || (← whnfR ty).isAppOf ``Array then
     throwErrorAt f "an array has no members: `{m}` is not one"
   if ← isPointer base then

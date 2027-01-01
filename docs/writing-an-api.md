@@ -349,9 +349,18 @@ The build checks the rules by the types they are claimed of:
 #check_api Std.Store, Net.Store, Net.Store.Proofs of store, cluster where is_possible
 ```
 
+A witness is run with one provider, whichever it is. It shows that the conditions of a rule can be met by
+some provider, not by each: where a rule begins with `if (!has_key(&store, key)) return true;`, it holds
+of a store that never has a key, and says nothing of it. To show that `store` does have one, write a
+witness that names `store`.
+
+`#check_pins` asks for no pin of a function about any provider, such as a helper of the rules, as it is a
+different function for each. It asks for the ordinary functions in it. So the helpers are for a reviewer
+to read, as the rules are.
+
 What a reviewer reads:
 
-- the header and the rules;
+- the header, the rules and their helpers;
 - that line: each rule holds for every `store`, and for every `cluster` where `is_possible` is true;
 - `is_possible`, which says what the rules leave out. The build proves that a new store satisfies it
   and that the calls keep it so;

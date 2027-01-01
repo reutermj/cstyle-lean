@@ -351,6 +351,36 @@ bool mixed_headers(const kv_store *store, h_mixed other) {
   return kv_count(&other) == kv_count(store);
 }
 
+-- What no call says of a store.
+/--
+error: `store` is of a header's struct, which each provider decides: it cannot be compared, nor a pointer to it: compare what its header's calls say of it
+-/
+#guard_msgs in
+bool compared(kv_store store, kv_store other) {
+  return store == other;
+}
+/--
+error: `store` is of a header's struct, which each provider decides: it cannot be compared, nor a pointer to it: compare what its header's calls say of it
+-/
+#guard_msgs in
+bool compared_pointer(const kv_store *store) {
+  return store != NULL;
+}
+/--
+error: `used` is no member: each provider decides what is in a `kv_store`, and only the header's calls say of it
+-/
+#guard_msgs in
+bool member(kv_store store) {
+  return store.used;
+}
+/--
+error: `used` is no member: each provider decides what is in a `kv_store`, and only the header's calls say of it
+-/
+#guard_msgs in
+bool pointed_member(const kv_store *store) {
+  return store->used;
+}
+
 -- Nothing says which store.
 /--
 error: `prop_new_is_empty` is about any `kv_store`, and neither its parameters nor its result say which: only a function that names `kv_store` itself can call it
@@ -835,7 +865,7 @@ error: the proof that the calls keep `cell_is_one` true did not finish
   sorry
 
 /--
-error: `cell_two` has to take a `cell` alone, without writing it, and return `bool`: `bool cell_two(const cell *x)`
+error: `cell_two` has to take a `cell` alone, without writing it or comparing its pointer, and return `bool`: `bool cell_two(const cell *x)`
 -/
 #guard_msgs in
 #provide kv_store with cell { .kv_new = cell_new, .kv_put = cell_put, .kv_get = cell_get, .kv_count = cell_count }
@@ -1000,6 +1030,44 @@ error: the proof that the calls keep `is_zero` true did not finish
   intro e key possible
   simp [even_drop, is_zero]
 
+-- A condition that `#check_api` could not name, one about any provider, and a call that is no function.
+typedef struct {
+  uint32_t word;
+} box;
+box box_new(void) {
+  box b = {};
+  return b;
+}
+uint32_t box_size(const box *b) {
+  return b->word;
+}
+static bool box_is_zero(const box *b) {
+  return b->word == 0;
+}
+#header h_box {
+  typedef struct h_box h_box;
+  h_box h_box_new(void);
+  uint32_t h_box_size(const h_box *b);
+}
+bool h_box_is_zero(const h_box *b) {
+  return h_box_size(b) == 0;
+}
+/--
+error: `box_is_zero` is `static`: the condition is a part of what the rules say, and `#check_api` has to name it
+-/
+#guard_msgs in
+#provide h_box with box { .h_box_new = box_new, .h_box_size = box_size } where box_is_zero by decide
+/--
+error: `h_box_is_zero` is about any `h_box`: a condition is about `box`, `bool h_box_is_zero(const box *x)`
+-/
+#guard_msgs in
+#provide h_box with box { .h_box_new = box_new, .h_box_size = box_size } where h_box_is_zero by decide
+/--
+error: `h_box_new` cannot be `h_box_new`, `h_box h_box_new(void);`: it is itself about any `h_box`, and no one provider's
+-/
+#guard_msgs in
+#provide h_box with box { .h_box_new = h_box_new, .h_box_size = box_size }
+
 /-! ## Rules -/
 
 -- False of a slot: the word under 2 goes when one is stored under 1. So no proof is one.
@@ -1093,14 +1161,21 @@ error: `prop_writes` returns `store` as well as its `bool`, as it writes through
 #property prop_writes of slot by simp
 
 -- Two structs in one function: it is about two types, and no one provider is both.
+/--
+error: a rule is about the providers of one struct, and `prop_two` names two, `kv_store` and `h_found`: it could be proved of no type
+-/
+#guard_msgs in
 bool prop_two(kv_store store, h_found h) {
   return kv_count(&store) == found_size(&h);
 }
+uint32_t sum_two(kv_store store, h_found h) {
+  return kv_count(&store) + found_size(&h);
+}
 /--
-error: `prop_two` is about two structs, `kv_store` and `h_found`: `of` names a provider of one
+error: `sum_two` is about two structs, `kv_store` and `h_found`: it could be proved of no type
 -/
 #guard_msgs in
-#property prop_two of cell by simp
+#property sum_two of cell by simp
 
 /--
 error: `has_key` is about any `kv_store`: `#pins` is for a function with one definition

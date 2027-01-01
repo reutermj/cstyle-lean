@@ -11,25 +11,25 @@ A header is what C calls one: a struct whose members nobody outside sees, and th
 calls on it.
 
 ```c
-#header cas_server {
-  typedef struct cas_server cas_server;
+#header kv_store {
+  typedef struct kv_store kv_store;
 
-  cas_server cas_new(void);
-  rpc_code Read(const cas_server *server, ReadRequest request, ReadResponse *response);
+  kv_store kv_new(void);
+  enum kv_status kv_get(const kv_store *store, uint32_t key, uint32_t *word);
 }
 ```
 
-In C a program has one definition of `struct cas_server`. Here each provider is one: a header is the
-class `cas_server` of the types that have these calls, and a function that names the struct is about
-any of them (`headerUse`, in `CStyle.Syntax`). `#provide cas_server with blob_map` makes `blob_map`
+In C a program has one definition of `struct kv_store`. Here each provider is one: a header is the
+class `kv_store` of the types that have these calls, and a function that names the struct is about
+any of them (`headerUse`, in `CStyle.Syntax`). `#provide kv_store with table` makes `table`
 one, by the functions that are its calls. Each is checked against its prototype, and adapted to it
 where it writes less than the prototype allows.
 
 For each call, `T.provides.H.call` proves that the call of a `T` is that function; `simp` uses it.
 
-`where is_possible by tac` says which values of `T` a server can have: `tac` proves that the calls
-that make a server make a possible one, and that the others keep it so. Rules of `T` are then about
-possible servers only (`CStyle.Property`).
+`where is_possible by tac` says which values of `T` there can be: `tac` proves that the calls that
+make one make a possible one, and that the others keep it so. Rules of `T` are then about possible ones
+only (`CStyle.Property`).
 -/
 
 public section
@@ -96,6 +96,11 @@ structure ProtoDecl where
   ptrs : Array Nat
   decls : Array Nat
 
+/-- A name for the unnamed `n`th parameter that is none of `named`: `arg3`, `arg3_`, and so on. -/
+meta def unusedArg (named : Array Syntax) (n : Nat) : Name :=
+  let names := (List.range (named.size + 1)).map fun k => Name.mkSimple s!"arg{n}{"".pushn '_' k}"
+  (names.find? fun x => !named.any (·.getId == x)).getD .anonymous
+
 /-- The prototype `d`, whose handle parameters are `handles`, as `transFun` has a function of that
 prototype: a `T *` is the `T` it points to, and comes back with the result unless it is `const`. -/
 meta def protoDecl (d : Syntax) (handles : Array Name) (var : Name) : MacroM ProtoDecl := do
@@ -106,11 +111,16 @@ meta def protoDecl (d : Syntax) (handles : Array Name) (var : Name) : MacroM Pro
   let mut ptrs := #[]
   let mut decls := #[]
   let mut refTypes := #[]
-  for (p, k) in (d[6].getSepArgs.filter (!isVoidParam ·)).zipIdx do
+  let params := d[6].getSepArgs.filter (!isVoidParam ·)
+  let xNames := params.filterMap fun p => optional? p[3]
+  for (x, k) in xNames.zipIdx do
+    if (xNames.extract 0 k).any (·.getId == x.getId) then
+      Macro.throwErrorAt x s!"`{d[4].getId}` has two parameters `{x.getId}`"
+  for (p, k) in params.zipIdx do
     let isConst := (optional? p[0]).isSome
     let stars := p[2].getNumArgs
     let named := (optional? p[3]).isSome
-    let x := if named then (⟨p[3][0]⟩ : Ident) else mkIdentFrom p (.mkSimple s!"arg{k + 1}")
+    let x := if named then (⟨p[3][0]⟩ : Ident) else mkIdentFrom p (unusedArg xNames (k + 1))
     let isArray := named && p[3][1].getNumArgs > 0
     if isOwn p[1] && (isArray || stars > 1) then
       Macro.throwErrorAt p "a prototype takes the header's struct by value or by pointer: an array \
@@ -226,6 +236,8 @@ meta def ownStruct? (name : Name) (item : Syntax) : CommandElabM (Option OwnStru
         say of which one"
     let p ← liftMacroM (protoDecl d (← handleParams d) var)
     let field := mkIdentFrom fn[4] (.mkSimple ("_".intercalate (fn[4].getId.components.map toString)))
+    if let some (g, _) := decls.find? (·.2.2.1.getId == field.getId) then
+      throwErrorAt fn[4] "`{fn[4].getId}` and `{g.getId}` have one name in Lean, `{field.getId}`: rename one"
     decls := decls.push (fn[4], sig, field, p)
   let fields ← decls.mapM fun (_, _, field, p) => do
     let type ← p.binders.foldrM (fun b t => `($b:bracketedBinder → $t)) p.ret
@@ -322,6 +334,8 @@ meta def fitCall (ref : Syntax) (f call : Name) (sig : String) (callType : Expr)
   unless (← staticNamesOf id).isEmpty do
     fail "it uses static variables: what it keeps has to be in its own struct"
   let some info := (← getEnv).find? f | fail "it is not declared"
+  if let some h := (← headersOf id)[0]? then
+    fail m!"it is itself about any `{h.name}`, and no one provider's"
   let fRefs ← refsOf id
   let refs ← refsOf callId
   forallTelescope callType fun xs ret => do
@@ -354,11 +368,13 @@ meta def fitCall (ref : Syntax) (f call : Name) (sig : String) (callType : Expr)
         fail m!"it writes through its parameter `{yName}`, which the prototype does not let it"
     let (r, fr) := (← cResult ret refs, ← cResult fRet fRefs)
     unless ← isDefEq r fr do fail m!"it returns `{fr}`, not `{r}`"
-    let names ← ex.mapM fun x => return mkIdent (← x.fvarId!.getUserName).eraseMacroScopes
+    -- By position: the names are the header's, and may be anything.
+    let fresh := fun (x : Expr) => mkIdent (.mkSimple s!"x{(xs.idxOf x) + 1}")
+    let names := ex.map fresh
     if names.isEmpty then return id
     -- An array's storage is the caller's: hidden parameters, where the call has them.
     let binders ← xs.mapM fun x => do
-      let n := mkIdent (← x.fvarId!.getUserName).eraseMacroScopes
+      let n := fresh x
       match ← x.fvarId!.getBinderInfo with
       | .default => `(Parser.Term.funBinder| $n:ident)
       | .instImplicit => `(Parser.Term.funBinder| [_])
@@ -393,45 +409,63 @@ syntax (name := cProvided) "c_provided%" ident ident ident : term
     let value := value.getAppArgs[i + 1]!
     mkForallFVars xs (← mkEq (mkAppN f xs) (← zetaReduce (value.beta xs)))
 
-/-- The parts of the result `e` of a call writing through `refs` that are of the type `type`. -/
-meta partial def partsOf (type e : Expr) : MetaM (Array Expr) := do
-  let t ← whnfR (← inferType e)
-  if ← isDefEq t (← whnfR type) then return #[e]
+/-! ### Which values are the struct
+
+A statement about a provider `T` is made from the declaration for any provider, `f : {α : Type} → [H α]
+→ ...`, and `T` is filled in last (`atProviderOf`). There, what a prototype or a rule calls `struct H`
+has the type `α`, a variable, and nothing else does: every other parameter's type was written without
+`α`, so it cannot be equal to it. Once `T` is filled in this can no longer be told: where `T` is
+`uint32_t`, so is every other `uint32_t`. -/
+
+/-- What `state` says of `f xs`, for the function `f` about any provider, and that at the provider
+`type` with the instances `insts`. `state` gets the struct's type `α`, a function `ok : α → Bool`, which
+is `c?` at the provider, the parameters `xs` and `f xs`. -/
+meta def atProviderOf (f : Name) (type : Expr) (insts : Array Expr) (c? : Option Name)
+    (state : Expr → Expr → Array Expr → Expr → MetaM (Option Expr)) : MetaM (Option Expr) := do
+  let f ← mkConstWithLevelParams f
+  forallBoundedTelescope (← inferType f) (some (1 + insts.size)) fun zs t => do
+    let α := zs[0]!
+    withLocalDeclD `ok (← mkArrow α (mkConst ``Bool)) fun ok => forallTelescope t fun xs _ => do
+      let some s ← state α ok xs (mkAppN f (zs ++ xs)) | return none
+      let ok' := match c? with
+        | some c => mkConst c
+        | none => .lam `x type (mkConst ``Bool.true) .default
+      return some ((← mkLambdaFVars (zs.push ok) (← mkForallFVars xs s)).beta (#[type] ++ insts.push ok'))
+
+/-- Those of the parameters `xs` that are the struct, whose type is `α`. -/
+meta def structsOf (α : Expr) (xs : Array Expr) : MetaM (Array Expr) :=
+  xs.filterM fun x => return (← inferType x).consumeMData == α
+
+/-- The parts of `e`, the result of a call and what it writes, that are the struct, of the type `α`. -/
+meta partial def partsOf (α e : Expr) : MetaM (Array Expr) := do
+  let t := (← inferType e).consumeMData
+  if t == α then return #[e]
   if t.isAppOfArity ``Prod 2 then
-    return (← partsOf type (← mkAppM ``Prod.fst #[e])) ++ (← partsOf type (← mkAppM ``Prod.snd #[e]))
+    return (← partsOf α (← mkAppM ``Prod.fst #[e])) ++ (← partsOf α (← mkAppM ``Prod.snd #[e]))
+  if t.containsFVar α.fvarId! then throwError "unreachable: a prototype returns the struct within a `{t}`"
   return #[]
 
-/-- `c e = true`, for the C function `c`, which says which values are possible. -/
-meta def isPossible (c : Name) (e : Expr) : MetaM Expr :=
-  mkEq (mkApp (mkConst c) e) (mkConst ``Bool.true)
+/-- `body`, where `ok x` is true of each `x` of `structs`. -/
+meta def assuming (ok : Expr) (structs : Array Expr) (body : Expr) : MetaM Expr :=
+  structs.foldrM (fun x b => return .forallE `possible (← isOk ok x) b .default) body
+where
+  isOk (ok x : Expr) : MetaM Expr := mkEq (mkApp ok x) (mkConst ``Bool.true)
 
-/-- `body`, where each of `xs` that is of the type `type` is possible, if `c?` says which are. -/
-meta def assumingPossible (c? : Option Name) (type : Expr) (xs : Array Expr) (body : Expr) :
-    MetaM Expr := do
-  let some c := c? | return body
-  let of ← xs.filterM fun x => do
-    unless (← x.fvarId!.getBinderInfo).isExplicit do return false
-    isDefEq (← inferType x) type
-  of.foldrM (fun x b => return .forallE `possible (← isPossible c x) b .default) body
-
-/-- `c_kept% c call...`: that each call of the header, of the type that the instance is about, returns
-and writes only possible servers when it is given possible ones. -/
+/-- That each call of the header, of the type that the instance `inst` is about, returns and writes only
+structs for which `c` is true when it is given such ones. -/
 meta def keptStatement (c : Name) (type inst : Expr) (calls : Array Name) : MetaM (Array Expr) :=
-  calls.filterMapM fun call => do
-    let f ← atType call type #[inst]
-    forallTelescope (← inferType f) fun xs _ => do
-      let parts ← partsOf type (mkAppN f xs)
-      if parts.isEmpty then return none
-      let goals ← parts.mapM (isPossible c)
-      let goal := goals.pop.foldr mkAnd goals.back!
-      return some (← mkForallFVars xs (← assumingPossible c type xs goal))
+  calls.filterMapM fun call => atProviderOf call type #[inst] c fun α ok xs e => do
+    let parts ← partsOf α e
+    if parts.isEmpty then return none
+    let goals ← parts.mapM (assuming.isOk ok)
+    some <$> assuming ok (← structsOf α xs) (goals.pop.foldr mkAnd goals.back!)
 
-/-- Whether the header's call `call` makes a server out of none. -/
-meta def makesServer (call : Name) : MetaM Bool := do
-  forallTelescope (← inferType (← mkConstWithLevelParams call)) fun xs r => do
-    let type := xs[0]!
-    let takes ← xs.anyM fun x => return (← inferType x) == type
-    return !takes && r == type
+/-- What the header's call `call` does with its structs: whether it takes one, and whether it gives one,
+by returning or writing it. -/
+meta def structUse (call : Name) : MetaM (Bool × Bool) := do
+  let f ← mkConstWithLevelParams call
+  forallTelescope (← inferType f) fun xs _ =>
+    return (!(← structsOf xs[0]! xs).isEmpty, !(← partsOf xs[0]! (mkAppN f xs)).isEmpty)
 
 namespace ApiRule
 /-- `#provide H with T`: the type `T` provides the header `H`. Each call `f` is `T.f`, or `f` in the
@@ -465,8 +499,11 @@ meta def headerNamed (x : Ident) : CoreM CHeader := do
   let (tName, type) ← liftTermElabM (providerType tId)
   let env ← getEnv
   let t := tId.getId
-  if (provider? env h.name type).isSome then
-    throwErrorAt tId "`{t}` provides `{h.name}` already"
+  for p in providerExt.getState env do
+    -- Two names of one type, such as `Vector b 4`, are one provider: Lean would take either's calls.
+    if p.header == h.name && (← liftTermElabM <| withReducible <| isDefEq (mkConst p.type) (mkConst type)) then
+      throwErrorAt tId (if p.type == type || p.type == tName then m!"`{t}` provides `{h.name}` already"
+        else m!"`{t}` is the same type as `{p.type}`, which provides `{h.name}` already")
   let root? := provider? env h.root type
   if let some b := h.base then
     if (provider? env b type).isNone then
@@ -506,12 +543,18 @@ meta def headerNamed (x : Ident) : CoreM CHeader := do
   let cond? := optional? stx[5] |>.map fun _ => (stx[5][1], stx[5][3])
   let possible ← cond?.mapM fun (c, _) => liftTermElabM do
     let n ← realizeGlobalConstNoOverloadWithInfo c
+    if isPrivateName n then
+      throwErrorAt c "`{c.getId}` is `static`: the condition is a part of what the rules say, and \
+        `#check_api` has to name it"
+    if let some k := (← headersOf c)[0]? then
+      throwErrorAt c "`{c.getId}` is about any `{k.name}`: a condition is about `{t}`, \
+        `bool {c.getId}(const {t} *x)`"
     unless ← isDefEq (← inferType (← mkConstWithLevelParams n))
         (← mkArrow (mkConst type) (mkConst ``Bool)) do
-      throwErrorAt c "`{c.getId}` has to take a `{t}` alone, without writing it, and return `bool`: \
-        `bool {c.getId}(const {t} *x)`"
+      throwErrorAt c "`{c.getId}` has to take a `{t}` alone, without writing it or comparing its \
+        pointer, and return `bool`: `bool {c.getId}(const {t} *x)`"
     if h.name == h.root then
-      unless ← h.calls.anyM (makesServer ·.1) do
+      unless ← h.calls.anyM fun (call, _, _) => return (← structUse call) == (false, true) do
         throwErrorAt c "`{h.name}` has no call that makes one, `{h.name} f(void)`, so nothing \
           would show that any is possible: rules could be true of none"
     else if root?.bind (·.possible) != some n then
@@ -520,10 +563,7 @@ meta def headerNamed (x : Ident) : CoreM CHeader := do
     return n
   if h.name == h.root then pure () else if possible.isNone then
     if let some c := root?.bind (·.possible) then
-      let writes ← liftTermElabM <| h.calls.anyM fun (call, _, _) => do
-        forallTelescope (← inferType (← mkConstWithLevelParams call)) fun xs r =>
-          withLocalDeclD `r r fun r => return !(← partsOf xs[0]! r).isEmpty
-      if writes then
+      if ← liftTermElabM <| h.calls.anyM fun (call, _, _) => return (← structUse call).2 then
         throwErrorAt tId "`{t}` provides `{h.root}` where `{c}`, so the calls of `{h.name}` have to \
           keep that true: add `where {c} by ...`"
   -- The instance: taken back if what follows fails, so that nothing half provided stays.

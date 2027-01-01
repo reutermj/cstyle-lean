@@ -16,7 +16,7 @@ and proves it with `tac`. A witness is a property with no parameters, a concrete
 `#witness f` states `theorem f.holds : f = true` and proves it by running `f`, with `c_eval`.
 
 A property that names a header's struct (`CStyle.Provide`) is about any provider, and true of some:
-`#property f of T by tac` states `f.holds.T`, that it holds for the provider `T`, with each server it
+`#property f of T by tac` states `f.holds.T`, that it holds for the provider `T`, with each struct it
 takes a possible one if `T` was provided with a condition. `#witness f of T` runs `f` for `T`.
 
 `c_eval` proves `e = true` for `e` without free variables by evaluation. Lean's kernel runs
@@ -197,65 +197,86 @@ meta def elabPropertyClosed : CommandElab := fun stx =>
     `open CStyle.Ext.Api`"
 
 /-- The headers the function `n` is about any provider of. -/
-meta def headersOfName (n : Name) : TermElabM (Array CHeader) := do
+meta def headersOfName {m : Type → Type} [Monad m] [MonadEnv m] (n : Name) : m (Array CHeader) := do
   let env ← getEnv
   let some (.defnInfo d) := env.find? (n ++ `cHeaders) | return #[]
   let .lit (.strVal s) := d.value.consumeMData | return #[]
   return ((s.splitOn ",").filterMap fun h => header? env h.toName).toArray
 
-/-- The function `n`, about the headers `hs`, for the provider `type`, which `t` names, and the
-condition that its servers are possible. -/
-meta def atProvider (n : Name) (hs : Array CHeader) (t : Syntax) (type : Name) :
-    TermElabM (Expr × Option Name) := do
-  let root := hs[0]!.root
-  if let some h := hs.find? (·.root != root) then
-    throwErrorAt t "`{privateToUserName n}` is about two structs, `{root}` and `{h.root}`: `of` names \
-      a provider of one"
-  let env ← getEnv
-  let insts ← hs.mapM fun h => do
-    let some p := provider? env h.name type |
-      throwErrorAt t "`{privateToUserName n}` is about any `{h.name}`, and `{t.getId}` does not provide \
-        that: it needs `#provide {h.name} with {t.getId}`"
-    return mkConst p.inst
-  return (← atType n (mkConst type) insts, (provider? env root type).bind (·.possible))
+/-- What `#property f` and `#witness f` (`cmd`) prove. -/
+structure Holds where
+  /-- The theorem's name. -/
+  name : Name
+  /-- Its statement. -/
+  statement : Expr
+  /-- The condition that the statement assumes of a struct, if it assumes one. -/
+  assumed : Option Name := none
 
-/-- The statement `∀ x y, f x y = true` for the C function `f`, checked to return a plain `bool`: for
-the provider `of?` where `f` is about any. -/
-meta def holdsStatement (f : Ident) (cmd : String) (of? : Option Ident := none) :
-    TermElabM (Name × Expr) := do
-  let n ← realizeGlobalConstNoOverloadWithInfo f
+/-- The statement `∀ x y, f x y = true` for the C function `n`, which `f` names, checked to return a
+plain `bool`: for the provider `of?`, the type that the identifier names, where `n` is about any. Each
+struct that `n` takes is then a possible one. -/
+meta def holdsStatementOf (n : Name) (f : Ident) (cmd : String) (of? : Option (Ident × Name)) :
+    TermElabM Holds := do
   let hs ← headersOfName n
-  let (c, name, type?, possible) ← match of?, hs[0]? with
-    | none, none => pure (← mkConstWithLevelParams n, n ++ `holds, none, none)
-    | some t, none => throwErrorAt t "`{f.getId}` names no header's struct, so it is not about \
+  let shown := privateToUserName n
+  if let some h := hs.find? (·.root != hs[0]!.root) then
+    throwErrorAt f "`{shown}` is about two structs, `{hs[0]!.root}` and `{h.root}`: it could be proved \
+      of no type"
+  let (insts, type, possible) ← match of?, hs[0]? with
+    | none, none => pure (#[], none, none)
+    | some (t, _), none => throwErrorAt t "`{shown}` names no header's struct, so it is not about \
         `{t.getId}`: leave out `of {t.getId}`"
-    | none, some h => throwErrorAt f "`{f.getId}` is about any `{h.name}`, and may be true of one and \
-        false of another: say of which type, `{cmd} {f.getId} of T`"
-    | some t, some _ => do
-      let (_, type) ← providerType t
-      let (c, possible) ← atProvider n hs t type
-      pure (c, n ++ `holds ++ type, some (mkConst type), possible)
-  forallTelescope (← inferType c) fun xs ret => do
+    | none, some h => throwErrorAt f "`{shown}` is about any `{h.name}`, and may be true of one and \
+        false of another: say of which type, `{cmd} {shown} of T`"
+    | some (t, type), some h => do
+      let env ← getEnv
+      let insts ← hs.mapM fun h => do
+        let some p := provider? env h.name type |
+          throwErrorAt t "`{shown}` is about any `{h.name}`, and `{t.getId}` does not provide \
+            that: it needs `#provide {h.name} with {t.getId}`"
+        return mkConst p.inst
+      pure (insts, some type, (provider? env h.root type).bind (·.possible))
+  let c ← match type with
+    | some type => atType n (mkConst type) insts
+    | none => mkConstWithLevelParams n
+  let plain ← forallTelescope (← inferType c) fun xs ret => do
     if cmd == "#witness" && !xs.isEmpty then
-      throwErrorAt f "`{f.getId}` takes parameters, but a witness takes none: \
-        `#property {f.getId}` states that it holds for every value of them"
+      throwErrorAt f "`{shown}` takes parameters, but a witness takes none: \
+        `#property {shown}` states that it holds for every value of them"
     unless ← isDefEq ret (mkConst ``Bool) do
       let refs ← refsOf f
       if refs.isEmpty then
-        throwErrorAt f "`{f.getId}` returns `{ret}`, but a property returns `bool`"
+        throwErrorAt f "`{shown}` returns `{ret}`, but a property returns `bool`"
       let names ← refs.filterMapM fun i => do
         let some x := xs[i]? | return none
         return some s!"`{(← x.fvarId!.getUserName).eraseMacroScopes}`"
       let one := names.size == 1
-      throwErrorAt f "`{f.getId}` returns {", ".intercalate names.toList} as well as its `bool`, \
+      throwErrorAt f "`{shown}` returns {", ".intercalate names.toList} as well as its `bool`, \
         as it writes through {if one then "it" else "them"} or passes {if one then "it" else "them"} \
         on, but a property returns a plain `bool`: take a model by value, `T x` rather than \
         `<T *x>`, and pass its address to calls, `&x`"
-    let holds ← mkEq (mkAppN c xs) (mkConst ``Bool.true)
-    let holds ← match type? with
-      | some type => assumingPossible possible type xs holds
-      | none => pure holds
-    return (name, ← mkForallFVars xs holds)
+    mkForallFVars xs (← mkEq (mkAppN c xs) (mkConst ``Bool.true))
+  let some type := type | return { name := n ++ `holds, statement := plain }
+  let name := n ++ `holds ++ type
+  -- What is assumed is found with the statement, so that no check can think otherwise.
+  let some c := possible | return { name, statement := plain }
+  let assumed ← IO.mkRef false
+  let some statement ← atProviderOf n (mkConst type) insts c fun α ok xs e => do
+      let structs ← structsOf α xs
+      assumed.set !structs.isEmpty
+      some <$> assuming ok structs (← mkEq e (mkConst ``Bool.true))
+    | throwErrorAt f "unreachable: no statement"
+  return { name, statement, assumed := if ← assumed.get then some c else none }
+
+/-- `holdsStatementOf` for the function that `f` names, and the type that `of?` names. -/
+meta def holdsStatement (f : Ident) (cmd : String) (of? : Option Ident := none) : TermElabM Holds := do
+  let n ← realizeGlobalConstNoOverloadWithInfo f
+  -- Of a function about no header, `of T` is an error, whatever `T` is.
+  let plain := (← headersOfName n).isEmpty
+  let typed ← of?.mapM fun (t : Ident) => do
+    if plain then return (t, Name.anonymous)
+    return (t, (← providerType t).2)
+  holdsStatementOf n f cmd typed
 
 /-- Declares `name : type`, that `f` holds, proved by `proof`. -/
 meta def addHolds (f : Ident) (name : Name) (type proof : Expr) : TermElabM Unit := do
@@ -272,7 +293,7 @@ meta def addHolds (f : Ident) (name : Name) (type proof : Expr) : TermElabM Unit
 @[command_elab CStyle.ApiRule.property] meta def elabProperty : CommandElab := fun stx => do
   let f : Ident := ⟨stx[1]⟩
   liftTermElabM do
-    let (n, type) ← holdsStatement f "#property" ((optional? stx[2]).map fun _ => ⟨stx[2][1]⟩)
+    let { name := n, statement := type, .. } ← holdsStatement f "#property" ((optional? stx[2]).map fun _ => ⟨stx[2][1]⟩)
     let proof ← Term.withoutErrToSorry do
       let p ← Term.elabTermEnsuringType (← `(by $(⟨stx[4]⟩):tacticSeq)) type
       Term.synthesizeSyntheticMVarsNoPostponing
@@ -282,7 +303,7 @@ meta def addHolds (f : Ident) (name : Name) (type proof : Expr) : TermElabM Unit
 @[command_elab CStyle.ApiRule.witness] meta def elabWitness : CommandElab := fun stx => do
   let f : Ident := ⟨stx[1]⟩
   liftTermElabM do
-    let (n, type) ← holdsStatement f "#witness" ((optional? stx[2]).map fun _ => ⟨stx[2][1]⟩)
+    let { name := n, statement := type, .. } ← holdsStatement f "#witness" ((optional? stx[2]).map fun _ => ⟨stx[2][1]⟩)
     let proof ← mkFreshExprMVar type
     unless ← evalProve proof.mvarId! do
       throwErrorAt f "`{f.getId}` returns `false`, so it is no witness"

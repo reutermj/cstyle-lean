@@ -102,8 +102,19 @@ meta def isPinnable (n : Name) : MetaM Bool := do
   if let .str p _ := n then if ← isMadeWithType p n then return false
   forallTelescope d.type fun _ t => return !t.isSort
 
-/-- The functions and constants of user code that `e` names. -/
-meta def pinnablesOf (e : Expr) : MetaM (Array Name) := e.getUsedConstants.filterM isPinnable
+/-- The functions and constants of user code that `e` names. A function about any provider of a header
+cannot be pinned, as it is a different one for each: those it names are in its place. -/
+meta partial def pinnablesOf (e : Expr) : MetaM (Array Name) := do
+  let (_, _, out) ← (go e).run ({}, #[])
+  return out
+where
+  go (e : Expr) : StateT (NameSet × Array Name) MetaM Unit := do
+    for n in e.getUsedConstants do
+      if (← get).1.contains n then continue
+      modify fun (seen, out) => (seen.insert n, out)
+      unless ← isPinnable n do continue
+      if (← headersOfName n).isEmpty then modify fun (seen, out) => (seen, out.push n)
+      else if let some (.defnInfo d) := (← getEnv).find? n then go d.value
 
 /-- What `substCalls` knows: the functions that reach `f` with it replaced, and `none` for the
 others. -/

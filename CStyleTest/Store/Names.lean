@@ -44,6 +44,15 @@ typedef struct {
   uint32_t total;
 } wire;
 
+/--
+warning: Variable name `limit` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _limit
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+-/
+#guard_msgs in
 wire open_conn(uint32_t limit) {
   wire w = {};
   return w;
@@ -76,12 +85,30 @@ typedef struct {
   uint32_t n;
 } both;
 
+/--
+warning: Variable name `limit` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _limit
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+-/
+#guard_msgs in
 both both.open_conn(uint32_t limit) {
   both b = {};
   return b;
 }
 
 namespace Both
+/--
+warning: Variable name `limit` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _limit
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+-/
+#guard_msgs in
 both open_conn(uint32_t limit) {
   both b = {};
   return b;
@@ -142,6 +169,10 @@ public section
 
 abbrev pair := Vector table 2
 
+/--
+warning: `@[expose]` has no effect; this declaration would be exposed by default
+-/
+#guard_msgs in
 @[expose] instance : CArray pair table where
   get a i := a.toArray[i]!
   modify a i f := ⟨a.toArray.modify i f, by simp⟩
@@ -170,3 +201,14 @@ uint32_t pair.kv_count(const table tables[]) {
 
 #witness witness_forms of pair
 #witness witness_put_succeeds of pair
+
+-- Another name of it is the same provider.
+public abbrev couple := Vector table 2
+
+/--
+error: `couple` is the same type as `pair`, which provides `kv_store` already
+-/
+#guard_msgs in
+#provide kv_store with couple {
+  .kv_new = pair.kv_new, .kv_put = pair.kv_put, .kv_get = pair.kv_get, .kv_count = pair.kv_count,
+}
