@@ -78,6 +78,18 @@ meta def isLibrary (env : Environment) (n : Name) : Bool :=
   | some i => [`Init, `Std, `Lean, `CStyle].contains env.header.moduleNames[i.toNat]!.getRoot
   | none => false
 
+/-- Whether `n` was made along with the type `p` that it is named after: a member of a struct, or what
+Lean and CStyle generate for it. A function that user code puts into a namespace with the name of a
+type is not: it is written somewhere else than the type. What has no place in the source was not
+written by anybody. -/
+meta def isMadeWithType (p n : Name) : MetaM Bool := do
+  let env ← getEnv
+  let some (.inductInfo _) := env.find? p | return false
+  let some r ← findDeclarationRanges? n | return true
+  let some t ← findDeclarationRanges? p | return false
+  return env.getModuleIdxFor? n == env.getModuleIdxFor? p &&
+    !r.range.pos.lt t.range.pos && !t.range.endPos.lt r.range.endPos
+
 /-- Whether `n` is a function or a constant that user code defines: something a property can be wrong
 with. Types, instances, a struct's members and what Lean generates are not. -/
 meta def isPinnable (n : Name) : MetaM Bool := do
@@ -86,7 +98,7 @@ meta def isPinnable (n : Name) : MetaM Bool := do
   let u := privateToUserName n
   if isLibrary env n || u.isInternalDetail then return false
   if (← isInstance n) || isMatcherCore env n then return false
-  if let .str p _ := n then if env.find? p matches some (.inductInfo _) then return false
+  if let .str p _ := n then if ← isMadeWithType p n then return false
   forallTelescope d.type fun _ t => return !t.isSort
 
 /-- The functions and constants of user code that `e` names. -/

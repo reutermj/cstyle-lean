@@ -50,3 +50,22 @@ bool prop_pf_same(uint32_t x) {
   intro g h x
   have h : pf_ping x = g x := by simpa using h x
   simp [← h, pf_ping, pf_pong]
+
+/-! A function in a namespace with the name of a type is no member of the type: it has to be pinned. Reading
+and setting a member, and a value with members given, are not. -/
+
+typedef struct {
+  uint32_t x;
+  uint32_t y;
+} PfPoint;
+
+namespace PfPoint
+bool is_origin(PfPoint p) { return p.x == 0 && p.y == 0; }
+end PfPoint
+
+bool prop_pf_origin(PfPoint p) {
+  PfPoint q = { .x = 0 };
+  p.x = 0;
+  p.y = q.y;
+  return PfPoint.is_origin(p);
+}

@@ -193,6 +193,7 @@ bool prop_unproved(uint32_t x) {
 /--
 error: the properties may say too little:
   `PF_LIMIT`, which `prop_pf_clamp` relies on, has no `#pins PF_LIMIT`
+  `PfPoint.is_origin`, which `prop_pf_origin` relies on, has no `#pins PfPoint.is_origin`
   the pins rely on each other: `pf_ping` → `pf_pong` → `pf_ping`
 -/
 #guard_msgs in
@@ -200,7 +201,7 @@ error: the properties may say too little:
 
 -- An exception says what a reviewer reads, and trusting one function of a circle breaks it.
 #guard_msgs in
-#check_pins CStyleTest.PinFails except PF_LIMIT, pf_ping
+#check_pins CStyleTest.PinFails except PF_LIMIT, PfPoint.is_origin, pf_ping
 
 -- One that nothing needs is an error, so that the list shrinks as pins are added.
 /--
@@ -209,4 +210,4 @@ error: the properties may say too little:
   the exception `pf_clamp` is pinned
 -/
 #guard_msgs in
-#check_pins CStyleTest.PinFails except PF_LIMIT, pf_ping, pf_clamp, clamp
+#check_pins CStyleTest.PinFails except PF_LIMIT, PfPoint.is_origin, pf_ping, pf_clamp, clamp
