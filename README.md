@@ -98,6 +98,7 @@ bazel build --@cstyle_lean//:precompile=false ...
 | `assert(c);` at the top of a function | Nothing: its preconditions, which the printed C assumes and checks at each call; see [Preconditions](docs/printing-c.md#preconditions). |
 | `extern T f(...);`, `extern T f(...) { ... }` | As in C, the prototype or the function without `extern`. An `extern` variable is an error. |
 | Model parameters, `f<M *m>(...)`, and `export`, `extern` | With `open CStyle.Ext.Api`: a function taking the model first, with its C prototype recorded; see [Model parameters](#model-parameters). |
+| `#header H { typedef struct H H; T f(const H *); }` | With `open CStyle.Ext.Api`: an incomplete struct and its calls, which any type can provide; see [Headers](#headers). |
 | `implements T f(...)` | With `open CStyle.Ext.Api`: `f.impl`, the code C runs for the export `f`; see [Implementations](#implementations). |
 | `static T x = …;` at the top level | A variable of the module, which a function using it takes as a hidden parameter; see [Static variables](#static-variables). |
 | A local declared again in another scope, as `i` in two loops | Renamed within its scope (`i_1`): Lean allows one mutable variable of a name per function. |
@@ -439,7 +440,8 @@ open CStyle.Ext.Api
 ```
 
 Its forms below, model parameters, `export`, `extern` with a model, `implements`, `#property`,
-`#witness`, `#pins`, `refines`, `#check_api`, `#check_pins`, `c_header%` and `c_glue%`, exist where
+`#witness`, `#pins`, `refines`, `#header`, `#provide`, `#check_api`, `#check_pins`, `c_header%` and
+`c_glue%`, exist where
 it is open, as within a `section` or with `open CStyle.Ext.Api in` for one command. Elsewhere the
 file is plain C: `a < b > (c)` is two comparisons, `implements` and `refines` are names, and
 `extern` means what C says. The pattern's forms that are not C there are errors saying to open it.
@@ -603,6 +605,90 @@ together, and for exceptions that are not needed. See
 [CStyleTest/Claim/Properties.lean](CStyleTest/Claim/Properties.lean) proves
 `prop_claims_are_exclusive` and its witness, with the lemmas in
 [Proofs.lean](CStyleTest/Claim/Proofs.lean) next to it.
+
+## Headers
+
+A C header can hide what a struct holds: the caller sees `typedef struct kv_store kv_store;` and the
+prototypes. `#header` declares one, for rules that hold for every implementation and name none:
+
+```lean
+#header kv_store {
+  typedef struct kv_store kv_store;
+
+  kv_store kv_new(void);
+  enum kv_status kv_put(kv_store *store, uint32_t key, const uint32_t words[], uint32_t n);
+  enum kv_status kv_get(const kv_store *store, uint32_t key, uint32_t *word);
+}
+
+-- What a client can find out.
+bool has_key(const kv_store *store, uint32_t key) {
+  uint32_t word = 0;
+  return kv_get(store, key, &word) == KV_OK;
+}
+
+-- Storing a word leaves the others.
+bool prop_put_keeps_others(kv_store store, uint32_t key, uint32_t other, const uint32_t words[], uint32_t n) {
+  if (key == other) return true;
+  bool before = has_key(&store, other);
+  kv_put(&store, key, words, n);
+  return has_key(&store, other) == before;
+}
+```
+
+Between the braces is what a C header has: the struct, types, constants and prototypes, no bodies.
+The name after `#header` is the struct's. A function that names the struct, as `has_key` does, is
+about any provider.
+
+`#provide` makes a type a provider, and `#property p of T` proves a rule of it:
+
+```lean
+#provide kv_store with table
+#provide kv_store with slot { .kv_new = slot_new, .kv_put = slot_put, .kv_get = slot_get }
+
+#property prop_put_keeps_others of table by ...
+#witness witness_put_succeeds of table
+```
+
+A call that is not listed is the function of its name in the type's namespace, `table.kv_put`, or in
+the namespace around the `#provide`. Each function is checked against its prototype.
+
+**One thing here is not C.** C does not let a caller hold an incomplete struct by value, as it does
+not know its size: a function with a parameter `kv_store store`, `kv_store store = kv_new();` and
+`kv_store before = store;` are errors there. They are an extension, as a rule compares a store before
+and after a call, which takes a copy. So rules and the functions they use are for proofs: none of them
+can be `export`, or printed as C.
+
+| C | Lean |
+|---|---|
+| `#header H { ... }` | The class `H` of the types that have these calls, and for each prototype a function of its name, which takes the provider's type and instance unseen. |
+| `typedef H G;` in `#header G` | A header that builds on `H`, as a cache is a store with more calls. `G` is the same struct, so a `G` goes where an `H` is meant. A type provides `H` first, then `G`. |
+| `#provide H with T { .f = g }` | `T.provides.H`, the instance, and for each call `f` the `simp` lemma `T.provides.H.f`: on a `T`, `f` is `g`. |
+| `... where c by tac` | `T.provides.H.possible`: what the header makes satisfies `c`, and every call keeps it so. |
+| `#property p of T by tac` | `p.holds.T`: `p` is true of `T`, for all its parameters. |
+| `#witness w of T` | `w.holds.T`, by running `w` with the calls of `T`. |
+
+**Which states are possible.** A rule is about every value of the type, also ones that no calls lead
+to: a slot with a count of 1 and no word. If a rule is false of those alone, say which values there can
+be, by a C function that takes one and returns `bool`:
+
+```lean
+#provide kv_store with slot { ... } where slot_is_possible by ...
+```
+
+`#property p of slot` then has the hypothesis `possible : slot_is_possible store = true` for each
+`kv_store` that `p` takes. As that makes each rule say less, [`#check_api`](#checking-an-api) fails
+unless it repeats the condition, `of slot where slot_is_possible`.
+
+Not supported: in a prototype, an array of the struct, a pointer to a pointer to it, or returning a
+pointer to it; the struct as a member, or in a `typedef` or constant outside its header; a local of it
+without a value from a call; functions that call each other through prototypes naming it; function
+pointers.
+
+[CStyleTest/Store.lean](CStyleTest/Store.lean) has the header and rules above, and
+[CStyleTest/Store/](CStyleTest/Store) two providers, a second header, the proofs, and every error.
+[docs/writing-an-api.md](docs/writing-an-api.md#rules-for-any-implementation) says when to use a header
+and when a model parameter. This is not [the API's header](#the-apis-header), which is generated for C
+callers.
 
 ## Static variables
 
@@ -801,6 +887,10 @@ reviewer of an API skips, because the build checks it. The Bazel macro `cstyle_a
 API's C library, its header and its implementation printed as C, and runs the checks; see
 [docs/writing-an-api.md](docs/writing-an-api.md#checks) and the example in
 [CStyleTest/Ticket.lean](CStyleTest/Ticket.lean) and [CStyleTest/Ticket/](CStyleTest/Ticket).
+
+A rule about a [header's](#headers) struct has to be proved of some provider. `#check_api Rules, Proofs
+of slot where slot_is_possible, table` fails unless each such rule is proved of each type listed. A
+provider's condition has to be there as it was provided, so the check shows what the proofs assume.
 
 ## How it differs from C
 

@@ -53,7 +53,7 @@ open CStyle.Ext.Api
 ```
 
 Without it the file is plain C: model parameters, `export`, `implements`, `#property`, `#witness`,
-`#pins`, `refines`, `#check_api` and `#check_pins` are errors that say to open it, and `a < b > (c)` is two comparisons.
+`#pins`, `refines`, `#header`, `#provide`, `#check_api` and `#check_pins` are errors that say to open it, and `a < b > (c)` is two comparisons.
 
 ## 1. API and spec in one declaration
 
@@ -293,6 +293,71 @@ Example: [CStyleTest/Claim/Impl.lean](../CStyleTest/Claim/Impl.lean), proved in
 [CStyleTest/RefinesClaim.lean](../CStyleTest/RefinesClaim.lean) has a second implementation of the
 same spec, over a bitmask per device, which finds the first free core with a few bit operations.
 
+## Rules for any implementation
+
+Some rules are not about your library: a standard says what every server must do. Written over your
+spec, `f<store *s>(...)`, such a rule names your model, so who reads it has to ask whether it says what
+the standard says or what your model does. Written over a [header](../README.md#headers), it names
+nothing of yours:
+
+```lean
+#header kv_store {
+  typedef struct kv_store kv_store;
+  kv_store kv_new(void);
+  void kv_put(kv_store *store, uint32_t key, uint32_t word);
+  enum kv_status kv_get(const kv_store *store, uint32_t key, uint32_t *word);
+}
+
+-- A word that was stored can be read.
+bool prop_get_after_put(kv_store store, uint32_t key, uint32_t word) {
+  kv_put(&store, key, word);
+  uint32_t got = 0;
+  return kv_get(&store, key, &got) == KV_OK && got == word;
+}
+```
+
+| Use | When |
+|---|---|
+| A model parameter, `f<store *s>(...)` | There is one spec, and it is yours: parts 1 to 4 above. The properties may use everything the model holds. This is the usual case. |
+| A header | The rules come from somewhere else, such as a standard, or hold for more than one type, such as one store and a cluster of them. They can use only what the calls show. |
+| An incomplete struct without `#header` | The struct is a [handle](../README.md#handles), which a caller passes on and nobody looks into. |
+
+A second implementation of your own spec needs no header: prove it with `refines`.
+
+Put the header and its rules in modules of their own, which import no provider, and the `#provide`
+beside the model:
+
+```
+std/Store.lean              the header and the rules: what the standard says
+net/Store.lean              the model and its functions, and `#provide kv_store with store`
+net/Store/Proofs.lean       `#property prop_get_after_put of store by ...`
+```
+
+The functions of the provider cannot have the names of the prototypes, as in C, where a program has one
+`kv_get`: put them in a namespace, `store.kv_get`.
+
+In a proof, unfold the rule and the model's functions, as in any other. `simp` knows that `kv_get` of a
+`store` is `store.kv_get`. By hand it is `rw [store.provides.kv_store.kv_get]`.
+
+A rule is about every value of the provider's type. Where that makes it false, for a state that no call
+leads to, give `#provide ... where is_possible by ...`. Do so only if a rule needs it: each rule then
+says less, and a reviewer has one more function to read.
+
+The build checks the rules by the types they are claimed of:
+
+```lean
+#check_api Std.Store, Net.Store, Net.Store.Proofs of store, cluster where is_possible
+```
+
+What a reviewer reads:
+
+- the header and the rules;
+- that line: each rule holds for every `store`, and for every `cluster` where `is_possible` is true;
+- `is_possible`, which says what the rules leave out. The build proves that a new store satisfies it
+  and that the calls keep it so;
+- the `#provide`: are these the library's own functions? That each fits its prototype, the build
+  checks.
+
 ## Reviewing code in this pattern
 
 What a C developer reviews, because no machine can:
@@ -342,6 +407,8 @@ open CStyle.Ext.Api
   `Quot.sound`): no `sorry`, no `native_decide`, no `axiom` of the API's own;
 - every C function named `prop_…` is proved by `#property`, and every one named `witness_…` by
   `#witness`;
+- every rule about a [header's](#rules-for-any-implementation) struct is proved of each type after
+  `of`, or of some type if there is no `of`;
 - if a module has an implementation (`implements`), every `export` of the modules is proved
   refined by `refines`. Without one, as for an API with no implementation yet, exports need no
   refinement.

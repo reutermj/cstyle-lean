@@ -17,8 +17,8 @@ Opinions beyond C are extensions, each enabled by an `open`:
 
 - `open CStyle.Ext.Api`: the four-part API pattern (model parameters and `f<m>(x)` calls,
   `export`, `extern` with a body as a platform model, `implements`, `refines`, `#property`,
-  `#witness`, `#pins`, `#check_api`, `#check_pins`, `c_header%`, `c_glue%`). See
-  [writing-an-api.md](writing-an-api.md).
+  `#witness`, `#pins`, `#check_api`, `#check_pins`, `c_header%`, `c_glue%`), and rules for any
+  implementation (`#header`, `#provide`). See [writing-an-api.md](writing-an-api.md).
 - `open CStyle.Ext.Lean`: Lean interop (`lean struct`, `lean union`, `c!(...)`).
 
 `c_path%`, `c_update%` and `c_first%` need no `open`: the translation of the core produces them.
@@ -371,6 +371,10 @@ fixed separately; `Conformance.lean` gains a test as each is fixed.
 
 ## Not in the core
 
-Model parameters, `export`, `implements`, `refines`, `#property` and the rest of the API pattern
-need `open CStyle.Ext.Api`; `lean struct`, `lean union` and `c!(...)` need `open CStyle.Ext.Lean`.
+Model parameters, `export`, `implements`, `refines`, `#property`, `#header` and the rest of the API
+pattern need `open CStyle.Ext.Api`; `lean struct`, `lean union` and `c!(...)` need `open CStyle.Ext.Lean`.
 Without them, their forms are errors naming the `open`, and their words are names.
+
+An incomplete struct is as in C ([Types](#types)): it has no value, only pointers to it. The struct of a `#header` can be held, passed and returned by value, which C
+rejects. That is an extension, and only for such a struct: a rule needs a copy of a state to compare it
+with the state after a call.
