@@ -338,7 +338,11 @@ meta def fitCall (ref : Syntax) (f call : Name) (sig : String) (callType : Expr)
       match ← arrayElem? xs x, ← arrayElem? ys y with
       | some a, some b => unless ← isDefEq a b do wrong m!"an array of `{a}`" m!"an array of `{b}`"
       | some a, none => wrong m!"an array of `{a}`" m!"`{← inferType y}`"
-      | none, some b => wrong m!"`{← inferType x}`" m!"an array of `{b}`"
+      | none, some b =>
+        -- A type that is an array itself, such as `Vector b 4`, is passed as one.
+        let a ← inferType x
+        unless (← trySynthInstance (mkApp2 (mkConst ``CArray) a b)) matches .some _ do
+          wrong m!"`{a}`" m!"an array of `{b}`"
       | none, none =>
         let (a, b) := (← inferType x, ← inferType y)
         unless ← isDefEq a b do

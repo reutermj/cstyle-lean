@@ -134,3 +134,39 @@ bool witness_new_is_empty(void) {
 }
 
 #witness witness_new_is_empty of table
+
+/-! A store that is an array of stores, as its functions take it: `table tables[]`. The type is Lean's,
+as C has no name for an array of two. -/
+
+public section
+
+abbrev pair := Vector table 2
+
+@[expose] instance : CArray pair table where
+  get a i := a.toArray[i]!
+  modify a i f := ⟨a.toArray.modify i f, by simp⟩
+  getU a i := a.toArray[i.toNat]!
+  modifyU a i f := ⟨a.toArray.modify i.toNat f, by simp⟩
+  toArray a := a.toArray
+  size _ := 2
+
+@[expose] def pair.kv_new : pair := Vector.replicate 2 (table.kv_new)
+
+end
+
+enum kv_status pair.kv_put(table tables[], uint32_t key, const uint32_t words[], uint32_t n) {
+  return table.kv_put(&tables[key % 2], key / 2, words, n);
+}
+
+enum kv_status pair.kv_get(const table tables[], uint32_t key, uint32_t *word) {
+  return table.kv_get(&tables[key % 2], key / 2, word);
+}
+
+uint32_t pair.kv_count(const table tables[]) {
+  return table.kv_count(&tables[0]) + table.kv_count(&tables[1]);
+}
+
+#provide kv_store with pair
+
+#witness witness_forms of pair
+#witness witness_put_succeeds of pair

@@ -12,7 +12,12 @@ it is claimed of. -/
 
 open CStyle.Ext.Api
 
--- Every rule is proved of some store.
+-- Every rule is proved of some store. One is proved of slots only, whose condition the check has to say.
+/--
+error: the API's checks fail:
+  `prop_count_is_not_zero` is proved of `slot` only where `slot_is_possible` is true: say so, `#check_api … of slot where slot_is_possible`
+-/
+#guard_msgs in
 #check_api CStyleTest.Store, CStyleTest.Store.Cache, CStyleTest.Store.Slot, CStyleTest.Store.Table,
   CStyleTest.Store.Proofs
 

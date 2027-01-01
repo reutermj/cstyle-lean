@@ -98,8 +98,8 @@ meta def checkedProviders (stx : Syntax) : TermElabM (Array (Ident × Name)) := 
     return (t, type)
 
 /-- What is wrong with how the modules declaring `names` prove `f`, a property or a witness (`kind`)
-about any provider of `hs`: it has to be proved of each of `types`, or of some provider if there are
-none. A theorem counts if it states what `#property f of T` would. -/
+about any provider of `hs`: it has to be proved of each of `types`, or, if there are none, of some
+provider without a condition, as the check would not show one. A theorem counts if it states what `#property f of T` would. -/
 meta def unprovedOf (names : NameSet) (f : Name) (hs : Array CHeader) (cmd : String)
     (types : Array (Ident × Name)) : TermElabM (Array MessageData) := do
   let env ← getEnv
@@ -112,7 +112,12 @@ meta def unprovedOf (names : NameSet) (f : Name) (hs : Array CHeader) (cmd : Str
   let u := privateToUserName f
   if types.isEmpty then
     let of := (providerExt.getState env).filter (·.header == hs[0]!.name)
-    if ← of.anyM fun p => provedOf .missing p.type then return #[]
+    let proved ← of.filterM fun p => provedOf .missing p.type
+    -- A witness is a concrete case, which needs no condition.
+    if cmd == "#witness" && !proved.isEmpty || proved.any (·.possible.isNone) then return #[]
+    if let some (t, c) := proved.findSome? fun p => p.possible.map (p.type, ·) then
+      return #[m!"`{u}` is proved of `{t}` only where `{c}` is true: say so, \
+        `#check_api … of {t} where {c}`"]
     return #[m!"`{u}` is about any `{hs[0]!.name}`, and proved of none: it needs `{cmd} {u} of T`"]
   types.filterMapM fun (t, type) => do
     if let some h := hs.find? fun h => (provider? env h.name type).isNone then
