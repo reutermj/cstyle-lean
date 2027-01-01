@@ -9,6 +9,7 @@ public import CStyle.Header
 public import CStyle.Moves
 public import CStyle.Termination
 public import CStyle.HeapArrays
+public import CStyle.Provide
 public import CStyle.Property
 public import CStyle.Implements
 public import CStyle.CAst

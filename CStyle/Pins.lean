@@ -96,7 +96,8 @@ meta def isPinnable (n : Name) : MetaM Bool := do
   let env ← getEnv
   let some (.defnInfo d) := env.find? n | return false
   let u := privateToUserName n
-  if isLibrary env n || u.isInternalDetail then return false
+  -- A header's call has no definition that could be wrong: each provider has its own.
+  if isLibrary env n || u.isInternalDetail || isHeaderCall env n then return false
   if (← isInstance n) || isMatcherCore env n then return false
   if let .str p _ := n then if ← isMadeWithType p n then return false
   forallTelescope d.type fun _ t => return !t.isSort
@@ -197,6 +198,9 @@ meta def valueOf (ref : Syntax) (n : Name) : MetaM Expr := do
     let f ← mkConstWithLevelParams n
     let fType ← inferType f
     discard <| valueOf fStx n
+    if let some h := (← headersOfName n)[0]? then
+      throwErrorAt fStx "`{privateToUserName n}` is about any `{h.name}`: `#pins` is for a function with \
+        one definition"
     let cond ← opt stx[2]
     let same ← opt stx[3]
     let refs := (← refsOf fStx).size

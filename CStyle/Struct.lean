@@ -136,6 +136,9 @@ meta def memberType (t : TSyntax `ctype) : CommandElabM MemberType := do
     let some (.defnInfo d) := env.find? target | break
     let .const next _ := d.value.consumeMData | break
     target := next
+  if (header? (← getEnv) n).isSome then
+    throwErrorAt t "`{n}` is the struct of a header, which each provider decides: only a function can \
+      name it"
   throwErrorAt t "`{n}` has no C layout: it is a `lean struct` or not a C type"
 
 /-- A pointer member, `T *x`: not yet in a struct with C's layout. Structs with pointers are Lean

@@ -1,0 +1,136 @@
+module
+
+public import CStyle
+public import CStyleTest.Store.Table
+
+/-! Headers in a namespace, functions of one name in several, and the other forms that a function about
+any provider can have. -/
+
+open CStyle.Ext.Api
+
+namespace Net
+
+-- Types and constants of a header are ordinary ones. Its struct has a tag of another name.
+#header conn {
+  typedef struct conn_state conn;
+  typedef struct {
+    uint32_t bytes;
+  } Frame;
+  const uint32_t MTU = 1500;
+
+  conn open_conn(uint32_t limit);
+  extern bool send(struct conn_state *c, Frame frame);
+  uint32_t sent(const conn *c);
+}
+
+bool fits(Frame frame) {
+  return frame.bytes <= MTU;
+}
+
+-- A frame that was sent counts.
+bool prop_sent_counts(conn c, Frame frame) {
+  uint32_t before = sent(&c);
+  if (!fits(frame) || !send(&c, frame)) return true;
+  return sent(&c) == before + frame.bytes;
+}
+
+end Net
+
+/-! A provider's functions have the names of the calls, in the namespace of the `#provide`. -/
+
+namespace Wire
+
+typedef struct {
+  uint32_t total;
+} wire;
+
+wire open_conn(uint32_t limit) {
+  wire w = {};
+  return w;
+}
+
+bool send(wire *w, Net.Frame frame) {
+  w->total += frame.bytes;
+  return true;
+}
+
+uint32_t sent(const wire *w) {
+  return w->total;
+}
+
+#provide Net.conn with wire
+
+#property Net.prop_sent_counts of wire by
+  intro w frame
+  cases h : Net.fits frame <;> simp [Net.prop_sent_counts, send, sent, h]
+
+end Wire
+
+-- The names from outside.
+theorem wire_counts (w : Wire.wire) (f : Net.Frame) : Net.prop_sent_counts w f = true :=
+  Net.prop_sent_counts.holds.Wire.wire w f
+
+/-! Both could be meant. -/
+
+typedef struct {
+  uint32_t n;
+} both;
+
+both both.open_conn(uint32_t limit) {
+  both b = {};
+  return b;
+}
+
+namespace Both
+both open_conn(uint32_t limit) {
+  both b = {};
+  return b;
+}
+
+/--
+error: both `both.open_conn` and `Both.open_conn` could be `open_conn`: say which, `#provide Net.conn with both { .open_conn = both.open_conn }`
+-/
+#guard_msgs in
+#provide Net.conn with both
+end Both
+
+/-! Other forms of a function about any store: the store returned, as a model parameter, private,
+calling itself, and by value. -/
+
+kv_store with_word(kv_store store, uint32_t key, uint32_t word) {
+  uint32_t words[1] = {word};
+  kv_put(&store, key, words, 1);
+  return store;
+}
+
+bool same_count<const kv_store *store>(kv_store other) {
+  return kv_count(store) == kv_count(&other);
+}
+
+static uint32_t fill(kv_store *store, uint32_t n) {
+  if (n == 0) return kv_count(store);
+  *store = with_word(*store, n - 1, n);
+  return fill(store, n - 1);
+}
+
+static bool witness_forms(void) {
+  kv_store store = kv_new();
+  kv_store copy = store;
+  uint32_t n = fill(&store, 3);
+  if (n != 3 || kv_count(&copy) != 0) return false;
+  return same_count<&store>(with_word(with_word(with_word(copy, 1, 1), 2, 2), 3, 3));
+}
+
+#witness witness_forms of table
+
+uint32_t count_of(kv_store store) {
+  return kv_count(&store);
+}
+
+-- A store passed on as it is made: of the same type as the function's others.
+bool witness_new_is_empty(void) {
+  kv_store store = kv_new();
+  return count_of(kv_new()) == kv_count(&store);
+}
+
+#witness witness_new_is_empty of table

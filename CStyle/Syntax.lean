@@ -366,6 +366,17 @@ attribute [scoped cdecl_parser high] ApiRule.dModel
 attribute [scoped cdecl_parser high] ApiRule.dLinked
 end Ext.Api
 
+namespace ApiRule
+/-- `#header cas_server { typedef struct cas_server cas_server; ... }`: the struct, which each
+provider decides, and the prototypes of its calls (see `CStyle.Provide`). -/
+scoped syntax (name := header) (priority := high) "#header " ident "{" cdecl* "}" : command
+end ApiRule
+namespace Ext.Api
+attribute [scoped command_parser high] ApiRule.header
+end Ext.Api
+/-- `#header` where `CStyle.Ext.Api` is not open. -/
+syntax (name := headerClosed) "#header " ident "{" cdecl* "}" : command
+
 /-- An attribute in `__attribute__((...))`, with its arguments if it has any. -/
 syntax cattrSpec := ident ("(" cexpr,* ")")?
 /-- `__attribute__((packed))`, GCC's and Clang's spelling. Only `packed` is supported, on a struct
@@ -1289,6 +1300,47 @@ meta def cDecl? (f : Syntax) (suffix : Name) : Lean.Elab.Term.TermElabM (Option 
   let some n ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo f catch _ => pure none) | return none
   return (← getEnv).find? (n ++ suffix)
 
+/-! ### Headers' structs
+
+`#header cas_server { ... }` (`CStyle.Provide`) declares a struct that each provider decides, and
+the prototypes of its calls: the class `cas_server`, of the types that have these calls. A function
+naming the struct is about any such type: it takes the type, `__cas_server`, and its calls as
+hidden parameters, `{__cas_server : Type} [cas_server __cas_server]`, and the struct's name in it
+means that type. `typedef cas_server ac_server;` in a second header is C's: the same struct, with
+more calls. So each header has a root, the first of them, and a function takes one type for all
+headers of a root, with the calls of those it names and those its callees take. -/
+
+/-- A header, by its struct. -/
+structure CHeader where
+  /-- The struct, and the class of the types providing it. -/
+  name : Name
+  /-- The header it builds on, `typedef base name;`. -/
+  base : Option Name := none
+  /-- The first header it builds on, or itself: both name the same struct. -/
+  root : Name
+  /-- Each call's full name, the class's member for it, and its prototype as C text. -/
+  calls : Array (Name × Name × String) := #[]
+
+meta instance : Inhabited CHeader := ⟨{ name := .anonymous, root := .anonymous }⟩
+
+/-- The headers, by the names of their structs, a tag among them. -/
+meta initialize headerExt :
+    Lean.SimplePersistentEnvExtension (Name × CHeader) (Lean.NameMap CHeader) ←
+  Lean.registerSimplePersistentEnvExtension {
+    addImportedFn := fun es => es.foldl (fun m e => e.foldl (fun m (n, h) => m.insert n h) m) {}
+    addEntryFn := fun m (n, h) => m.insert n h }
+
+/-- The header whose struct the constant `n` is, if it is one. -/
+meta def header? (env : Environment) (n : Name) : Option CHeader := (headerExt.getState env).find? n
+
+/-- Whether `n` is a call of a header: a prototype in it. -/
+meta def isHeaderCall (env : Environment) (n : Name) : Bool :=
+  (headerExt.getState env).any fun _ h => h.calls.any (·.1 == n)
+
+/-- The hidden parameter for the struct of the headers of `root`. -/
+meta def headerVar (root : Name) : Name :=
+  .mkSimple s!"__{"_".intercalate (root.components.map (·.toString (escape := false)))}"
+
 /-- The parameters of `f` that are references. A function's own are declared before it, for its
 recursive calls. -/
 meta def refsOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array Nat) := do
@@ -1511,6 +1563,22 @@ meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) (args : A
     return s!"{writes}, so a call of it can only be a statement, an assignment's value, an \
       initializer or a `return`, or in an `if` or `while` condition, for the writes to go back"
 
+/-- The headers whose structs the function `f` takes any provider of, as `f.cHeaders` records them,
+in the order of its hidden parameters. -/
+meta def headersOf (f : Syntax) : Lean.Elab.Term.TermElabM (Array CHeader) := do
+  if (headerExt.getState (← getEnv)).isEmpty then return #[]
+  let some (.defnInfo d) ← cDecl? f `cHeaders | return #[]
+  let .lit (.strVal s) := d.value.consumeMData | return #[]
+  let env ← getEnv
+  return ((s.splitOn ",").filterMap fun n => header? env n.toName).toArray
+
+/-- `f args`, with the caller's hidden parameters `vars` for `f`'s of the same names. -/
+meta def callWith (f : Ident) (vars : Array Name) (args : Array Term) : Term :=
+  let named := vars.map fun x => Syntax.node .none ``Lean.Parser.Term.namedArgument
+    #[mkAtom "(", mkIdent x, mkAtom ":=", mkIdent x, mkAtom ")"]
+  if named.isEmpty && args.isEmpty then f else
+    ⟨Syntax.node .none ``Lean.Parser.Term.app #[f, mkNullNode (named ++ args.map (·.raw))]⟩
+
 @[term_elab cCall] meta def elabCCall : Lean.Elab.Term.TermElab := fun stx expected? => do
   let refs ← refsOf stx[2]
   -- A call passing `NULL` for every pointer `f` writes through, where the parameter holds it, has
@@ -1522,7 +1590,12 @@ meta def refCallError (f : Syntax) (refs : Array Nat) (place : String) (args : A
     throwOnceAt stx[2] (← refCallError stx[2] refs (stx[1].isStrLit?.getD "") stx[3].getArgs)
   let f : Ident := ⟨stx[2]⟩
   let args ← stx[3].getArgs.mapIdxM fun k a => `(c_arg% $f $(Syntax.mkNumLit (toString k)) $(⟨a⟩))
-  let call ← if args.isEmpty then pure (f : Term) else `($f $args*)
+  -- What `f` is about any of is the caller's own, where the caller is about any too.
+  let lctx ← getLCtx
+  let vars := (← headersOf f).foldl (init := #[]) fun (acc : Array Name) h =>
+    let x := headerVar h.root
+    if acc.contains x || (lctx.findFromUserName? x).isNone then acc else acc.push x
+  let call := callWith f vars args
   Lean.Elab.Term.elabTerm (← if refs.isEmpty then pure call else `(c_res% $f $call)) expected?
 
 /-- The heap arrays of wider scalars kept in a `ByteArray`: the element type, the array's name, the
@@ -2034,6 +2107,9 @@ meta def checkSpelling [Monad m] [MonadEnv m] [MonadError m] (ref : Syntax) (kw 
   let x := stx[2]
   if let some full ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo x catch _ => pure none) then
     checkSpelling x kw x.getId full
+    if let some h := header? (← getEnv) full then
+      throwErrorAt x "`{h.name}` is the struct of a header, which each provider decides: only a \
+        function can name it"
   Lean.Elab.Term.elabType x
 
 
@@ -2483,6 +2559,9 @@ structure Ctx where
   views : Array Name := #[]
   /-- Local arrays of pointers, `T *xs[N]`: passing an element passes the pointer. -/
   ptrArrays : Array Name := #[]
+  /-- The functions called that are about any provider of a header this function is about too, each
+  with the hidden parameters both take (`headerVar`). -/
+  headerCalls : Array (Name × Array Name) := #[]
 
 /-- The length of an array `T x[] = "..."`: the string's bytes and a zero. -/
 meta def stringArrayLength? (init : Option Syntax) : Option Nat := do
@@ -2815,7 +2894,8 @@ meta partial def hoistCallRefs? (ctx : Ctx) (e : Syntax) :
       else
         vals := vals.push v
   pre := (← orderChecks refs) ++ (← readChecks seen refs) ++ calls ++ reads ++ pre
-  let call ← if vals.isEmpty then pure (f : Term) else `($f $vals*)
+  let hidden := ((ctx.headerCalls.find? (·.1 == f.getId)).map (·.2)).getD #[]
+  let call := callWith f hidden vals
   pre := pre ++ (← aliasChecks f args (fun a => a.isOfKind ``eAddr || isMember a || isRef a)
     fun a => isMember a && !a.isOfKind ``eAddr)
   let mut items := pre.push (← `(doElem| let $(⟨r⟩):ident := $call))
@@ -3585,9 +3665,33 @@ meta partial def outParamBody (outs : Array Name) (s : Syntax) : MacroM Syntax :
     return s
   | _ => return s.setArgs (← s.getArgs.mapM (outParamBody outs))
 
+/-- The headers a function is about any provider of: each with its hidden parameter's name, and the
+calls to pass them to (see `Ctx.headerCalls`). -/
+structure HeaderUse where
+  headers : Array CHeader := #[]
+  calls : Array (Name × Array Name) := #[]
+
+/-- The hidden parameters for `headers`: the type of each root, then what makes it a provider of its
+headers. -/
+meta def headerBinders (headers : Array CHeader) :
+    MacroM (Array (TSyntax ``Parser.Term.bracketedBinder)) := do
+  let mut out := #[]
+  let mut roots : Array Name := #[]
+  for h in headers do
+    if roots.contains h.root then continue
+    roots := roots.push h.root
+    let x := mkIdent (headerVar h.root)
+    out := out.push (← `(Lean.Parser.Term.bracketedBinderF| {$x : Type}))
+    for g in headers do
+      if g.root == h.root then
+        out := out.push (← `(Lean.Parser.Term.bracketedBinderF| [$(mkCIdent g.name) $x]))
+  return out
+
 /-- The declarations of the function `d`. `handles` are its parameters `T *p` that are handles
-(`CHandle`), which nothing can be written through: they are never references. -/
-meta def transFun (d : Syntax) (handles : Array Name := #[]) : MacroM (Array (TSyntax `command)) := do
+(`CHandle`), which nothing can be written through: they are never references. `use` are the headers
+it is about any provider of, whose structs' names in `d` are already their hidden parameters. -/
+meta def transFun (d : Syntax) (handles : Array Name := #[]) (use : HeaderUse := {}) :
+    MacroM (Array (TSyntax `command)) := do
   let paramNames := d[6].getSepArgs.filterMap fun p => (optional? p[3]).map (·.getId)
   let d := d.setArg 8 (renameShadowed paramNames d[8])
   -- An out-parameter `T **p` is the caller's `T *`, which the function may assign through `*p`:
@@ -3613,7 +3717,7 @@ meta def transFun (d : Syntax) (handles : Array Name := #[]) : MacroM (Array (TS
   let viaMembers := (memberArgRoots d[8]).filter (!views.contains ·)
   let assigned := assignedVars d[8] ++ viaMembers
   let through := writtenThrough d[8] ++ viaMembers
-  let mut binders : Array (TSyntax ``Parser.Term.bracketedBinder) := #[]
+  let mut binders ← headerBinders use.headers
   let mut rebinds : Array (TSyntax `doElem) := #[]
   let mut refs : Array Ident := #[]
   let mut refTypes : Array Term := #[]
@@ -3672,7 +3776,8 @@ meta def transFun (d : Syntax) (handles : Array Name := #[]) : MacroM (Array (TS
     | none =>
       unless scalarName? t == some "void" && params.size == 1 && !isPtr do
         Macro.throwErrorAt p "parameter needs a name"
-  let ctx : Ctx := { refs, arrays, views, ptrArrays := pointerArrays d[8] }
+  let ctx : Ctx := { refs, arrays, views, ptrArrays := pointerArrays d[8],
+                     headerCalls := use.calls }
   -- `T *f(...)` returning a heap array returns `Array T`: one it allocates, or, decided when
   -- elaborating, one a function it calls returns.
   let retTy ← if (optional? d[3]).isSome then
@@ -3725,7 +3830,11 @@ meta def transFun (d : Syntax) (handles : Array Name := #[]) : MacroM (Array (TS
   let declsLit := Syntax.mkStrLit (",".intercalate (declIdx.toList.map toString))
   let declsCmd ← if isStatic then `(command| private def $declsName : String := $declsLit)
     else `(command| @[expose] public def $declsName : String := $declsLit)
-  return fixed ++ (if refs.isEmpty then #[] else #[refsCmd]) ++
+  let headersName := mkIdentFrom name (name.getId ++ `cHeaders)
+  let headersLit := Syntax.mkStrLit (",".intercalate (use.headers.toList.map (·.name.toString)))
+  let headersCmd ← if isStatic then `(command| private def $headersName : String := $headersLit)
+    else `(command| @[expose] public def $headersName : String := $headersLit)
+  return fixed ++ (if use.headers.isEmpty then #[] else #[headersCmd]) ++ (if refs.isEmpty then #[] else #[refsCmd]) ++
     (if declIdx.isEmpty then #[] else #[declsCmd]) ++
     (if ptrIdx.isEmpty then #[] else #[ptrsCmd]) ++ #[cmd, moves]
 
@@ -4847,6 +4956,89 @@ meta def staticsDefn (d : Syntax) : Lean.Elab.Command.CommandElabM (Syntax × Ar
   return (d, #[record])
 
 
+/-- The constant the type `t` names and the header whose struct it is, if it is one's, written as C
+spells it. -/
+meta def headerOfType? (t : Syntax) : Lean.Elab.Command.CommandElabM (Option CHeader) := do
+  unless t.isOfKind ``tyName || t.isOfKind ``tyStruct do return none
+  if (scalarName? ⟨t⟩).isSome then return none
+  let x := t[if t.isOfKind ``tyName then 0 else 1]
+  let some full ← Lean.Elab.Command.liftCoreM do
+      try some <$> Lean.resolveGlobalConstNoOverload x catch _ => pure none | return none
+  let some h := header? (← getEnv) full | return none
+  Lean.Elab.Command.liftTermElabM do
+    Lean.Elab.addConstInfo x full
+    checkSpelling x (typeKeyword ⟨t⟩) x.getId full
+  return some h
+
+/-- `s` with the struct of each header it names its hidden parameter, and those headers. -/
+meta partial def nameHeaders (s : Syntax) :
+    StateT (Array CHeader) Lean.Elab.Command.CommandElabM Syntax := do
+  if let some h ← headerOfType? s then
+    modify fun hs => if hs.any (·.name == h.name) then hs else hs.push h
+    let x := s[if s.isOfKind ``tyName then 0 else 1]
+    return Syntax.node .none ``tyName #[mkIdentFrom x (headerVar h.root)]
+  match s with
+  | .node info k args => return .node info k (← args.mapM nameHeaders)
+  | _ => return s
+
+/-- The first variable in `s` of the struct of a header that C's initial value, zeros, would need the
+members of, or an array of them. -/
+meta partial def unmadeStruct? (vars : Array Name) (s : Syntax) : Option (Syntax × String) :=
+  let here := if s.isOfKind ``cvardecl && s[1].isOfKind ``tyName && vars.contains s[1][0].getId then
+      s[2].getSepArgs.findSome? fun d =>
+        if d[2].getNumArgs > 0 then some (d[1], "an array of them is not supported")
+        else if d[0].getNumArgs > 0 then none
+        else if d[3].getNumArgs < 2 || firstAtom? d[3][1] == some "{" then
+          some (d[1], "nothing but its header's calls can make one: give it the result of a call, or \
+            another one")
+        else none
+    else none
+  here <|> s.getArgs.findSome? (unmadeStruct? vars)
+
+/-- The header whose struct the function `f` names in its body alone, if there is one: a call of it
+does not say of which provider it is. -/
+meta def hiddenHeader? (f : Syntax) : Lean.Elab.Term.TermElabM (Option CHeader) := do
+  let hs ← headersOf f
+  if hs.isEmpty then return none
+  let info ← Lean.getConstInfo (← Lean.Elab.realizeGlobalConstNoOverloadWithInfo f)
+  Lean.Meta.forallTelescope info.type fun xs r => do
+    let types ← (← xs.filterM fun x => return (← x.fvarId!.getBinderInfo).isExplicit).mapM (Lean.Meta.inferType ·)
+    hs.findM? fun h => do
+      let some x ← xs.findM? fun x => return (← x.fvarId!.getUserName) == headerVar h.root | return false
+      return !(types.push r).any (·.containsFVar x.fvarId!)
+
+/-- The function `d`, naming no header's struct any more but by its hidden parameter, and the headers
+it is about any provider of: those it names, and those its callees take whose struct is the same. -/
+meta def headerUse (d : Syntax) : Lean.Elab.Command.CommandElabM (Syntax × HeaderUse) := do
+  if (headerExt.getState (← getEnv)).isEmpty then return (d, {})
+  let (d', named) ← (nameHeaders d).run #[]
+  let f := d[4]
+  if named.isEmpty then
+    for g in calleesIn d[8] do
+      if let some h ← Lean.Elab.Command.liftTermElabM (hiddenHeader? g) then
+        throwErrorAt g "`{g.getId}` is about any `{h.name}`, and neither its parameters nor its result \
+          say which: only a function that names `{h.name}` itself can call it"
+    return (d, {})
+  if ← callsPending f.getId d[8] then
+    throwErrorAt f "functions calling each other, declared by a prototype, cannot be about a \
+      header's struct: `{f.getId}` names `{named[0]!.name}`"
+  let roots := named.map (·.root)
+  if let some (x, why) := unmadeStruct? (roots.map headerVar) d' then
+    throwErrorAt x "`{x.getId}` is of a header's struct, which each provider decides: {why}"
+  let mut headers := named
+  let mut calls := #[]
+  for g in calleesIn d[8] do
+    if g.getId == f.getId || calls.any (·.1 == g.getId) then continue
+    let theirs := (← Lean.Elab.Command.liftTermElabM (headersOf g)).filter (roots.contains ·.root)
+    if theirs.isEmpty then continue
+    for h in theirs do
+      unless headers.any (·.name == h.name) do headers := headers.push h
+    let vars := theirs.foldl (init := #[]) fun (acc : Array Name) h =>
+      let x := headerVar h.root
+      if acc.contains x then acc else acc.push x
+    calls := calls.push (g.getId, vars)
+  return (d', { headers, calls })
+
 @[command_elab cFun] meta def elabCFun : Lean.Elab.Command.CommandElab := fun stx => do
   let f := stx[1].getId
   -- Its calls pass as many model arguments as their callees have model parameters, or the
@@ -4873,11 +5065,16 @@ meta def staticsDefn (d : Syntax) : Lean.Elab.Command.CommandElabM (Syntax × Ar
     let statics := (staticsExt.getState (← getEnv)).map fun v =>
       (v.name, ((if v.isPointer then 1 else 0), v.isArray))
     if let some (s, msg) := pointerUseError? c[1] statics then throwErrorAt s msg
-    if (← Lean.Elab.Command.liftTermElabM (modelParamsOf c[1][4])) == 0 then
-      recordSource "function" f c[1]
-    let (d, statics) ← staticsDefn c[1]
+    let (d, use) ← headerUse c[1]
+    if use.headers.isEmpty then
+      if (← Lean.Elab.Command.liftTermElabM (modelParamsOf c[1][4])) == 0 then
+        recordSource "function" f c[1]
+    else if let some m := models.find? fun m => m[3].isStrLit?.any (["export", "extern"].contains ·) then
+      throwErrorAt c[1][4] "`{f}` names the struct of the header `{use.headers[0]!.name}`, which \
+        each provider decides, so C cannot call it: it cannot be `{m[3].isStrLit?.getD ""}`"
+    let (d, statics) ← staticsDefn d
     let handles ← handleParams d
-    return statics ++ (← Lean.Elab.liftMacroM (transFun d handles)).map (·.raw)
+    return statics ++ (← Lean.Elab.liftMacroM (transFun d handles use)).map (·.raw)
   let st := pendingExt.getState (← getEnv)
   let calls := cmds.any fun c => (identsIn c).any fun n =>
     st.declared.contains n || st.held.any (·.1 == n)

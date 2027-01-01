@@ -4,6 +4,8 @@ public meta import Lean.Elab.Command
 public meta import Lean.Elab.Tactic.Basic
 public meta import Lean.Meta.Tactic.Simp.Main
 public import CStyle.Syntax
+public import CStyle.Provide
+public meta import CStyle.Provide
 
 /-!
 Properties of C functions, stated by the functions themselves.
@@ -12,6 +14,10 @@ A property is a C function returning `bool`, true when the property holds. `#pro
 states that it holds for every value of its parameters, `theorem f.holds : ∀ x y, f x y = true`,
 and proves it with `tac`. A witness is a property with no parameters, a concrete case:
 `#witness f` states `theorem f.holds : f = true` and proves it by running `f`, with `c_eval`.
+
+A property that names a header's struct (`CStyle.Provide`) is about any provider, and true of some:
+`#property f of T by tac` states `f.holds.T`, that it holds for the provider `T`, with each server it
+takes a possible one if `T` was provided with a condition. `#witness f of T` runs `f` for `T`.
 
 `c_eval` proves `e = true` for `e` without free variables by evaluation. Lean's kernel runs
 everything but loops: a C loop is a `while` loop, Lean's `Loop.forIn`, which is defined by its
@@ -36,6 +42,8 @@ meta def isClosed (e : Expr) : Bool :=
 meta partial def runsLoop (n : Name) : StateT (NameMap Bool) MetaM Bool := do
   if let some b := (← get).find? n then return b
   let env ← getEnv
+  -- A header's call is its provider's function, which may run one: `evalLoops` puts it there.
+  if isHeaderCall env n then return true
   let isLib := match env.getModuleIdxFor? n with
     | some i => [`Init, `Std, `Lean].contains env.header.moduleNames[i.toNat]!.getRoot
     | none => false
@@ -96,6 +104,7 @@ meta def loopStep? (e : Expr) : MetaM (Option Simp.Result) := do
 meta def unfoldLoop? (e : Expr) : StateT (NameMap Bool) MetaM (Option Simp.Result) := do
   let .const n _ := e.getAppFn | return none
   unless isClosed e do return none
+  if isHeaderCall (← getEnv) n then return none
   unless ← runsLoop n do return none
   let some eqn ← getUnfoldEqnFor? n (nonRec := true) | return none
   let proof ← mkConstWithFreshMVarLevels eqn
@@ -115,7 +124,8 @@ meta def evalLoops (g : MVarId) : MetaM (Option MVarId) := g.withContext do
     loops.set m
     if let some r := r then return .visit r
     return .continue
-  let thms ← [``pure_bind, ``Id.run_pure, ``Id.run_bind].foldlM (·.addConst ·) ({} : SimpTheorems)
+  let provided := (providerExt.getState (← getEnv)).flatMap (·.lemmas) |>.toList
+  let thms ← ([``pure_bind, ``Id.run_pure, ``Id.run_bind] ++ provided).foldlM (·.addConst ·) ({} : SimpTheorems)
   let ctx ← Simp.mkContext { maxSteps := 1000000 } #[thms] (← getSimpCongrTheorems)
   let methods : Simp.Methods := {
     pre := pre >> Simp.preDefault #[]
@@ -161,12 +171,15 @@ syntax (name := cEval) "c_eval" : tactic
 
 namespace ApiRule
 /-- `#property f by tac`: the theorem `f.holds : ∀ x y, f x y = true`, over every parameter of
-the C function `f`, which returns `bool`, proved by `tac`. -/
-scoped syntax (name := property) (priority := high) "#property " ident " by " tacticSeq : command
+the C function `f`, which returns `bool`, proved by `tac`. `#property f of T by tac`, for an `f`
+about any provider of a header: the theorem `f.holds.T`, that it holds for the provider `T`. -/
+scoped syntax (name := property) (priority := high)
+  "#property " ident (&" of " ident)? " by " tacticSeq : command
 
 /-- `#witness f`: the theorem `f.holds : f = true`, for the C function `f`, which takes no
-parameters and returns `bool`, proved by running it (`c_eval`). -/
-scoped syntax (name := witness) (priority := high) "#witness " ident : command
+parameters and returns `bool`, proved by running it (`c_eval`). `#witness f of T`: for the provider
+`T` of the header `f` is about. -/
+scoped syntax (name := witness) (priority := high) "#witness " ident (&" of " ident)? : command
 end ApiRule
 namespace Ext.Api
 attribute [scoped command_parser high] ApiRule.property
@@ -174,19 +187,54 @@ attribute [scoped command_parser high] ApiRule.witness
 end Ext.Api
 
 /-- `#property` where `CStyle.Ext.Api` is not open. -/
-syntax (name := propertyClosed) "#property " ident " by " tacticSeq : command
+syntax (name := propertyClosed) "#property " ident (&" of " ident)? " by " tacticSeq : command
 /-- `#witness` where `CStyle.Ext.Api` is not open. -/
-syntax (name := witnessClosed) "#witness " ident : command
+syntax (name := witnessClosed) "#witness " ident (&" of " ident)? : command
 
 @[command_elab propertyClosed, command_elab witnessClosed]
 meta def elabPropertyClosed : CommandElab := fun stx =>
   throwErrorAt stx[0] s!"`{stx[0].getAtomVal.trimAsciiEnd}` is the API pattern's, which needs \
     `open CStyle.Ext.Api`"
 
-/-- The statement `∀ x y, f x y = true` for the C function `f`, checked to return a plain `bool`. -/
-meta def holdsStatement (f : Ident) (cmd : String) : TermElabM (Name × Expr) := do
+/-- The headers the function `n` is about any provider of. -/
+meta def headersOfName (n : Name) : TermElabM (Array CHeader) := do
+  let env ← getEnv
+  let some (.defnInfo d) := env.find? (n ++ `cHeaders) | return #[]
+  let .lit (.strVal s) := d.value.consumeMData | return #[]
+  return ((s.splitOn ",").filterMap fun h => header? env h.toName).toArray
+
+/-- The function `n`, about the headers `hs`, for the provider `type`, which `t` names, and the
+condition that its servers are possible. -/
+meta def atProvider (n : Name) (hs : Array CHeader) (t : Syntax) (type : Name) :
+    TermElabM (Expr × Option Name) := do
+  let root := hs[0]!.root
+  if let some h := hs.find? (·.root != root) then
+    throwErrorAt t "`{privateToUserName n}` is about two structs, `{root}` and `{h.root}`: `of` names \
+      a provider of one"
+  let env ← getEnv
+  let insts ← hs.mapM fun h => do
+    let some p := provider? env h.name type |
+      throwErrorAt t "`{privateToUserName n}` is about any `{h.name}`, and `{t.getId}` does not provide \
+        that: it needs `#provide {h.name} with {t.getId}`"
+    return mkConst p.inst
+  return (← atType n (mkConst type) insts, (provider? env root type).bind (·.possible))
+
+/-- The statement `∀ x y, f x y = true` for the C function `f`, checked to return a plain `bool`: for
+the provider `of?` where `f` is about any. -/
+meta def holdsStatement (f : Ident) (cmd : String) (of? : Option Ident := none) :
+    TermElabM (Name × Expr) := do
   let n ← realizeGlobalConstNoOverloadWithInfo f
-  let c ← mkConstWithLevelParams n
+  let hs ← headersOfName n
+  let (c, name, type?, possible) ← match of?, hs[0]? with
+    | none, none => pure (← mkConstWithLevelParams n, n ++ `holds, none, none)
+    | some t, none => throwErrorAt t "`{f.getId}` names no header's struct, so it is not about \
+        `{t.getId}`: leave out `of {t.getId}`"
+    | none, some h => throwErrorAt f "`{f.getId}` is about any `{h.name}`, and may be true of one and \
+        false of another: say of which type, `{cmd} {f.getId} of T`"
+    | some t, some _ => do
+      let (_, type) ← providerType t
+      let (c, possible) ← atProvider n hs t type
+      pure (c, n ++ `holds ++ type, some (mkConst type), possible)
   forallTelescope (← inferType c) fun xs ret => do
     if cmd == "#witness" && !xs.isEmpty then
       throwErrorAt f "`{f.getId}` takes parameters, but a witness takes none: \
@@ -203,23 +251,30 @@ meta def holdsStatement (f : Ident) (cmd : String) : TermElabM (Name × Expr) :=
         as it writes through {if one then "it" else "them"} or passes {if one then "it" else "them"} \
         on, but a property returns a plain `bool`: take a model by value, `T x` rather than \
         `<T *x>`, and pass its address to calls, `&x`"
-    return (n, ← mkForallFVars xs (← mkEq (mkAppN c xs) (mkConst ``Bool.true)))
+    let holds ← mkEq (mkAppN c xs) (mkConst ``Bool.true)
+    let holds ← match type? with
+      | some type => assumingPossible possible type xs holds
+      | none => pure holds
+    return (name, ← mkForallFVars xs holds)
 
-/-- Declares `f.holds : type`, proved by `proof`. -/
-meta def addHolds (f : Ident) (n : Name) (type proof : Expr) : TermElabM Unit := do
+/-- Declares `name : type`, that `f` holds, proved by `proof`. -/
+meta def addHolds (f : Ident) (name : Name) (type proof : Expr) : TermElabM Unit := do
   let proof ← instantiateMVars proof
   if proof.hasSorry || proof.hasSyntheticSorry || proof.hasMVar then
     throwErrorAt f "the proof of `{f.getId}` did not finish"
-  let name := n ++ `holds
+  if (← getEnv).contains name then
+    let holds := (privateToUserName name).replacePrefix (← realizeGlobalConstNoOverload f) .anonymous
+    throwErrorAt f (if holds == `holds then m!"`{f.getId}` is proved already"
+      else m!"`{f.getId}` is proved of `{holds.replacePrefix `holds .anonymous}` already")
   addDecl (.thmDecl { name, levelParams := [], type, value := proof })
   addConstInfo (mkIdentFrom f name) name
 
 @[command_elab CStyle.ApiRule.property] meta def elabProperty : CommandElab := fun stx => do
   let f : Ident := ⟨stx[1]⟩
   liftTermElabM do
-    let (n, type) ← holdsStatement f "#property"
+    let (n, type) ← holdsStatement f "#property" ((optional? stx[2]).map fun _ => ⟨stx[2][1]⟩)
     let proof ← Term.withoutErrToSorry do
-      let p ← Term.elabTermEnsuringType (← `(by $(⟨stx[3]⟩):tacticSeq)) type
+      let p ← Term.elabTermEnsuringType (← `(by $(⟨stx[4]⟩):tacticSeq)) type
       Term.synthesizeSyntheticMVarsNoPostponing
       pure p
     addHolds f n type proof
@@ -227,7 +282,7 @@ meta def addHolds (f : Ident) (n : Name) (type proof : Expr) : TermElabM Unit :=
 @[command_elab CStyle.ApiRule.witness] meta def elabWitness : CommandElab := fun stx => do
   let f : Ident := ⟨stx[1]⟩
   liftTermElabM do
-    let (n, type) ← holdsStatement f "#witness"
+    let (n, type) ← holdsStatement f "#witness" ((optional? stx[2]).map fun _ => ⟨stx[2][1]⟩)
     let proof ← mkFreshExprMVar type
     unless ← evalProve proof.mvarId! do
       throwErrorAt f "`{f.getId}` returns `false`, so it is no witness"
