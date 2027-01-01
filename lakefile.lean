@@ -96,6 +96,8 @@ lean_lib CStyleTest where
     `CStyleTest.Store.Proofs,
     `CStyleTest.Store.Slot,
     `CStyleTest.Store.Table,
+    `CStyleTest.Store.Trusting,
+    `CStyleTest.Store.Unproved,
     `CStyleTest.Ticket,
     `CStyleTest.Ticket.Properties,
     `CStyleTest.Ticket.Impl,

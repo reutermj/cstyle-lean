@@ -223,6 +223,24 @@ error: a header's struct has no dots in its name: declare the header in `namespa
   typedef struct b b;
 }
 
+/--
+error: an array of pointers as a parameter is not supported
+-/
+#guard_msgs in
+#header h_pointers {
+  typedef struct h_pointers h_pointers;
+  void names(h_pointers *h, const uint32_t *words[], uint32_t n);
+}
+
+-- Types alone: no struct, and no prototype that would need it first.
+/--
+error: this header does not declare `h_types`: it needs `typedef struct h_types h_types;`
+-/
+#guard_msgs in
+#header h_types {
+  const uint32_t H_LIMIT = 3;
+}
+
 /-! ## Functions about any provider -/
 
 -- The struct is a function's alone to name.
@@ -297,17 +315,40 @@ bool is_even_store(const kv_store *store, uint32_t n) {
 
 -- A slot where a store is meant: C takes no pointer to another struct.
 /--
-error: Type mismatch
-  part✝
-has type
-  slot
-but is expected to have type
-  __kv_store
+error: this function is about any `kv_store`, so what it passes to `has_key` here has to be its own `kv_store`, not a `slot`
 -/
 #guard_msgs in
 bool mixed(const kv_store *store) {
   slot s = slot_new();
   return has_key(&s, 1);
+}
+
+-- Nor one where it is written, or another header's.
+#header h_mixed {
+  typedef struct h_mixed h_mixed;
+  h_mixed mixed_new(void);
+}
+/--
+error: this function is about any `kv_store`, so what it passes to `kv_put` here has to be its own `kv_store`, not a `slot`
+---
+error: Type mismatch
+  r✝.snd
+has type
+  __kv_store
+but is expected to have type
+  slot
+-/
+#guard_msgs in
+bool mixed_put(const kv_store *store, const uint32_t words[]) {
+  slot s = slot_new();
+  return kv_put(&s, 1, words, 1) == KV_OK;
+}
+/--
+error: this function is about any `kv_store`, so what it passes to `kv_count` here has to be its own `kv_store`, not a `h_mixed`
+-/
+#guard_msgs in
+bool mixed_headers(const kv_store *store, h_mixed other) {
+  return kv_count(&other) == kv_count(store);
 }
 
 -- Nothing says which store.
@@ -321,10 +362,7 @@ bool which_store(void) {
 
 -- A type that provides nothing.
 /--
-error: failed to synthesize instance of type class
-  kv_store uint32_t
-
-Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
+error: `has_key` is about any `kv_store`, and `uint32_t` does not provide that: it needs `#provide kv_store with uint32_t`
 -/
 #guard_msgs in
 bool not_a_store(uint32_t x) {
@@ -787,6 +825,14 @@ error: the proof that the calls keep `cell_is_one` true did not finish
   refine ⟨by decide, ?_⟩
   intro c key S _ words n possible
   simp [cell_put, cell_is_one]
+
+/--
+error: the proof that the calls keep `cell_is_one` true did not finish
+-/
+#guard_msgs in
+#provide kv_store with cell { .kv_new = cell_new, .kv_put = cell_put, .kv_get = cell_get, .kv_count = cell_count }
+    where cell_is_one by
+  sorry
 
 /--
 error: `cell_two` has to take a `cell` alone, without writing it, and return `bool`: `bool cell_two(const cell *x)`

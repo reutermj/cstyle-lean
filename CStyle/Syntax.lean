@@ -1882,9 +1882,56 @@ syntax (name := cReadOrder) "c_readorder%" ident num cexpr cexpr (term:max)? : t
   | none, some x => Lean.Elab.Term.elabTerm x expected?
   | none, none => throwErrorAt stx[1] "argument {k + 1} of `{stx[1]}` is not a pointer"
 
+/-- Checks the argument `e` for `f`'s parameter `k`, where that is of the struct of `hs`, the headers
+that `f` is about any provider of: its type has to be the caller's own provider, if the caller is about
+any too, and a provider otherwise. Lean's errors would name the hidden parameter and the class. -/
+meta def checkProvided (f : Syntax) (k : Nat) (hs : Array CHeader) (e : Term) :
+    Lean.Elab.Term.TermElabM Unit := do
+  let some n ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo f catch _ => pure none)
+    | return
+  let some info := (← getEnv).find? n | return
+  let root? ← Lean.Meta.forallTelescope info.type fun xs _ => do
+    let explicit ← xs.filterM fun x => return (← x.fvarId!.getBinderInfo).isExplicit
+    let some x := explicit[k]? | return none
+    hs.findSomeM? fun h => do
+      for i in xs do
+        let .app (.const c _) a ← Lean.Meta.inferType i | continue
+        if c == h.name && (← Lean.Meta.inferType x).containsFVar a.fvarId! then return some h.root
+      return none
+  let some root := root? | return
+  let saved ← saveState
+  let ty? ← try
+      Lean.Elab.Term.withoutErrToSorry do
+        let v ← Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTerm e none)
+        let ty ← instantiateMVars (← Lean.Meta.inferType v)
+        pure (some ((← ptrTarget? ty).getD ty))
+    catch _ => pure none
+  saved.restore
+  let some ty := ty? | return
+  let ty ← instantiateMVars ty
+  if ty.hasMVar then return
+  if let some own := (← getLCtx).findFromUserName? (headerVar root) then
+    unless ← Lean.Meta.isDefEq ty own.toExpr do
+      -- Another header's struct is a hidden parameter too.
+      let other? ← if ty.isFVar then do
+          let x ← ty.fvarId!.getUserName
+          pure ((headerExt.getState (← getEnv)).toList.find? (headerVar ·.2.root == x))
+        else pure none
+      let shown := (other?.map fun (_, h) => m!"{h.root}").getD m!"{ty}"
+      throwError "this function is about any `{root}`, so what it passes to `{f.getId}` here has to be \
+        its own `{root}`, not a `{shown}`"
+  else
+    for h in hs do
+      if h.root == root then
+        if (← Lean.Meta.trySynthInstance (mkApp (mkConst h.name) ty)) matches .none then
+          throwError "`{f.getId}` is about any `{h.name}`, and `{ty}` does not provide that: it needs \
+            `#provide {h.name} with {ty}`"
+
 @[term_elab cArg] meta def elabCArg : Lean.Elab.Term.TermElab := fun stx expected? => do
   let e : Term := ⟨stx[3]⟩
   let k := stx[2].isNatLit?.getD 0
+  let hs ← headersOf stx[1]
+  if !hs.isEmpty && !(unparenTerm e).isOfKind ``cNull then checkProvided stx[1] k hs e
   -- A function's own recursive calls see its type only as expected.
   let pt? ← match ← paramType? stx[1] k with
     | some pt => pure (some pt)

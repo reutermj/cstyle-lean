@@ -125,6 +125,11 @@ meta def unprovedOf (names : NameSet) (f : Name) (hs : Array CHeader) (cmd : Str
     return if ← provedOf t type then none else
       some m!"`{u}` is not proved of `{t.getId}`: it needs `{cmd} {u} of {t.getId}`"
 
+/-- The axioms `bad`, for an error. -/
+meta def shownAxioms (bad : Array Name) : String :=
+  ", ".intercalate <| bad.toList.map fun a =>
+    if a == ``sorryAx then "`sorry`" else s!"`{privateToUserName a}`"
+
 @[command_elab CStyle.ApiRule.checkApi] meta def elabCheckApi : CommandElab := fun stx => do
   let env ← getEnv
   let mut consts : Array Name := #[]
@@ -144,9 +149,7 @@ meta def unprovedOf (names : NameSet) (f : Name) (hs : Array CHeader) (cmd : Str
   for (n, bad) in axioms.qsort (·.1.lt ·.1) do
     let f := privateToUserName n
     problems := problems.push <| if bad == #[n] then m!"`{f}` is an axiom" else
-      let axs := bad.toList.map fun a =>
-        if a == ``sorryAx then "`sorry`" else s!"`{privateToUserName a}`"
-      m!"`{f}` depends on {", ".intercalate axs}"
+      m!"`{f}` depends on {shownAxioms bad}"
   let types ← if stx[2].isNone then pure #[] else liftTermElabM (checkedProviders stx[2])
   -- What makes each a provider is as much relied on, whether its module is listed or not.
   for (t, type) in types do
@@ -154,9 +157,9 @@ meta def unprovedOf (names : NameSet) (f : Name) (hs : Array CHeader) (cmd : Str
       if p.type == type then
         for n in [p.inst, p.inst ++ `possible] do
           if env.contains n then
-            if (← liftCoreM (collectAxioms n)).any (!standardAxioms.contains ·) then
-              problems := problems.push m!"`{t.getId}` provides `{p.header}` by a proof that is not \
-                finished or not checked"
+            let bad := (← liftCoreM (collectAxioms n)).filter (!standardAxioms.contains ·)
+            unless bad.isEmpty do
+              problems := problems.push m!"what makes `{t.getId}` a `{p.header}` depends on {shownAxioms bad}"
   let mut anyRule := false
   for n in consts.qsort Name.lt do
     let f := privateToUserName n

@@ -6,6 +6,8 @@ import all CStyleTest.Store.Cache
 import all CStyleTest.Store.Slot
 import all CStyleTest.Store.Table
 import all CStyleTest.Store.Proofs
+import all CStyleTest.Store.Trusting
+import all CStyleTest.Store.Unproved
 
 /-! What `#check_api` says of rules about any store: that each is proved of some type, or of each type
 it is claimed of. -/
@@ -120,3 +122,29 @@ info: 'prop_get_after_put.holds.table' depends on axioms: [propext, Classical.ch
 -/
 #guard_msgs in
 #print axioms prop_get_after_put.holds.table
+
+/-! What makes a type a provider is checked, though the modules given do not have it. Nothing else is
+wrong here: the rule's proofs use the condition, which is not proved. -/
+
+/--
+error: the API's checks fail:
+  what makes `trusting` a `kv_store` depends on `trusting_put`
+-/
+#guard_msgs in
+#check_api CStyleTest.Store.Trusting of trusting where trusting.is_possible
+/--
+error: the API's checks fail:
+  what makes `hoping` a `kv_store` depends on `sorry`
+-/
+#guard_msgs in
+#check_api CStyleTest.Store.Trusting of hoping where hoping.is_zero
+
+-- A call that uses an axiom, and a rule about a second header, which the type does not provide.
+/--
+error: the API's checks fail:
+  what makes `guessing` a `kv_store` depends on `guess`
+  `prop_drop_is_final` is about `kv_cache`, which `guessing` does not provide
+  `prop_dropped_is_missing` is about `kv_cache`, which `guessing` does not provide
+-/
+#guard_msgs in
+#check_api CStyleTest.Store.Cache of guessing
