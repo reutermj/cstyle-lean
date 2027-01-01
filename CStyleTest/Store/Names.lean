@@ -150,6 +150,12 @@ static bool witness_forms(void) {
 
 #witness witness_forms of table
 
+-- Calls within calls: elaborating one twice at each level would never end.
+uint32_t words_of_many(kv_store s) {
+  s = with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(with_word(s, 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1), 1, 1);
+  return kv_count(&s);
+}
+
 uint32_t count_of(kv_store store) {
   return kv_count(&store);
 }

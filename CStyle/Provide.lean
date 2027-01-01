@@ -220,6 +220,14 @@ meta def ownStruct? (name : Name) (item : Syntax) : CommandElabM (Option OwnStru
     | ``ApiRule.dModel | ``ApiRule.dLinked =>
       throwErrorAt item "a header is plain C: its prototypes have no `export` and no model \
         parameters, `f<...>`"
+    | ``dTypedef =>
+      if let some own := own? then
+        let t := item[1]
+        if (own.isTypedef && t.isOfKind ``tyName && t[0].getId == name) ||
+            (t.isOfKind ``tyStruct && own.tag? == some t[1].getId) then
+          throwErrorAt item[2] "another name for a header's struct is not supported: write `{name}` for \
+            `{item[2].getId}`"
+      elabCommand (Syntax.node .none ``cdeclCmd #[item])
     | ``dStatic => throwErrorAt item "a header has no variables: what a provider keeps is in its struct"
     | _ => elabCommand (Syntax.node .none ``cdeclCmd #[item])
   let some own := own? |

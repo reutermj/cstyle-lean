@@ -683,10 +683,11 @@ unless it repeats the condition, `of slot where slot_is_possible`.
 A witness is run with one provider: it shows that some store reaches the end of a rule, not that each
 does. For one where it does not, the rule may say nothing.
 
-Not supported: a rule about two headers' structs; `==` on the struct or a pointer to it; `#pins` of a
-function about any provider; a `static` condition; in a prototype, an array of the struct, a pointer to a pointer to it, or returning a
-pointer to it; the struct as a member, or in a `typedef` or constant outside its header; a local of it
-without a value from a call; functions that call each other through prototypes naming it; function
+Not supported: a rule about two headers' structs; comparing the struct or a pointer to it, or using one
+as a condition, `if (store)`; `#pins` of a function about any provider; a `static` condition; in a
+prototype, an array of the struct, a pointer to a pointer to it, or returning a pointer to it; the
+struct as a member or constant, or a second `typedef` name for it, in its header or outside; a local of
+it without a value from a call; functions that call each other through prototypes naming it; function
 pointers.
 
 [CStyleTest/Store.lean](CStyleTest/Store.lean) has the header and rules above, and

@@ -209,6 +209,9 @@ CASES = {
                       + "  return s;\n}\n", [10, 20, 40], False),
   "long file": (long_file, [10, 20, 40], True),
   "api refines": (api, [10, 20, 40], True),
+  "header call chain": (lambda n: "open CStyle.Ext.Api\n#header box {\n  typedef struct box box;\n"
+                        "  box box_put(box b, uint32_t a);\n}\nbox f(box b) { return "
+                        + "box_put(" * n + "b" + ", 1)" * n + "; }\n", [20, 40, 80], True),
   "call chain": (lambda n: "uint32_t g(uint32_t a) { return a + 1; }\nuint32_t f(uint32_t a) { return "
                  + "g(" * n + "a" + ")" * n + "; }\n", [20, 40, 80], True),
 }

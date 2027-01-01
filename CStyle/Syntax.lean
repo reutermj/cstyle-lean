@@ -1598,11 +1598,15 @@ meta def callWith (f : Ident) (vars : Array Name) (args : Array Term) : Term :=
   let args ← stx[3].getArgs.mapIdxM fun k a => `(c_arg% $f $(Syntax.mkNumLit (toString k)) $(⟨a⟩))
   -- What `f` is about any of is the caller's own, where the caller is about any too.
   let lctx ← getLCtx
-  let vars := (← headersOf f).foldl (init := #[]) fun (acc : Array Name) h =>
+  let hs ← headersOf f
+  let vars := hs.foldl (init := #[]) fun (acc : Array Name) h =>
     let x := headerVar h.root
     if acc.contains x || (lctx.findFromUserName? x).isNone then acc else acc.push x
   let call := callWith f vars args
-  Lean.Elab.Term.elabTerm (← if refs.isEmpty then pure call else `(c_res% $f $call)) expected?
+  let call ← if refs.isEmpty then pure call else `(c_res% $f $call)
+  if hs.isEmpty then return ← Lean.Elab.Term.elabTerm call expected?
+  -- After an error in an argument, the class has nothing to go by, which would be one more.
+  Lean.Elab.Term.withoutErrToSorry (Lean.Elab.Term.elabTerm call expected?)
 
 /-- The heap arrays of wider scalars kept in a `ByteArray`: the element type, the array's name, the
 element's width, the `ByteArray` read and write it uses, and how its value is that read's. -/
@@ -1888,33 +1892,29 @@ syntax (name := cReadOrder) "c_readorder%" ident num cexpr cexpr (term:max)? : t
   | none, some x => Lean.Elab.Term.elabTerm x expected?
   | none, none => throwErrorAt stx[1] "argument {k + 1} of `{stx[1]}` is not a pointer"
 
-/-- Checks the argument `e` for `f`'s parameter `k`, where that is of the struct of `hs`, the headers
-that `f` is about any provider of: its type has to be the caller's own provider, if the caller is about
-any too, and a provider otherwise. Lean's errors would name the hidden parameter and the class. -/
-meta def checkProvided (f : Syntax) (k : Nat) (hs : Array CHeader) (e : Term) :
-    Lean.Elab.Term.TermElabM Unit := do
+/-- The root of the headers `hs`, which `f` is about any provider of, whose struct `f`'s parameter `k` is
+or holds, if it is one, and whether it is the struct itself. -/
+meta def structParam? (f : Syntax) (k : Nat) (hs : Array CHeader) :
+    Lean.Elab.Term.TermElabM (Option (Name × Bool)) := do
   let some n ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo f catch _ => pure none)
-    | return
-  let some info := (← getEnv).find? n | return
-  let root? ← Lean.Meta.forallTelescope info.type fun xs _ => do
+    | return none
+  let some info := (← getEnv).find? n | return none
+  Lean.Meta.forallTelescope info.type fun xs _ => do
     let explicit ← xs.filterM fun x => return (← x.fvarId!.getBinderInfo).isExplicit
     let some x := explicit[k]? | return none
+    let t ← Lean.Meta.inferType x
     hs.findSomeM? fun h => do
       for i in xs do
         let .app (.const c _) a ← Lean.Meta.inferType i | continue
-        if c == h.name && (← Lean.Meta.inferType x).containsFVar a.fvarId! then return some h.root
+        if c == h.name && t.containsFVar a.fvarId! then return some (h.root, t == a)
       return none
-  let some root := root? | return
-  let saved ← saveState
-  let ty? ← try
-      Lean.Elab.Term.withoutErrToSorry do
-        let v ← Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTerm e none)
-        let ty ← instantiateMVars (← Lean.Meta.inferType v)
-        pure (some ((← ptrTarget? ty).getD ty))
-    catch _ => pure none
-  saved.restore
-  let some ty := ty? | return
-  let ty ← instantiateMVars ty
+
+/-- Checks that an argument of the type `ty` is one for a parameter of `f` that is the struct `root` of
+`hs`: it has to be the caller's own provider, if the caller is about any too, and a provider otherwise.
+Lean's errors would name the hidden parameter and the class. -/
+meta def checkProvided (f : Syntax) (root : Name) (hs : Array CHeader) (ty : Expr) :
+    Lean.Elab.Term.TermElabM Unit := do
+  let ty ← instantiateMVars ((← ptrTarget? ty).getD ty)
   if ty.hasMVar then return
   if let some own := (← getLCtx).findFromUserName? (headerVar root) then
     unless ← Lean.Meta.isDefEq ty own.toExpr do
@@ -1931,11 +1931,12 @@ meta def checkProvided (f : Syntax) (k : Nat) (hs : Array CHeader) (e : Term) :
           throwError "`{f.getId}` is about any `{h.name}`, and `{ty}` does not provide that: it needs \
             `#provide {h.name} with {ty}`"
 
-@[term_elab cArg] meta def elabCArg : Lean.Elab.Term.TermElab := fun stx expected? => do
+/-- `c_arg%`, with `check` for the argument where it is elaborated without the parameter's type, which it
+is not of. -/
+meta def elabArgWith (check : Expr → Lean.Elab.Term.TermElabM Unit) (stx : Syntax) (expected? : Option Expr) :
+    Lean.Elab.Term.TermElabM Expr := do
   let e : Term := ⟨stx[3]⟩
   let k := stx[2].isNatLit?.getD 0
-  let hs ← headersOf stx[1]
-  if !hs.isEmpty && !(unparenTerm e).isOfKind ``cNull then checkProvided stx[1] k hs e
   -- A function's own recursive calls see its type only as expected.
   let pt? ← match ← paramType? stx[1] k with
     | some pt => pure (some pt)
@@ -1963,6 +1964,7 @@ meta def checkProvided (f : Syntax) (k : Nat) (hs : Array CHeader) (e : Term) :
       Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTermEnsuringType e pt)
   catch ex => saved.restore; pure ex
   let v ← Lean.Elab.Term.withSynthesize (Lean.Elab.Term.elabTerm e none)
+  check v
   let ty ← instantiateMVars (← Lean.Meta.inferType v)
   let (p, a) := ((← ptrTarget? pt).isSome, (← ptrTarget? ty).isSome)
   if p && !a && !(← Lean.Meta.whnfR ty).getAppFn.isMVar then
@@ -1974,6 +1976,25 @@ meta def checkProvided (f : Syntax) (k : Nat) (hs : Array CHeader) (e : Term) :
   -- it alone reported one.
   try Lean.Elab.Term.ensureHasType expected? v
   catch ex => throw (if (← instantiateMVars v).hasSyntheticSorry then ex else err)
+
+@[term_elab cArg] meta def elabCArg : Lean.Elab.Term.TermElab := fun stx expected? => do
+  let hs ← headersOf stx[1]
+  if hs.isEmpty then return ← elabArgWith (fun _ => pure ()) stx expected?
+  let k := stx[2].isNatLit?.getD 0
+  let some (root, isStruct) ← structParam? stx[1] k hs | elabArgWith (fun _ => pure ()) stx expected?
+  let e := unparenTerm stx[3]
+  if isStruct && e.isOfKind ``cNull then throwError (← nullArgError stx[1] k)
+  if isStruct && e.isOfKind ``cIntLit then
+    throwError "`{stx[1].getId.eraseMacroScopes}` takes a `{root}` here, not a number"
+  let saved ← saveState
+  -- The parameter's type stays unknown after an error, or Lean reports that it is no provider.
+  let check (v : Expr) := do
+    try checkProvided stx[1] root hs (← instantiateMVars (← Lean.Meta.inferType v))
+    catch ex => saved.restore; throw ex
+  -- Of the argument as it is elaborated anyway: once more at each level of nested calls is 2ⁿ times.
+  let v ← elabArgWith check stx expected?
+  check v
+  return v
 
 @[term_elab cValArg] meta def elabCValArg : Lean.Elab.Term.TermElab := fun stx expected? => do
   let f : Ident := ⟨stx[1]⟩
@@ -5060,14 +5081,23 @@ where
       s[2].getSepArgs.map fun x => (x[1].getId, own s[1] && x[2].getNumArgs == 0)
     else s.getArgs.foldl (fun acc a => acc ++ declared a) #[]
 
-/-- The first of the variables `xs`, structs of headers or pointers to one, that `s` compares. -/
+/-- The first of the variables `xs`, structs of headers or pointers to one, that `s` compares or uses as
+a condition. -/
 meta partial def comparedStruct? (xs : Array Name) (s : Syntax) : Option Syntax :=
-  let here := if s.getNumArgs == 3 && ["==", "!="].contains (s[1].getAtomVal.trimAscii.toString) then
-      [s[0], s[2]].find? fun a =>
-        let a := unparen a
-        a.isOfKind ``eVar && xs.contains a[0].getId
-    else none
-  here <|> s.getArgs.findSome? (comparedStruct? xs)
+  let root (e : Syntax) : Syntax :=
+    let e := unparen e
+    if e.isOfKind ``eDeref then unparen e[1] else e
+  let conditions :=
+    if s.getNumArgs == 3 && ["==", "!=", "&&", "||"].contains (s[1].getAtomVal.trimAscii.toString) then
+      [s[0], s[2]]
+    else if s.isOfKind ``eNot then [s[1]]
+    else if s.isOfKind ``eCond then [s[0]]
+    else if s.isOfKind ``sIf || s.isOfKind ``sWhile then [s[2]]
+    else if s.isOfKind ``sDoWhile then [s[4]]
+    else if s.isOfKind ``sFor then s[4].getArgs.toList
+    else []
+  ((conditions.map root).find? fun a => a.isOfKind ``eVar && xs.contains a[0].getId) <|>
+    s.getArgs.findSome? (comparedStruct? xs)
 
 /-- The header whose struct the function `f` names in its body alone, if there is one: a call of it
 does not say of which provider it is. -/
@@ -5105,8 +5135,8 @@ meta def headerUse (d : Syntax) : Lean.Elab.Command.CommandElabM (Syntax × Head
   if let some (x, why) := unmadeStruct? (roots.map headerVar) d' then
     throwErrorAt x "`{x.getId}` is of a header's struct, which each provider decides: {why}"
   if let some x := comparedStruct? (structVars (roots.map headerVar) d') d'[8] then
-    throwErrorAt x "`{(unparen x)[0].getId}` is of a header's struct, which each provider decides: it \
-      cannot be compared, nor a pointer to it: compare what its header's calls say of it"
+    throwErrorAt x "`{x[0].getId}` is of a header's struct, which each provider decides: neither it nor a \
+      pointer to it can be compared or be a condition: use what its header's calls say of it"
   let mut headers := named
   let mut calls := #[]
   for g in calleesIn d[8] do

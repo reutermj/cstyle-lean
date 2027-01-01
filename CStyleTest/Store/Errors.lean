@@ -351,16 +351,20 @@ bool mixed_headers(const kv_store *store, h_mixed other) {
   return kv_count(&other) == kv_count(store);
 }
 
+uint32_t count_by_value(kv_store store) {
+  return kv_count(&store);
+}
+
 -- What no call says of a store.
 /--
-error: `store` is of a header's struct, which each provider decides: it cannot be compared, nor a pointer to it: compare what its header's calls say of it
+error: `store` is of a header's struct, which each provider decides: neither it nor a pointer to it can be compared or be a condition: use what its header's calls say of it
 -/
 #guard_msgs in
 bool compared(kv_store store, kv_store other) {
   return store == other;
 }
 /--
-error: `store` is of a header's struct, which each provider decides: it cannot be compared, nor a pointer to it: compare what its header's calls say of it
+error: `store` is of a header's struct, which each provider decides: neither it nor a pointer to it can be compared or be a condition: use what its header's calls say of it
 -/
 #guard_msgs in
 bool compared_pointer(const kv_store *store) {
@@ -379,6 +383,52 @@ error: `used` is no member: each provider decides what is in a `kv_store`, and o
 #guard_msgs in
 bool pointed_member(const kv_store *store) {
   return store->used;
+}
+
+/--
+error: `store` is of a header's struct, which each provider decides: neither it nor a pointer to it can be compared or be a condition: use what its header's calls say of it
+-/
+#guard_msgs in
+bool as_condition(const kv_store *store) {
+  if (store) return true;
+  return false;
+}
+/--
+error: `store` is of a header's struct, which each provider decides: neither it nor a pointer to it can be compared or be a condition: use what its header's calls say of it
+-/
+#guard_msgs in
+bool not_it(const kv_store *store) {
+  return !store;
+}
+/--
+error: `store` is of a header's struct, which each provider decides: neither it nor a pointer to it can be compared or be a condition: use what its header's calls say of it
+-/
+#guard_msgs in
+bool pointed_compared(const kv_store *store, const kv_store *other) {
+  return *store == *other;
+}
+/--
+error: `kv_count` uses its parameter `arg1` only for what it points to, so the argument for it cannot be `NULL`
+-/
+#guard_msgs in
+bool no_store(void) {
+  return kv_count(NULL) == 0;
+}
+/--
+error: `count_by_value` takes a `kv_store` here, not a number
+-/
+#guard_msgs in
+bool a_number(void) {
+  return count_by_value(3) == 0;
+}
+/--
+error: another name for a header's struct is not supported: write `h_renamed` for `h_again`
+-/
+#guard_msgs in
+#header h_renamed {
+  typedef struct h_renamed h_renamed;
+  typedef h_renamed h_again;
+  h_again again_new(void);
 }
 
 -- Nothing says which store.
