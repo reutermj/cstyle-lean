@@ -1272,14 +1272,22 @@ syntax (name := cRes) "c_res%" ident term:max : term
 take that argument by reference. -/
 syntax (name := cRef) "c_ref%" ident num term:max (term:max)? : term
 
-/-- The declaration `f.suffix` CStyle made for the function `f`. Looked up directly as well: inside
-the `mutual` block of functions calling each other, `f` names the function being defined, a local. -/
-meta def cDecl? (f : Syntax) (suffix : Name) : Lean.Elab.Term.TermElabM (Option ConstantInfo) := do
+/-- The declaration `f.suffix` CStyle made for a function `f` of the current namespace itself, and not
+for one of the same name outside it. -/
+meta def ownDecl? (f : Syntax) (suffix : Name) : Lean.Elab.Term.TermElabM (Option ConstantInfo) := do
   let env ← getEnv
-  if let some n ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo f catch _ => pure none) then
-    if let some c := env.find? (n ++ suffix) then return some c
   let n := (← getCurrNamespace) ++ f.getId.eraseMacroScopes ++ suffix
   return env.find? n <|> env.find? (mkPrivateName env n)
+
+/-- The declaration `f.suffix` CStyle made for the function `f`. The current namespace's own comes
+first: inside a function being defined, or a `mutual` block of them, `f` is a local, and looking it up
+would find a function of the same name outside the namespace, if there is one. -/
+meta def cDecl? (f : Syntax) (suffix : Name) : Lean.Elab.Term.TermElabM (Option ConstantInfo) := do
+  if let some c ← ownDecl? f suffix then return some c
+  if let some d := (← getLCtx).findFromUserName? f.getId.eraseMacroScopes then
+    if d.isAuxDecl then return none
+  let some n ← (try some <$> Lean.Elab.realizeGlobalConstNoOverloadWithInfo f catch _ => pure none) | return none
+  return (← getEnv).find? (n ++ suffix)
 
 /-- The parameters of `f` that are references. A function's own are declared before it, for its
 recursive calls. -/
@@ -4711,14 +4719,15 @@ end
     Lean.Elab.Command.elabCommand (← if kind == "static" then `(command| private def $x : String := $lit)
       else `(command| @[expose] public def $x : String := $lit))
   -- A prototype recorded them first: the definition must agree.
-  let declared ← Lean.Elab.Command.liftTermElabM (cDecl? f `cModelParams)
+  -- Its own: a function of the same name outside the namespace is another one.
+  let declared ← Lean.Elab.Command.liftTermElabM (ownDecl? f `cModelParams)
   if declared.isSome then
     let m ← Lean.Elab.Command.liftTermElabM (modelParamsOf f)
     unless m == n do
       throwErrorAt f "`{f.getId}` has {n} model parameters here, but {m} in its prototype"
   else if n > 0 then record `cModelParams (toString n)
   for (k, suffix) in [("export", `cExport), ("extern", `cExtern)] do
-    if kind == k && (← Lean.Elab.Command.liftTermElabM (cDecl? f suffix)).isNone then
+    if kind == k && (← Lean.Elab.Command.liftTermElabM (ownDecl? f suffix)).isNone then
       if kind == "export" then
         -- Its place among the module's exports, for its header: an imported module's
         -- declarations have no positions to order them by, and it records them unordered.

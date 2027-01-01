@@ -1274,3 +1274,16 @@ lean_module(
     ],
     visibility = ["//:__subpackages__"],
 )
+
+lean_module(
+    name = "Namespaces",
+    src = "Namespaces.lean",
+    is_module = False,
+    meta_deps = ["@rules_lean//lean/stdlib:Init"],
+    module = "CStyleTest.Namespaces",
+    public_deps = [
+        "//:CStyle",
+        "@rules_lean//lean/stdlib:Init",
+    ],
+    visibility = ["//:__subpackages__"],
+)
