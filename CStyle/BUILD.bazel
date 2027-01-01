@@ -197,6 +197,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Basic",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Main",
+        ":Provide",
     ],
     module = "CStyle.Property",
     precompile = PRECOMPILE,
@@ -206,6 +207,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Basic",
         "@rules_lean//lean/stdlib:Lean.Meta.Tactic.Simp.Main",
+        ":Provide",
     ],
     visibility = ["//:__subpackages__"],
 )
@@ -255,12 +257,14 @@ lean_module(
     meta_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        ":Property",
     ],
     module = "CStyle.Check",
     precompile = PRECOMPILE,
     public_deps = [
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
+        ":Property",
     ],
     visibility = ["//:__subpackages__"],
 )
@@ -390,6 +394,24 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         "@rules_lean//lean/stdlib:Lean.Elab.Tactic.Basic",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+lean_module(
+    name = "Provide",
+    src = "Provide.lean",
+    meta_deps = [
+        ":Syntax",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
+    ],
+    module = "CStyle.Provide",
+    precompile = PRECOMPILE,
+    public_deps = [
+        ":Syntax",
+        "@rules_lean//lean/stdlib:Init",
+        "@rules_lean//lean/stdlib:Lean.Elab.Command",
     ],
     visibility = ["//:__subpackages__"],
 )
