@@ -30,6 +30,22 @@ bool witness_count(void) {
   return ck_count<&s>() == 1;
 }
 
+-- Theorems of the names that `#property` and `#witness` give, which say something else.
+bool prop_is_three(uint32_t x) {
+  return x == 3;
+}
+public theorem prop_is_three.holds : True := trivial
+bool witness_is_false(void) {
+  return false;
+}
+public theorem witness_is_false.holds : witness_is_false = false := rfl
+
+-- And of the name that `refines` gives.
+export uint32_t ck_size(void) {
+  return 1;
+}
+theorem ck_size.refines : True := trivial
+
 -- A proof by the compiler's evaluation, which the kernel does not check.
 theorem version_one : ck_version = 1 := by
   native_decide

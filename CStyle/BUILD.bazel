@@ -258,6 +258,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         ":Property",
+        ":Implements",
     ],
     module = "CStyle.Check",
     precompile = PRECOMPILE,
@@ -265,6 +266,7 @@ lean_module(
         "@rules_lean//lean/stdlib:Init",
         "@rules_lean//lean/stdlib:Lean.Elab.Command",
         ":Property",
+        ":Implements",
     ],
     visibility = ["//:__subpackages__"],
 )

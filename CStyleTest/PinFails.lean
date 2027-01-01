@@ -63,6 +63,10 @@ namespace PfPoint
 bool is_origin(PfPoint p) { return p.x == 0 && p.y == 0; }
 end PfPoint
 
+-- Declarations of the names that `#pins` gives do not pin it.
+public theorem PfPoint.is_origin.pinned : True := trivial
+public def PfPoint.is_origin.cPins : String := ""
+
 bool prop_pf_origin(PfPoint p) {
   PfPoint q = { .x = 0 };
   p.x = 0;

@@ -102,6 +102,13 @@ meta def isPinnable (n : Name) : MetaM Bool := do
   if let .str p _ := n then if ← isMadeWithType p n then return false
   forallTelescope d.type fun _ t => return !t.isSort
 
+/-- The functions pinned by `#pins`, each with those that its pin takes as they are, for `#check_pins`. -/
+meta initialize pinsExt :
+    SimplePersistentEnvExtension (Name × List Name) (NameMap (List Name)) ←
+  registerSimplePersistentEnvExtension {
+    addImportedFn := fun es => es.foldl (fun m e => e.foldl (fun m (n, us) => m.insert n us) m) {}
+    addEntryFn := fun m (n, us) => m.insert n us }
+
 /-- The functions and constants of user code that `e` names. A function about any provider of a header
 cannot be pinned, as it is a different one for each: those it names are in its place. -/
 meta partial def pinnablesOf (e : Expr) : MetaM (Array Name) := do
@@ -222,7 +229,7 @@ meta def valueOf (ref : Syntax) (n : Name) : MetaM Expr := do
       for p in stx[5].getSepArgs do
         let pn ← realizeGlobalConstNoOverloadWithInfo p
         let v ← valueOf p pn
-        unless (← getEnv).contains (pn ++ `holds) do
+        unless (← provedPlain? pn) == some true do
           throwErrorAt p "`{privateToUserName pn}` is not proved: `#pins` assumes it, so it has to \
             hold, by `#property` or `#witness`"
         let (v', d) ← (withRef p <| substCalls n g v).run done
@@ -258,16 +265,10 @@ meta def valueOf (ref : Syntax) (n : Name) : MetaM Expr := do
     addConstInfo (mkIdentFrom fStx name) name
     let uses := uses.foldl (fun (s : NameSet) u => s.insert (privateToUserName u)) {}
     return (privateToUserName n, uses.erase (privateToUserName n))
-  -- `f.cPins`: the functions the pin takes as they are, for `#check_pins`.
-  let id := mkIdent (`_root_ ++ n ++ `cPins)
-  let lit := Syntax.mkStrLit (",".intercalate (uses.toList.map (·.toString)))
-  elabCommand (← `(command| @[expose] public def $id : String := $lit))
+  modifyEnv (pinsExt.addEntry · (n, uses.toList))
 
-/-- The functions `f.cPins` lists, for a pinned function `f`. -/
-meta def pinUses? (env : Environment) (f : Name) : Option (List Name) := do
-  let some (.defnInfo d) := env.find? (f ++ `cPins) | none
-  let .lit (.strVal s) := d.value.consumeMData | none
-  return if s.isEmpty then [] else (s.splitOn ",").map (·.toName)
+/-- The functions that the pin of `f` takes as they are, if `f` is pinned. -/
+meta def pinUses? (env : Environment) (f : Name) : Option (List Name) := (pinsExt.getState env).find? f
 
 /-- A circle of pins from `f` on, if there is one, among functions not in `skip`: `path` leads to
 `f`. The state holds the functions known to lead to none. -/

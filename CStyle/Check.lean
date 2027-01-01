@@ -3,6 +3,7 @@ module
 public meta import Lean.Elab.Command
 public import CStyle.Property
 public meta import CStyle.Property
+public meta import CStyle.Implements
 
 /-!
 Checks of an API (docs/writing-an-api.md): what a reviewer skips, because the build checks it.
@@ -193,10 +194,12 @@ meta def shownAxioms (bad : Array Name) : String :=
           if let some c := c? then
             unless assumed.contains (t.type, c) do assumed := assumed.push (t.type, c)
         continue
-    if isProp && !all.contains (n ++ `holds) then
-      problems := problems.push m!"`{f}` is a property without `#property {f}`"
-    if isCFunction env n "witness_" && !all.contains (n ++ `holds) then
-      problems := problems.push m!"`{f}` is a witness without `#witness {f}`"
+    if isProp || isCFunction env n "witness_" then
+      let (kind, cmd) := if isProp then ("property", "#property") else ("witness", "#witness")
+      if !all.contains (n ++ `holds) then
+        problems := problems.push m!"`{f}` is a {kind} without `{cmd} {f}`"
+      else if (← liftTermElabM (provedPlain? n)) != some true then
+        problems := problems.push m!"`{f}.holds` does not state what `{cmd} {f}` does"
   if !types.isEmpty && !anyRule then
     throwErrorAt stx[2] "these modules have no property about a header's struct, to be proved of a type"
   -- The check says every condition that a theorem assumes, and no other.
@@ -213,11 +216,18 @@ meta def shownAxioms (bad : Array Name) : String :=
   -- `implements f` declares `f.impl.cGlue`, C's `f` calling the implementation.
   if consts.any (· matches .str (.str _ "impl") "cGlue") then
     let exports := consts.filterMap fun
-      | .str f "cExport" => some (privateToUserName f)
+      | .str f "cExport" => some f
       | _ => none
-    for f in exports.qsort Name.lt do
-      unless names.contains (f ++ `refines) do
+    let refined := refinementsProved env
+    for n in exports.qsort Name.lt do
+      let f := privateToUserName n
+      if !names.contains (f ++ `refines) then
         problems := problems.push m!"`{f}` is an export without `refines {f}`"
+      -- The record is made by `refines`, of a theorem that depends on the standard axioms alone: one
+      -- that does not is a problem already.
+      else if !(refined.any fun r => r.fn == n && !r.initially) &&
+          !(axioms.any fun (a, _) => privateToUserName a == f ++ `refines) then
+        problems := problems.push m!"`{f}.refines` was not proved by `refines {f}`"
   unless problems.isEmpty do
     throwError m!"the API's checks fail:{indentD (MessageData.joinSep problems.toList "\n")}"
 

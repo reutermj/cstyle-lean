@@ -176,6 +176,15 @@ bool prop_unproved(uint32_t x) {
 #guard_msgs in
 #pins clamp from prop_unproved by simp
 
+-- A theorem of the name that `#property` gives, which says something else, does not prove it.
+bool prop_named(uint32_t x) {
+  return clamp(x) == 3;
+}
+theorem prop_named.holds : True := trivial
+/-- error: `prop_named` is not proved: `#pins` assumes it, so it has to hold, by `#property` or `#witness` -/
+#guard_msgs in
+#pins clamp from prop_named by simp
+
 /-- error: `prop_first` does not call `clamp` -/
 #guard_msgs in
 #pins clamp from prop_first by simp

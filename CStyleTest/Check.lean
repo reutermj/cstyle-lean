@@ -22,8 +22,11 @@ error: the API's checks fail:
   `ck_small` is an axiom
   `version_one` depends on `version_one._native.native_decide.ax_1_1`
   `prop_count_small` is a property without `#property prop_count_small`
+  `prop_is_three.holds` does not state what `#property prop_is_three` does
   `witness_count` is a witness without `#witness witness_count`
+  `witness_is_false.holds` does not state what `#witness witness_is_false` does
   `ck_count` is an export without `refines ck_count`
+  `ck_size.refines` was not proved by `refines ck_size`
   `ck_version` is an export without `refines ck_version`
 -/
 #guard_msgs in
@@ -35,7 +38,9 @@ error: the API's checks fail:
   `ck_small` is an axiom
   `version_one` depends on `version_one._native.native_decide.ax_1_1`
   `prop_count_small` is a property without `#property prop_count_small`
+  `prop_is_three.holds` does not state what `#property prop_is_three` does
   `witness_count` is a witness without `#witness witness_count`
+  `witness_is_false.holds` does not state what `#witness witness_is_false` does
 -/
 #guard_msgs in
 #check_api CStyleTest.CheckFails

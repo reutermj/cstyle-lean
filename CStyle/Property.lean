@@ -268,6 +268,13 @@ meta def holdsStatementOf (n : Name) (f : Ident) (cmd : String) (of? : Option (I
     | throwErrorAt f "unreachable: no statement"
   return { name, statement, assumed := if ← assumed.get then some c else none }
 
+/-- Whether `n.holds` states what `#property n` or `#witness n` does, for the C function `n`, about no
+header: a theorem of that name could say anything. `none` if there is no such theorem. -/
+meta def provedPlain? (n : Name) : TermElabM (Option Bool) := do
+  let some info := (← getEnv).find? (n ++ `holds) | return none
+  unless (← headersOfName n).isEmpty do return false
+  return info.type == (← holdsStatementOf n (mkIdent (`_root_ ++ n)) "#property" none).statement
+
 /-- `holdsStatementOf` for the function that `f` names, and the type that `of?` names. -/
 meta def holdsStatement (f : Ident) (cmd : String) (of? : Option Ident := none) : TermElabM Holds := do
   let n ← realizeGlobalConstNoOverloadWithInfo f
